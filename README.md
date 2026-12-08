@@ -6,12 +6,14 @@ Media Player visualizations, rebuilt on a modern GPU pipeline.
 ![The landing screen](docs/hero.jpg)
 
 It visualizes **whatever your computer is playing**, **your own music files**,
-or a **microphone**, through thirteen shader presets in two genres and sixteen
+or a **microphone**, through seventeen shader presets in two genres and sixteen
 colour palettes,
 with a custom GPU-drawn interface that gets out of the way while the music
 plays.
 
 ![The ten Classics](docs/presets.jpg)
+
+![The seven Fractals](docs/fractals.jpg)
 
 ## Features
 
@@ -24,7 +26,7 @@ plays.
   - *Microphone / line-in*.
   - Plus a built-in generative **demo track**, so there is something to watch
     with zero setup.
-- **Thirteen presets** that show what the music is doing, not just how loud
+- **Seventeen presets** that show what the music is doing, not just how loud
   it is, in two genres: the ten *Classics* and the *Fractals*. Presets
   cross-dissolve, and can auto-cycle on the beat within their genre.
   - *Taffy*: ink marbling. The kick drops ink that shoves the rest into
@@ -64,6 +66,28 @@ plays.
     made of chains of pearls. The kick is a wave of light from its far end,
     the tune a line of light round every pillar, the snare light in the
     seams between the pearls.
+  - *Lollipop*: a swirl of boiled sugar with no bottom (a Julia set, seen
+    from the point it winds into), its ropes of candy wound tighter or
+    looser by the harmony. The bass fills the sweets set along each channel;
+    on the snare the hearts of the small swirls spark.
+  - *Humbug*: five striped boiled sweets drawn out to a single point (the
+    basins of Newton's method for five roots of unequal weight), and a fall
+    into that point for ever. Each sweet is one voice's, and grows while its
+    voice plays: the kick sends a ring of light out along its sweet, the
+    bass fills its own, the tune lights a band of stripes that slides with
+    its pitch, the hats catch the ridges of theirs, and the snare lights the
+    seams where the sweets are pressed together.
+  - *Rock Candy*: a fall between clear sugar crystals with no end to it,
+    every crystal with smaller ones grown round it and smaller ones round
+    those. A light burns at the far end of the fall and flares on the kick;
+    the bass fills the biggest crystals with light, the tune lights the
+    crystals of one size, smaller as it climbs, and the snare runs along
+    their edges.
+  - *Pearl*: strings of pearls on the dark, each strung with smaller
+    strings, winding down a spiral that has no end (the limit set of a
+    Kleinian group, out of "Indra's Pearls"). The kick runs out along the
+    necklace as a wave of light, the bass glows in the heart of the biggest
+    pearls, and on the snare the thread they are strung on shows.
 - **Sixteen palettes** that recolour every preset *and* the interface, from
   candy pastels to a thermal camera. Each one also assigns the five voices
   their colours.

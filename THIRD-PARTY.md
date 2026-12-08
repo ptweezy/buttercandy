@@ -53,8 +53,8 @@ SOFTWARE.
 
 ## Methods
 
-The fractal presets copy no one's code, but they rest on methods that other
-people worked out and published:
+The fractal presets and the analyser copy no one's code, but they rest on
+methods that other people worked out and published:
 
 - **Deep zooms of the Mandelbrot set** (`src/gfx/jawbreaker.rs` and
   `src/gfx/shaders/presets/jawbreaker.wgsl`). Iterating each pixel's
@@ -80,6 +80,65 @@ people worked out and published:
   from ball to ball by the complex Descartes theorem of J. C. Lagarias,
   C. L. Mallows and A. R. Wilks, "Beyond the Descartes circle theorem",
   American Mathematical Monthly 109 (2002), 338-361.
+- **The swirl of sugar** (`src/gfx/lollipop.rs` and
+  `src/gfx/shaders/presets/lollipop.wgsl`) is a Julia set seen from a fixed
+  point of its map. The fall wraps exactly because of the coordinate in which
+  a map is a pure scaling round a fixed point, from G. Koenigs, "Recherches
+  sur les intégrales de certaines équations fonctionnelles", Annales
+  scientifiques de l'École Normale Supérieure (3) 1 (1884), supplément, 3-41,
+  and its inverse being defined on the whole plane, from H. Poincaré, "Sur une
+  classe nouvelle de transcendantes uniformes", Journal de Mathématiques
+  Pures et Appliquées (4) 6 (1890), 313-365. The smooth count of steps is the
+  potential of A. Douady and J. H. Hubbard, "Étude dynamique des polynômes
+  complexes", Publications Mathématiques d'Orsay (1984-1985). The distance
+  estimate it is shaded by is set out for Julia sets in J. Milnor, "Dynamics
+  in One Complex Variable", third edition (2006), appendix H; R. P. Munafo's
+  Mu-Ency, <https://mrob.com/pub/muency/distanceestimator.html>, credits it
+  to W. Thurston.
+- **The striped sweets** (`src/gfx/humbug.rs` and
+  `src/gfx/shaders/presets/humbug.wgsl`) are the basins of Newton's method in
+  the complex plane, the problem set by A. Cayley, "The Newton-Fourier
+  imaginary problem", American Journal of Mathematics 2 (1879), 97. Giving
+  each root a weight is Newton's method at a multiple root, from E. Schröder,
+  "Ueber unendlich viele Algorithmen zur Auflösung der Gleichungen",
+  Mathematische Annalen 2 (1870), 317-365. The endless fall rests on the same
+  coordinates as Lollipop's, from Koenigs and Poincaré, here round the point
+  at infinity.
+- **The crystals** (`src/gfx/shaders/presets/rock-candy.wgsl`) are a
+  kaleidoscopic iterated function system: the rule of folding space across
+  planes, turning it and scaling it that Knighty set out in "Kaleidoscopic
+  (escape time) IFS" on Fractal Forums (2010). They are drawn by sphere
+  tracing, from J. C. Hart, "Sphere tracing: a geometric method for the
+  antialiased ray tracing of implicit surfaces", The Visual Computer 12
+  (1996), 527-545, with the longer steps of B. Keinert, H. Schäfer,
+  J. Korndörfer, U. Ganse and M. Stamminger, "Enhanced Sphere Tracing",
+  Smart Tools and Apps for Graphics (2014). How much light a facet mirrors
+  is the approximation of C. Schlick, "An Inexpensive BRDF Model for
+  Physically-based Rendering", Computer Graphics Forum 13 (1994), 233-246.
+- **The strings of pearls** (`src/gfx/pearl.rs` and
+  `src/gfx/shaders/presets/pearl.wgsl`) are the limit set of a Kleinian
+  group with two generators in the Maskit slice, as set out in D. Mumford,
+  C. Series and D. Wright, "Indra's Pearls: The Vision of Felix Klein",
+  Cambridge University Press (2002). That a point of such a group can be
+  settled by folding it with the two generators until it leaves the strip
+  between the two lines is from J. Leys, "A fast algorithm for limit sets
+  of Kleinian groups with the Maskit parametrisation" (2017),
+  <http://www.josleys.com/articles/Kleinian%20escape-time_3.pdf>; the fold
+  used here is a different one, which reduces the point to the group's
+  Ford domain a whole power of a generator at a step. The edge of the
+  slice, along which the group's parameter moves, was found from the cusps
+  where a word of the group turns parabolic, after L. Keen and C. Series,
+  "Pleating coordinates for the Teichmüller space of a punctured torus",
+  Bulletin of the American Mathematical Society 26 (1992), 141-146.
+- **Telling the bass from the tune and the kick** (`src/audio/analysis.rs`).
+  A bass note's overtones are found with a harmonic sieve, after
+  H. Duifhuis, L. F. Willems and R. J. Sluyter, "Measurement of pitch in
+  speech: an implementation of Goldstein's theory of pitch perception",
+  Journal of the Acoustical Society of America 71 (1982), 1568-1580. How much
+  of an overtone the bass may claim is bounded by its neighbours, after the
+  spectral smoothness of A. P. Klapuri, "Multiple fundamental frequency
+  estimation based on harmonicity and spectral smoothness", IEEE
+  Transactions on Speech and Audio Processing 11 (2003), 804-816.
 
 ## Libraries
 

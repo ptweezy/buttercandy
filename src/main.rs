@@ -31,7 +31,7 @@ buttercandy [options] [files or folders...]
   --preset <id>        start on a preset (taffy, skyline, corona, wormhole,
                        synthgrid, ribbon, kaleido, sprinkles, gumdrop,
                        sugarplum; or a fractal: jawbreaker, gumball,
-                       gingerbread)
+                       gingerbread, lollipop, humbug, rock-candy, pearl)
   --palette <id>       start with a palette: buttercandy, aurora, synthwave,
                        ember, lagoon, sherbet, toxic, noir, bubblegum, citrus,
                        peppermint, caramel, jellybean, moonlight, frost,

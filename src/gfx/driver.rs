@@ -45,6 +45,9 @@ pub trait Driver {
 pub fn for_preset(id: &str) -> Option<Box<dyn Driver>> {
     match id {
         "jawbreaker" => Some(Box::new(super::jawbreaker::Dive::new())),
+        "lollipop" => Some(Box::new(super::lollipop::Swirl::new())),
+        "humbug" => Some(Box::new(super::humbug::Fall::new())),
+        "pearl" => Some(Box::new(super::pearl::Necklace::new())),
         _ => None,
     }
 }

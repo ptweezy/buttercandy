@@ -67,6 +67,10 @@ pub const PRESETS: &[Preset] = &[
     },
     preset!(FRACTALS, "gumball", "Gumball", "jellybean"),
     preset!(FRACTALS, "gingerbread", "Gingerbread", "caramel"),
+    preset!(FRACTALS, "lollipop", "Lollipop", "bubblegum"),
+    preset!(FRACTALS, "humbug", "Humbug", "citrus"),
+    preset!(FRACTALS, "rock-candy", "Rock Candy", "frost"),
+    preset!(FRACTALS, "pearl", "Pearl", "moonlight"),
 ];
 
 pub const FULLSCREEN: &str = include_str!("shaders/fullscreen.wgsl");

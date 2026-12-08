@@ -77,14 +77,19 @@
 // kick's ring and its push are smaller or slower below 1, and the bass's
 // glow is narrower.
 
-// Steps a pixel may take after the skipped ones. A pixel that needs more is
-// drawn as glaze. (The driver's search counts on this number: STEPS in
-// jawbreaker.rs.)
+// Steps every pixel may take after the skipped ones. (The driver's search
+// counts on this number: STEPS in jawbreaker.rs.)
 const MAXIT: i32 = 640;
+// A pixel still going after those, and not in the set's body, may take this
+// many more. One still going after that is drawn as glaze.
+const EXTRA: i32 = 256;
+// A pixel that never leaves is in the set's body if its slope stays under
+// this, and part of the glaze if not.
+const GENTLE: f32 = 100.0;
 // Terraces to each e-fold of distance from the set.
 const SHELLS: f32 = 2.1;
 
-// One view of the plane, as the driver hands it over: sixteen numbers.
+// One view of the plane, as the driver hands it over: seventeen numbers.
 struct View {
   // The nucleus, in screen units from the centre of the picture, turned
   // into the plane's own directions; plane units to a screen unit; the turn.
@@ -106,6 +111,8 @@ struct View {
   c: vec2f,
   // How many steps were skipped.
   skipped: f32,
+  // The reference orbit's first step after its beginning at 0.
+  z1: vec2f,
 }
 
 fn viewAt(i: i32) -> View {
@@ -113,7 +120,10 @@ fn viewAt(i: i32) -> View {
   let d1 = uDrive[i + 1];
   let d2 = uDrive[i + 2];
   let d3 = uDrive[i + 3];
-  return View(d0.xy, d0.z, d0.w, d1.x, i32(d1.y), i32(d1.z), i32(d1.w), d2.xy, d2.zw, d3.xy, d3.z);
+  // (The last number is in the driver's last row: z for this view, w for
+  // the one the picture dissolves to.)
+  let z1 = vec2f(d3.w, select(uDrive[9].z, uDrive[9].w, i > 0));
+  return View(d0.xy, d0.z, d0.w, d1.x, i32(d1.y), i32(d1.z), i32(d1.w), d2.xy, d2.zw, d3.xy, d3.z, z1);
 }
 
 struct Orbit {
@@ -129,6 +139,18 @@ struct Orbit {
 
 // Follow the pixel at ps. (This loop is repeated in src/gfx/jawbreaker.rs,
 // which tests it against plain 64-bit iteration: change them together.)
+//
+// What takes longest in a step is not the arithmetic. It is fetching the
+// reference orbit's next step from the driver's table, which cannot begin
+// until the step before has said where to look. So each entry of the table
+// holds two steps of the orbit, step m in xy and the step after it in zw,
+// and the loop takes its steps in pairs, one look at the table to a pair.
+//
+// The time that saves goes to the pixels that are out of steps and not in
+// the set's body: strewn through the glaze, most of them leave within a few
+// hundred steps more, and those they are given. They are not given more,
+// because a GPU runs neighbouring pixels in step, and each one still going
+// holds its neighbours up.
 fn iterate(v: View, ps: vec2f) -> Orbit {
   let u = v.off + rot(v.th) * ps;
   // Its start, and the slope of that, from the driver's series.
@@ -136,37 +158,69 @@ fn iterate(v: View, ps: vec2f) -> Orbit {
   var D = v.a + cmul(u, 2.0 * v.b + 3.0 * cmul(u, v.c));
   let dc = v.s * u;
   var m = v.m0;
-  var zm = driveData(v.base + m).xy;
-  var full = zm + dz;
-  var out = false;
+  var e = driveData(v.base + m);
+  // The orbit's beginning: 0, and the step after it.
+  let first = vec4f(0.0, 0.0, v.z1);
+  var full = e.xy + dz;
+  var full2 = dot(full, full);
   var i = 0;
-  for (; i < MAXIT; i++) {
-    if (dot(full, full) > 1e6) {
-      out = true;
+  var limit = MAXIT;
+  var ended = false;
+  for (var lap = 0; lap < 2; lap++) {
+    for (; i < limit; i += 2) {
+      // It has left, or its slope is so steep that the set is less than a
+      // hundredth of a pixel away: glaze, and no need to go on.
+      if (full2 > 1e6 || dot(D, D) > 1e11) { break; }
+      D = 2.0 * cmul(full, D) + vec2f(v.s, 0.0);
+      // One step of the difference from the reference orbit.
+      dz = cmul(dz, 2.0 * e.xy + dz) + dc;
+      m += 1;
+      if (m >= v.period) { m = 0; }
+      var zm = e.zw;
+      full = zm + dz;
+      full2 = dot(full, full);
+      // Once the orbit itself is smaller than its difference from the
+      // reference, start the reference again from its beginning, where it is 0.
+      if (full2 < dot(dz, dz)) {
+        dz = full;
+        m = 0;
+        zm = vec2f(0.0);
+      }
+
+      // And the second step of the pair, the same.
+      if (full2 > 1e6 || dot(D, D) > 1e11) {
+        i += 1;
+        break;
+      }
+      D = 2.0 * cmul(full, D) + vec2f(v.s, 0.0);
+      dz = cmul(dz, 2.0 * zm + dz) + dc;
+      m += 1;
+      if (m >= v.period) { m = 0; }
+      e = driveData(v.base + m);
+      full = e.xy + dz;
+      full2 = dot(full, full);
+      if (full2 < dot(dz, dz)) {
+        dz = full;
+        m = 0;
+        e = first;
+      }
+    }
+    if (i < limit) {
+      ended = true;
       break;
     }
-    // A slope this steep means the set is less than a hundredth of a pixel
-    // away: glaze, and no need to go on.
-    if (dot(D, D) > 1e11) { break; }
-    D = 2.0 * cmul(full, D) + vec2f(v.s, 0.0);
-    // One step of the difference from the reference orbit.
-    dz = cmul(dz, 2.0 * zm + dz) + dc;
-    m += 1;
-    if (m >= v.period) { m = 0; }
-    zm = driveData(v.base + m).xy;
-    full = zm + dz;
-    // Once the orbit itself is smaller than its difference from the
-    // reference, start the reference again from its beginning, where it is 0.
-    if (dot(full, full) < dot(dz, dz)) {
-      dz = full;
-      m = 0;
-      zm = vec2f(0.0);
-    }
+    // Out of steps. A gentle slope by now is the set's body; anything else
+    // goes round again for the extra ones.
+    if (dot(D, D) <= GENTLE * GENTLE) { break; }
+    limit = MAXIT + EXTRA;
   }
-  return Orbit(out, full, D, v.skipped + f32(i));
+  // Out of steps for good, the count is what it always was for such a pixel.
+  var n = MAXIT;
+  if (ended) { n = i; }
+  return Orbit(ended && full2 > 1e6, full, D, v.skipped + f32(n));
 }
 
-// What is kept of a pixel, four numbers, each of which can be blended with
+// What is known of a pixel, four numbers, each of which can be blended with
 // its neighbours' (so that what is kept can be moved by a fraction of a
 // pixel as the view falls):
 //
@@ -178,6 +232,49 @@ fn iterate(v: View, ps: vec2f) -> Orbit {
 //   z  how long it took to leave, in turns of the palette
 //   w  0 outside the set; inside its body, 0.5 deep within to 1 at its edge
 const NEAR: f32 = -10.0;
+
+// The same four as they are kept, in the 16-bit floats of the picture's own
+// format, which hold eleven binary digits. That is plenty for three of them
+// and not for the first: the outer terraces are hundreds of pixels wide, so
+// the log distance changes by a thousandth or less from one pixel to the
+// next, and each frame the fall adds less than that again to every pixel
+// kept. Rounded to eleven digits the steps come to a quarter of a pixel and
+// the fall's additions are lost, which roughened the terraces' edges and
+// left the pattern of the tiles in their relief. So the log distance has two
+// of the four numbers: in x the nearest 128th, which a 16-bit float holds
+// exactly, and in y what is left over, which is small enough to be kept to
+// a millionth. The body shares w with the rays, which are not drawn within
+// pixels of the set: w is the distance from a ray, or where any of the body
+// shows, 1 + how much of it.
+fn pack(g: vec4f) -> vec4f {
+  let coarse = round(g.x * 128.0) / 128.0;
+  return vec4f(coarse, g.x - coarse, g.z, select(g.y, 1.0 + g.w, g.w > 0.01));
+}
+
+fn unpack(k: vec4f) -> vec4f {
+  let body = k.w > 0.75;
+  return vec4f(k.x + k.y, select(k.w, 0.5, body), k.z, select(0.0, k.w - 1.0, body));
+}
+
+// What was kept of the pixel at `at`.
+fn keptAt(at: vec2i) -> vec4f {
+  return unpack(textureLoad(tPrev, clamp(at, vec2i(0), vec2i(uRes) - 1), 0));
+}
+
+// What was kept at uv, blended between the four pixels round it. The
+// blending is done here and not by the sampler (kept() in
+// preset_header.wgsl) because the two halves of the log distance must be put
+// together before they are blended, to more digits than a sampler promises.
+fn held(uv: vec2f) -> vec4f {
+  let p = uv * uRes - 0.5;
+  let at = vec2i(floor(p));
+  let f = fract(p);
+  return mix(
+    mix(keptAt(at), keptAt(at + vec2i(1, 0)), f.x),
+    mix(keptAt(at + vec2i(0, 1)), keptAt(at + vec2i(1, 1)), f.x),
+    f.y,
+  );
+}
 
 // A pixel's place, and the direction on screen away from the set.
 struct Place {
@@ -191,7 +288,7 @@ fn place(v: View, ps: vec2f) -> Place {
     // A copy of the set too small to make out is part of the glaze round
     // it: its slope is steep.
     let steep = log(max(length(o.D), 1e-9));
-    if (steep < log(100.0)) {
+    if (steep < log(GENTLE)) {
       // The body's edge is where the slope climbs.
       return Place(vec4f(NEAR, 0.5, 0.0, 0.5 + 0.5 * sstep(log(0.3), log(30.0), steep)), vec2f(1.0, 0.0));
     }
@@ -229,7 +326,7 @@ fn state(uv: vec2f) -> vec4f {
   let seen = all(was > vec2f(0.0)) && all(was < vec2f(1.0)) && uDrive[9].y < 0.5;
   var old = vec4f(0.0);
   if (seen) {
-    old = kept(was);
+    old = held(was);
     // The view has shrunk since then, so everything is that much further
     // from the set, in screen units.
     if (old.x > NEAR + 0.25) {
@@ -245,7 +342,7 @@ fn state(uv: vec2f) -> vec4f {
   let share = clamp(0.7 * FR, 0.15, 0.7);
   let turn = hash21(floor(uv * uRes / 8.0) + vec2f(fract(uTime * 5.73) * 631.0, fract(uTime * 2.39) * 877.0));
   if (seen && turn > share) {
-    return old;
+    return pack(old);
   }
 
   // In the glaze a pixel holds more than one sample can say: there each
@@ -255,7 +352,7 @@ fn state(uv: vec2f) -> vec4f {
   let jitter = hash22(vec2f(fract(uTime * 7.31) * 913.0, fract(uTime * 3.17) * 517.0)) - 0.5;
   let now = place(viewAt(0), at + jitter * px * rough).g;
   let keep = select(0.0, 0.45 * rough * (1.0 - fineness(now.x, px)), seen);
-  return mix(now, old, keep);
+  return pack(mix(now, old, keep));
 }
 
 // One terrace's colour, and how much of it faces the lamp and catches it.
@@ -386,18 +483,16 @@ fn show(uv: vec2f) -> vec3f {
   let px = 2.0 / uRes.y;
   let ps = aspect(uv);
   let at = vec2i(uv * uRes);
-  let g = textureLoad(tPrev, at, 0);
+  let g = keptAt(at);
   // Which way is away from the set: up the slope of the distance, taken
   // across a few pixels each way, and more of them far from the set, where
-  // the distance changes too slowly for what is kept to tell next-door
-  // neighbours apart.
+  // the distance changes slowly.
   let reach = i32(clamp(exp(g.x) / px / 12.0, 4.0, 16.0));
-  let last = vec2i(uRes) - 1;
   let least = g.x - 2.0;
-  let e = max(textureLoad(tPrev, min(at + vec2i(reach, 0), last), 0).x, least);
-  let wst = max(textureLoad(tPrev, max(at - vec2i(reach, 0), vec2i(0)), 0).x, least);
-  let up = max(textureLoad(tPrev, max(at - vec2i(0, reach), vec2i(0)), 0).x, least);
-  let dn = max(textureLoad(tPrev, min(at + vec2i(0, reach), last), 0).x, least);
+  let e = max(keptAt(at + vec2i(reach, 0)).x, least);
+  let wst = max(keptAt(at - vec2i(reach, 0)).x, least);
+  let up = max(keptAt(at - vec2i(0, reach)).x, least);
+  let dn = max(keptAt(at + vec2i(0, reach)).x, least);
   let away = normalize(vec2f(e - wst, up - dn) + vec2f(1e-7, 0.0));
 
   var col = paint(g, away, uDrive[1].x, ps, px);

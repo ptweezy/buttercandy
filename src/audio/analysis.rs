@@ -31,6 +31,17 @@ const DB_CEIL: f32 = -12.0;
 const NOISY: f32 = 0.36;
 /// How long a hit above the kick waits before it counts, in seconds.
 const CONFIRM: f32 = 0.02;
+/// How long a hit in the low end may stay in doubt, kick or bass note, in
+/// seconds. See [`Onset::settle`].
+const DOUBT: f32 = 0.03;
+/// How many times the weight its overtones account for a bass note may
+/// bring to the low end. With more than that, a kick landed with it.
+const HEFT: f32 = 2.2;
+/// How long the weight of the kicks is remembered after the last of them,
+/// in seconds.
+const KICK_MEMORY: f32 = 30.0;
+/// How long the tune has to keep a level for it to count, in seconds.
+const HOLD: f32 = 0.055;
 /// The voices a pending hit may turn out to belong to.
 const SNARE: u8 = 0;
 const HAT: u8 = 1;
@@ -90,6 +101,39 @@ pub struct Onset {
     /// of the band's level and of what is usual stays as it was. Used to keep
     /// the sizzle of a snare from becoming the hats' idea of loud.
     deaf: bool,
+    /// A low hit not yet told apart, kick or bass note.
+    doubt: Option<Doubt>,
+    /// The last hit that turned out to be a bass note: how much new sound
+    /// came with it, and how long ago that was.
+    passed: (f32, f32),
+}
+
+/// A hit in the low end that may be a kick or a bass note.
+#[derive(Clone, Copy)]
+struct Doubt {
+    /// How hard the detector was hit.
+    strength: f32,
+    /// How much new sound the low end has held since, at most.
+    weight: f32,
+    /// How much a bass note's overtones have accounted for, at most.
+    overtones: f32,
+    /// How much longer it may stay in doubt, in seconds, and how much new
+    /// sound the low end held when that wait began.
+    wait: f32,
+    from: f32,
+    /// Whether it has been recorded as a kick meanwhile.
+    struck: bool,
+}
+
+/// What a hit in the low end turned out to be.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Low {
+    /// A kick and nothing else.
+    Kick,
+    /// A kick that landed together with a bass note.
+    Both,
+    /// A bass note.
+    Note,
 }
 
 impl Onset {
@@ -109,6 +153,8 @@ impl Onset {
             hardest: 0.0,
             nearness: 0.0,
             deaf: false,
+            doubt: None,
+            passed: (0.0, AGE_CAP),
         }
     }
 
@@ -119,6 +165,7 @@ impl Onset {
             *age = (*age + dt).min(AGE_CAP);
         }
         self.since = (self.since + dt).min(AGE_CAP);
+        self.passed.1 = (self.passed.1 + dt).min(AGE_CAP);
     }
 
     /// Run the detector for this frame. Returns how hard the band was hit
@@ -161,6 +208,83 @@ impl Onset {
         }
     }
 
+    /// Tell a hit in the low end apart, kick or bass note, and record it if
+    /// it is a kick. `fired` is what [`Onset::probe`] made of this frame
+    /// and `before` what the detector remembered going into it; `weight` is
+    /// how much new sound there is in the low end, `heavy` whether that is
+    /// as much as the kicks have brought lately, and `born` the ladder in
+    /// the new sound, if there is one. Returns what was found out, once it
+    /// is: the weight of the hit and what it was (a bass note only if it
+    /// had been recorded as a kick all the same).
+    ///
+    /// A bass note is a low hit too, and a plucked one lands as suddenly
+    /// as a kick. What tells them apart is that a note brings its overtones
+    /// with it, a whole ladder of them, and a drum does not. So a low hit
+    /// with a ladder born alongside is a bass note, unless there is more
+    /// weight in it than the note accounts for: then a kick landed with
+    /// the note. In its first instant not even a note has a ladder (there
+    /// has not been time for one wave of it), so a hit waits a moment for
+    /// one to show. But not if it is as heavy as the kicks have been: then
+    /// it is recorded at once, as every kick after the first is, and the
+    /// moment after only shows whether that was right.
+    fn settle(
+        &mut self,
+        fired: Option<f32>,
+        before: (f32, f32),
+        weight: f32,
+        heavy: bool,
+        born: &Ladder,
+        dt: f32,
+    ) -> Option<(f32, Low)> {
+        let mut hit = match (self.doubt.take(), fired) {
+            (Some(hit), _) => hit,
+            // The bass note that was let pass, still arriving.
+            (None, Some(_)) if self.passed.1 < self.gap && weight < 1.5 * self.passed.0 => {
+                (self.since, self.hardest) = before;
+                return None;
+            }
+            (None, Some(strength)) => Doubt {
+                strength,
+                weight: 0.0,
+                overtones: 0.0,
+                wait: DOUBT + dt,
+                from: 0.0,
+                struck: false,
+            },
+            (None, None) => return None,
+        };
+        // (A hit that is still landing has not begun its wait: it begins
+        // again each time the hit has grown to three times what it was.)
+        if weight > 3.0 * hit.from {
+            (hit.wait, hit.from) = (DOUBT + dt, weight);
+        }
+        hit.weight = hit.weight.max(weight);
+        hit.overtones = hit.overtones.max(born.note().unwrap_or(0.0));
+        hit.wait -= dt;
+        if heavy && !hit.struck {
+            self.strike(hit.strength);
+            hit.struck = true;
+        }
+        if hit.weight <= HEFT * hit.overtones {
+            if hit.struck {
+                return Some((hit.weight, Low::Note));
+            }
+            // Not this detector's hit: a kick may follow at once, if it
+            // is plainly more than the note was.
+            self.passed = (hit.weight, 0.0);
+            self.since = AGE_CAP;
+            return None;
+        }
+        if hit.wait > 0.0 {
+            self.doubt = Some(hit);
+            return None;
+        }
+        if !hit.struck {
+            self.strike(hit.strength);
+        }
+        Some((hit.weight, if hit.overtones > 0.0 { Low::Both } else { Low::Kick }))
+    }
+
     /// Record a hit of the given strength.
     fn strike(&mut self, strength: f32) {
         self.pulse = 1.0;
@@ -184,6 +308,318 @@ fn spread(rise: &[f32], bin_hz: f32, lo: f32, hi: f32) -> f32 {
         return 0.0;
     }
     sum * sum / (band.len() as f32 * squares)
+}
+
+/// Where between its neighbours the crest of a spectral peak lies, in bins
+/// from the middle one (-0.5..0.5), given the three magnitudes across it.
+fn crest(below: f32, at: f32, above: f32) -> f32 {
+    let (a, b, c) = (below.max(1e-9).ln(), at.max(1e-9).ln(), above.max(1e-9).ln());
+    let curve = a - 2.0 * b + c;
+    if curve < -1e-6 {
+        (0.5 * (a - c) / curve).clamp(-0.5, 0.5)
+    } else {
+        0.0
+    }
+}
+
+/// The pitches a bass note may have, in Hz: from the B below a bass
+/// guitar's lowest string to the E above its highest open one.
+const BASS_HZ: (f32, f32) = (30.0, 170.0);
+/// Below this a rung of a ladder is the bass outright; above it, the bass
+/// has no more of it than the rungs around it make likely.
+const BASS_TOP: f32 = 150.0;
+/// How far up a ladder is climbed, in Hz.
+const LADDER_TOP: f32 = 2500.0;
+/// How many rungs it takes to call it a ladder.
+const RUNGS: usize = 5;
+/// How long a ladder still counts after it was last made out, in seconds:
+/// about as long as one note takes to run into the next in the spectrum.
+const LINGER: f32 = 0.07;
+
+/// The tallest of the peaks (Hz, height; lowest first) within `reach` of
+/// `hz`, if there is one.
+fn peak_near(peaks: &[(f32, f32)], hz: f32, reach: f32) -> Option<(f32, f32)> {
+    let from = peaks.partition_point(|p| p.0 < hz - reach);
+    let near = peaks[from..].iter().take_while(|p| p.0 <= hz + reach);
+    near.copied().max_by(|a, b| a.1.total_cmp(&b.1))
+}
+
+/// The ladder of a bass note: its overtones, standing at whole multiples of
+/// its pitch. This is what makes a low sound a note. A kick drum has no
+/// ladder (its pitch falls as it sounds, and whatever rides on it falls
+/// too), and neither has noise; a tune has one, but its rungs are further
+/// apart than any bass note's.
+struct Ladder {
+    /// The note's pitch in Hz, or 0 if no ladder was found.
+    f0: f32,
+    /// How many rungs were found.
+    found: usize,
+    /// The rungs, from the first: how high the spectrum stands there, and
+    /// how much of that belongs to the bass.
+    rungs: Vec<(f32, f32)>,
+    /// The ladder made out before this one: its pitch, what it claimed rung
+    /// by rung, and how long ago that was.
+    was_f0: f32,
+    was: Vec<(f32, f32)>,
+    was_for: f32,
+    /// Scratch: the peaks of the spectrum being searched, as (Hz, height),
+    /// and the pitches tried with the rungs each found.
+    peaks: Vec<(f32, f32)>,
+    tried: Vec<(f32, usize)>,
+    /// Scratch: n times the height of the nth rung, from the first.
+    scaled: [f32; 96],
+}
+
+impl Ladder {
+    fn new() -> Self {
+        Self {
+            f0: 0.0,
+            found: 0,
+            rungs: Vec::with_capacity(64),
+            was_f0: 0.0,
+            was: Vec::with_capacity(64),
+            was_for: AGE_CAP,
+            peaks: Vec::with_capacity(128),
+            tried: Vec::with_capacity(64),
+            scaled: [0.0; 96],
+        }
+    }
+
+    /// How far from where it should be a rung may stand and be counted, in
+    /// Hz: a third of an FFT bin, or a sixteenth of the way to the next.
+    fn reach(f0: f32, bin_hz: f32) -> f32 {
+        (f0 * 0.06).max(bin_hz * 0.35)
+    }
+
+    /// And how far it may stand and be claimed. Wider: where one note runs
+    /// into the next, a rung shows as two peaks either side of its place.
+    fn grasp(f0: f32, bin_hz: f32) -> f32 {
+        (f0 * 0.12).max(bin_hz * 0.75)
+    }
+
+    /// Climb the ladder of a note at `f0`: up from where its rungs can be
+    /// told apart, as far as they are there (one may be missing, not two
+    /// in a row) and correcting the pitch by each one found, then down
+    /// from there to the first. Returns the pitch as corrected and how
+    /// many rungs were found, or `None` if they do not make a ladder.
+    fn climb(&self, f0: f32, bin_hz: f32) -> Option<(f32, usize)> {
+        let mut f = f0;
+        let start = ((180.0 / f0).ceil() as usize).max(1);
+        let (mut num, mut den) = (0.0f32, 0.0f32);
+        // How high each rung stands (0 if it is not there), from the first.
+        let mut heights = [0.0f32; 96];
+        let mut missed = 0;
+        for (n, rung) in heights.iter_mut().enumerate().skip(start) {
+            let want = n as f32 * f;
+            if want > LADDER_TOP {
+                break;
+            }
+            if let Some((hz, height)) = peak_near(&self.peaks, want, Self::reach(f, bin_hz)) {
+                *rung = height;
+                missed = 0;
+                // The least-squares pitch through the rungs so far.
+                num += n as f32 * hz;
+                den += (n * n) as f32;
+                f = num / den;
+            } else {
+                missed += 1;
+                if missed == 2 {
+                    break;
+                }
+            }
+        }
+        for (n, rung) in heights.iter_mut().enumerate().take(start).skip(1) {
+            let peak = peak_near(&self.peaks, n as f32 * f, Self::reach(f, bin_hz));
+            *rung = peak.map_or(0.0, |p| p.1);
+        }
+        // A rung that is next to nothing beside its neighbours is no rung:
+        // a note an octave up leaves such crumbs between its own.
+        let stands = |n: usize| heights[n] > 0.1 * heights[n - 1].max(heights[(n + 1).min(95)]);
+        let rungs = (1..heights.len()).filter(|&n| stands(n));
+        let (found, first, last) = rungs.fold((0, 0, 0), |(found, first, _), n| {
+            (found + 1, if found == 0 { n } else { first }, n)
+        });
+        let whole = found >= RUNGS && found * 10 >= (last + 1 - first) * 7;
+        (whole && (BASS_HZ.0..=BASS_HZ.1).contains(&f)).then_some((f, found))
+    }
+
+    /// Look for a bass note's ladder in a spectrum (the sound itself, or the
+    /// new sound), among its peaks that reach `least`. `dt` is the time
+    /// since the last look, for a ladder looked for every frame.
+    fn find(&mut self, spec: &[f32], bin_hz: f32, least: f32, dt: f32) {
+        if self.f0 > 0.0 {
+            self.was_f0 = self.f0;
+            std::mem::swap(&mut self.was, &mut self.rungs);
+            self.was_for = 0.0;
+        }
+        self.was_for = (self.was_for + dt).min(AGE_CAP);
+        self.f0 = 0.0;
+        self.found = 0;
+        self.rungs.clear();
+        self.peaks.clear();
+        self.tried.clear();
+        let k0 = ((BASS_HZ.0 * 0.8 / bin_hz) as usize).max(1);
+        let k1 = ((LADDER_TOP / bin_hz) as usize + 1).min(spec.len() - 2);
+        for k in k0..=k1 {
+            let m = spec[k];
+            if m >= least && m > spec[k - 1] && m >= spec[k + 1] {
+                let hz = (k as f32 + crest(spec[k - 1], m, spec[k + 1])) * bin_hz;
+                self.peaks.push((hz, m));
+            }
+        }
+        if self.peaks.len() < RUNGS {
+            return;
+        }
+
+        // The pitches worth trying: the one made out a moment ago, each
+        // low peak (as the note itself), and the distance between each two
+        // neighbouring peaks that could be neighbouring rungs.
+        let bass = |hz: f32| (BASS_HZ.0..=BASS_HZ.1).contains(&hz);
+        let mut pitches = [0.0f32; 64];
+        let mut count = 0;
+        let mut offer = |f0: f32| {
+            if count < pitches.len() && bass(f0) {
+                pitches[count] = f0;
+                count += 1;
+            }
+        };
+        if self.was_for < LINGER {
+            offer(self.was_f0);
+        }
+        for (i, &(p, _)) in self.peaks.iter().enumerate() {
+            offer(p);
+            for &(q, _) in self.peaks[i + 1..].iter().take(2) {
+                let gap = q - p;
+                let n = (p / gap).round();
+                if bass(gap) && n >= 1.0 {
+                    let f0 = q / (n + 1.0);
+                    if (p - n * f0).abs() <= Self::reach(f0, bin_hz) {
+                        offer(f0);
+                    }
+                }
+            }
+        }
+        for &f0 in &pitches[..count] {
+            // (Much the same pitch has usually been tried already.)
+            if self.tried.iter().any(|t| (t.0 - f0).abs() < f0 * 0.004) {
+                continue;
+            }
+            if let Some(ladder) = self.climb(f0, bin_hz) {
+                self.tried.push(ladder);
+            }
+        }
+        // The one with the most rungs; but if one an octave below it stands
+        // as well, with rungs in between that the higher one has no place
+        // for, that is the note.
+        let Some(&(mut f0, mut found)) = self.tried.iter().max_by_key(|t| t.1) else {
+            return;
+        };
+        while let Some(&(f, n)) = self.tried.iter().find(|t| (t.0 * 2.0 - f0).abs() < f0 * 0.03) {
+            (f0, found) = (f, n);
+        }
+        self.f0 = f0;
+        self.found = found;
+
+        // What the bass may claim of each rung. Down in the bass's own
+        // register, all of it. Higher up, no more than its neighbours make
+        // likely: the overtones of a note fall away smoothly as they climb,
+        // about as a sawtooth's do (the richest of the usual waves, whose
+        // nth overtone is 1/n as strong) under whatever a filter makes of
+        // them. So n times the height of the nth rung changes little from
+        // one rung to the next, and the middle value of five neighbours
+        // says what a rung should hold. A melody note that happens to sit
+        // on a rung stands well above that, and keeps the difference.
+        let grasp = Self::grasp(f0, bin_hz);
+        let top = ((LADDER_TOP / f0) as usize).min(self.scaled.len());
+        for n in 1..=top {
+            let height = peak_near(&self.peaks, n as f32 * f0, grasp).map_or(0.0, |p| p.1);
+            self.scaled[n - 1] = n as f32 * height;
+        }
+        // The weight of the note: n times the height of the nth rung, at
+        // its largest in the bass's own register. No rung may claim more
+        // than a note of that weight could put there, whatever stands on
+        // its neighbours (a chord can make a ladder of its own).
+        let mut weight = 0.0f32;
+        for n in 1..=top {
+            let nf = n as f32;
+            let height = self.scaled[n - 1] / nf;
+            let claim = if n == 1 || nf * f0 < BASS_TOP {
+                weight = weight.max(self.scaled[n - 1]);
+                height
+            } else {
+                let mut near = [0.0f32; 5];
+                let from = n.saturating_sub(3);
+                let window = &self.scaled[from..(n + 2).min(top)];
+                near[..window.len()].copy_from_slice(window);
+                let near = &mut near[..window.len()];
+                near.sort_by(f32::total_cmp);
+                let likely = near[(near.len() - 1) / 2] / nf;
+                height.min(1.4 * likely).min(2.2 * weight / nf)
+            };
+            self.rungs.push((height, claim));
+        }
+    }
+
+    /// How much of a peak at `hz`, `height` tall, belongs to the bass: to
+    /// the note sounding, or to the one it has only just taken over from.
+    fn claim(&self, hz: f32, height: f32, bin_hz: f32) -> f32 {
+        let of = |f0: f32, rungs: &[(f32, f32)]| {
+            if f0 <= 0.0 {
+                return 0.0;
+            }
+            let n = (hz / f0).round();
+            let near = (hz - n * f0).abs() <= Self::grasp(f0, bin_hz);
+            match rungs.get((n as usize).wrapping_sub(1)) {
+                Some(&(_, claim)) if near => claim,
+                _ => 0.0,
+            }
+        };
+        let was = if self.was_for < LINGER {
+            of(self.was_f0, &self.was)
+        } else {
+            0.0
+        };
+        of(self.f0, &self.rungs).max(was).min(height)
+    }
+
+    /// How much sound stands on the rungs between `lo` and `hi` Hz.
+    fn weight(&self, lo: f32, hi: f32) -> f32 {
+        let rungs = self.rungs.iter().enumerate();
+        let on = rungs.filter(|(i, _)| (lo..=hi).contains(&((i + 1) as f32 * self.f0)));
+        on.map(|(_, r)| r.0 * r.0).sum::<f32>().sqrt()
+    }
+
+    /// The weight of the bass note this is the ladder of, going by its
+    /// overtones alone, if it is one: n times the height of the nth rung,
+    /// which is much the same on each of the first six above the bass's
+    /// own register. (Not so on a ladder made of whatever stood near the
+    /// right places: the partials of a chord, the sweep of a kick.) Or on
+    /// every other one: a note of that kind of wave, or one that took over
+    /// from the note an octave above, whose overtones were sounding
+    /// already. The weight is taken where it is largest over the first
+    /// dozen rungs, since a filter may bring out the higher ones.
+    fn note(&self) -> Option<f32> {
+        if self.f0 <= 0.0 {
+            return None;
+        }
+        let from = (BASS_TOP / self.f0).ceil() as usize;
+        let rung = |n: usize| if n <= self.rungs.len() { self.scaled[n - 1] } else { 0.0 };
+        // What six rungs hold, counting from `first` by `step`, if they
+        // hold much the same.
+        let alike = |first: usize, step: usize| {
+            let rungs: [f32; 6] = std::array::from_fn(|i| rung(first + step * i));
+            let mut sorted = rungs;
+            sorted.sort_by(f32::total_cmp);
+            let weight = sorted[3];
+            let alike = rungs
+                .iter()
+                .filter(|&&s| s * 2.5 >= weight && s <= weight * 2.5)
+                .count();
+            (weight > 0.0 && alike >= 5).then_some(weight)
+        };
+        let lowest = alike(from, 1).or_else(|| alike(from | 1, 2))?;
+        Some((1..=6).filter_map(|up| alike(from + up, 1)).fold(lowest, f32::max))
+    }
 }
 
 pub struct Analysis {
@@ -282,6 +718,25 @@ pub struct Analysis {
     /// The bass line and the tune at their loudest lately.
     bass_peak: f32,
     tune_peak: f32,
+    /// Everything pitched above the bass's own register, the bass's
+    /// overtones included, 0..1, and that at its loudest lately: whether
+    /// there is a key to listen for.
+    voiced: f32,
+    voiced_peak: f32,
+    /// How much tune there was at each reading of the last [`HOLD`]
+    /// seconds: when it was taken, and the level.
+    tunes: std::collections::VecDeque<(f32, f32)>,
+    /// The ladder of the bass note that is sounding, and of a note that is
+    /// only now arriving.
+    ladder: Ladder,
+    /// How much of the pitched sound has been the bass's overtones lately,
+    /// 0..1.
+    taken: f32,
+    /// The ladder in the new sound of this frame, when one was looked for.
+    born: Ladder,
+    /// How much new sound the kicks have been bringing to the low end (0
+    /// if that is not known), and how long ago the last one did.
+    thump: (f32, f32),
     /// Hits waiting to be confirmed: which voice, seconds left to wait, how
     /// hard, and how much new sound came with it.
     pending: Vec<(u8, f32, f32, f32)>,
@@ -352,6 +807,13 @@ impl Analysis {
             lows: std::collections::VecDeque::with_capacity(256),
             bass_peak: 0.0,
             tune_peak: 0.0,
+            voiced: 0.0,
+            voiced_peak: 0.0,
+            tunes: std::collections::VecDeque::with_capacity(64),
+            ladder: Ladder::new(),
+            taken: 0.0,
+            born: Ladder::new(),
+            thump: (0.0, AGE_CAP),
             pending: Vec::with_capacity(16),
             kick_weight: 0.0,
             heard_for: 0.0,
@@ -500,19 +962,44 @@ impl Analysis {
         let (lows, mids, top) = (band(30.0, 150.0), band(300.0, 3500.0), band(4000.0, 14_000.0));
 
         // Something arrived in the low end. It is a kick if a good share of
-        // the new sound is down there; the bottom of a snare, or of any
-        // burst of noise, comes with far more above it.
-        if let Some(strength) = self.beat.probe(&self.mags, &self.rise, bin_hz, floor, 1.0, dt)
-            && band(30.0, 200.0) >= 0.5 * band(200.0, 14_000.0)
-        {
-            self.beat.strike(strength);
-        }
-        let [kick, snare, hat] = &mut self.onsets;
+        // the new sound is down there (the bottom of a snare, or of any
+        // burst of noise, comes with far more above it) and it is not a
+        // bass note: see [`Onset::settle`].
+        let passes = [
+            band(30.0, 200.0) >= 0.5 * band(200.0, 14_000.0),
+            lows >= 0.5 * band(150.0, 14_000.0),
+        ];
         self.kick_weight = lows.max(self.kick_weight * (-dt * 12.0).exp());
-        if let Some(strength) = kick.probe(&self.mags, &self.rise, bin_hz, floor, 1.0, dt)
-            && lows >= 0.5 * band(150.0, 14_000.0)
-        {
-            kick.strike(strength);
+        self.thump.1 += dt;
+        if self.thump.1 > KICK_MEMORY {
+            self.thump.0 = 0.0;
+        }
+        let heavy = self.thump.0 > 0.0 && lows >= 0.5 * self.thump.0;
+        let [kick, snare, hat] = &mut self.onsets;
+        let mut looked = false;
+        for (low, passes, is_kick) in [(&mut self.beat, passes[0], false), (kick, passes[1], true)] {
+            let before = (low.since, low.hardest);
+            let fired = low
+                .probe(&self.mags, &self.rise, bin_hz, floor, 1.0, dt)
+                .filter(|_| passes);
+            if fired.is_none() && low.doubt.is_none() {
+                continue;
+            }
+            if !looked {
+                self.born.find(&self.rise, bin_hz, floor * 0.05, dt);
+                looked = true;
+            }
+            // How heavy the kicks are is learnt from each one the kick
+            // detector settles on; and unlearnt, if what was taken for one
+            // on the strength of it was a bass note.
+            match low.settle(fired, before, lows, heavy, &self.born, dt) {
+                Some((_, Low::Note)) if is_kick => self.thump.0 = 0.0,
+                Some((weight, _)) if is_kick && self.thump.0 > 0.0 => {
+                    self.thump = (self.thump.0 + (weight - self.thump.0) * 0.3, 0.0);
+                }
+                Some((weight, _)) if is_kick => self.thump = (weight, 0.0),
+                _ => {}
+            }
         }
 
         // Something arrived in the mids. With real weight there, it is a
@@ -547,9 +1034,24 @@ impl Analysis {
         let kick_just_hit = kick.ages[0] < 0.08;
         // (A snare still waiting its own turn counts as one that has hit.)
         let mut snare_hit = snare.ages[0] < 0.09 || self.pending.iter().any(|(voice, ..)| *voice == SNARE);
+        // (And while a low hit is still being told apart, kick or bass note,
+        // they wait for that too.)
+        let in_doubt = kick.doubt.is_some_and(|hit| !hit.struck);
+        // A bass note brings its overtones into the mids, and they are no
+        // note of the tune's: not if at any time while it waits, the ladder
+        // born there holds most of the new sound.
+        if self.pending.iter().any(|(voice, ..)| *voice == NOTE) {
+            if !looked {
+                self.born.find(&self.rise, bin_hz, floor * 0.05, dt);
+            }
+            let of_bass = self.born.note().is_some() && self.born.weight(300.0, 3500.0) >= 0.5 * mids;
+            if of_bass {
+                self.pending.retain(|(voice, ..)| *voice != NOTE);
+            }
+        }
         self.pending.retain_mut(|(voice, wait, strength, weight)| {
             *wait -= dt;
-            if *wait > 0.0 {
+            if *wait > 0.0 || in_doubt {
                 return true;
             }
             // The click of a kick is a small thing beside the kick itself.
@@ -599,6 +1101,10 @@ impl Analysis {
         let k0 = ((120.0 / bin_hz).ceil() as usize).max(1);
         let k1 = ((4000.0 / bin_hz) as usize).min(last - 1);
         let mut classes = [0.0f32; 12];
+        // The same, less what belongs to the bass: its overtones stand in
+        // this range too, and are no tune.
+        self.ladder.find(&self.mags, bin_hz, floor * 0.05, dt);
+        let mut tunes = [0.0f32; 12];
         // The tune: how much pitched sound there is above the bass, and
         // where on a log-frequency scale its weight lies.
         let (mut tune, mut tune_height) = (0.0f32, 0.0f32);
@@ -607,14 +1113,7 @@ impl Analysis {
             if m < 1e-4 || m <= self.mags[k - 1] || m < self.mags[k + 1] {
                 continue;
             }
-            let (a, b, c) = (self.mags[k - 1].max(1e-9).ln(), m.ln(), self.mags[k + 1].max(1e-9).ln());
-            let curve = a - 2.0 * b + c;
-            let off = if curve < -1e-6 {
-                (0.5 * (a - c) / curve).clamp(-0.5, 0.5)
-            } else {
-                0.0
-            };
-            let hz = (k as f32 + off) * bin_hz;
+            let hz = (k as f32 + crest(self.mags[k - 1], m, self.mags[k + 1])) * bin_hz;
             let note = 69.0 + 12.0 * (hz / 440.0).log2();
             // Peaks that fall between two notes are more likely noise, and
             // ones that have only just appeared may be a drum passing through
@@ -622,7 +1121,11 @@ impl Analysis {
             let in_tune = 1.0 - (note - note.round()).abs();
             let settled = 1.0 - (self.rise[k] / m).min(1.0);
             let weight = m * in_tune * settled;
-            classes[(note.round() as i32).rem_euclid(12) as usize] += weight;
+            let class = (note.round() as i32).rem_euclid(12) as usize;
+            classes[class] += weight;
+            let share = self.ladder.claim(hz, m, bin_hz) / m;
+            let weight = weight * (1.0 - share * share).max(0.0).sqrt();
+            tunes[class] += weight;
             if hz >= 250.0 {
                 tune += weight;
                 tune_height += weight * (hz / 250.0).ln();
@@ -671,15 +1174,46 @@ impl Analysis {
         );
         // Only what stands above the level that all twelve pitch classes
         // share is tune; the rest is noise that happens to have peaks.
-        let shared = classes.iter().sum::<f32>() / 12.0;
         // (Noise can pile up in one class by chance; how clearly there is
         // a key at all, as of the last frame, settles it.)
-        let pitched = classes.iter().map(|c| (c - shared).max(0.0)).sum::<f32>() * self.tonal * self.tonal;
+        let above = |classes: &[f32; 12]| {
+            let shared = classes.iter().sum::<f32>() / 12.0;
+            classes.iter().map(|c| (c - shared).max(0.0)).sum::<f32>() * self.tonal * self.tonal
+        };
+        let (pitched, voiced) = (above(&tunes), above(&classes));
+        // A tune holds its notes. What flashes through the spectrum as one
+        // bass note runs into the next (for a moment its overtones stand
+        // nowhere in particular) does not last, and is not one.
+        while self.tunes.front().is_some_and(|&(at, _)| self.clock - at > HOLD) {
+            self.tunes.pop_front();
+        }
+        self.tunes.push_back((self.clock, pitched));
+        let pitched = self.tunes.iter().map(|&(_, v)| v).fold(f32::MAX, f32::min);
+        // (Its fair share of the mix is smaller while a bass line plays:
+        // the bass makes the mix louder and the tune no bigger, now that
+        // its overtones are not counted as tune. That takes a bass line
+        // which has overtones, a third of the pitched sound or more: a low
+        // end that holds steady without them took nothing from the tune.)
+        let all = classes.iter().sum::<f32>();
+        let taken = if all > 0.0 {
+            1.0 - tunes.iter().sum::<f32>() / all
+        } else {
+            0.0
+        };
+        let rate = if taken > self.taken { 22.0 } else { 4.0 };
+        self.taken += (taken - self.taken) * (1.0 - (-dt * rate).exp());
         follow(
             pitched,
-            self.loud * 0.1,
+            self.loud * 0.1 * (1.0 - 0.55 * self.bassline.min(3.0 * self.taken)),
             &mut self.tune_peak,
             &mut self.melody,
+            0.35 + 0.15 * (t * 0.31).cos(),
+        );
+        follow(
+            voiced,
+            self.loud * 0.1,
+            &mut self.voiced_peak,
+            &mut self.voiced,
             0.35 + 0.15 * (t * 0.31).cos(),
         );
         // How high the tune sits: the centre of its weight, on a log scale
@@ -717,7 +1251,7 @@ impl Analysis {
         let react = self.reactivity.clamp(0.0, 1.0);
         // And with no tune to speak of (drums alone) it does not move at
         // all: there is no key to find, only noise to mistake for one.
-        let tuned = smoothstep(0.05, 0.3, self.melody);
+        let tuned = smoothstep(0.05, 0.3, self.voiced);
         let pull = 1.0 - (-dt * (0.35 + 1.65 * react * react * react) * tuned).exp();
         self.key.0 += (kx / 12.0 - self.key.0) * pull;
         self.key.1 += (ky / 12.0 - self.key.1) * pull;
@@ -851,16 +1385,26 @@ mod tests {
     use super::*;
 
     fn feed(tap: &Tap, analysis: &mut Analysis, seconds: f32, f: impl Fn(f32) -> f32) {
-        let rate = 48_000.0;
-        let frames = (seconds * 60.0) as usize;
-        let mut t = 0usize;
-        for _ in 0..frames {
-            let chunk: Vec<f32> = (0..800).map(|i| f((t + i) as f32 / rate)).collect();
-            t += 800;
+        feed_at(tap, analysis, seconds, 60.0, f);
+    }
+
+    /// The same, as a display of `fps` frames a second hears it.
+    fn feed_at(tap: &Tap, analysis: &mut Analysis, seconds: f32, fps: f32, f: impl Fn(f32) -> f32) {
+        let mut played = 0usize;
+        for frame in 0..(seconds * fps) as usize {
+            // (Whole samples each frame, and none lost over the run.)
+            let until = ((frame + 1) as f64 * 48_000.0 / fps as f64).round() as usize;
+            let chunk: Vec<f32> = (played..until).map(|i| f(i as f32 / 48_000.0)).collect();
+            played = until;
             tap.push_interleaved(&chunk, 1);
-            analysis.update(Some(tap), 1.0 / 60.0);
+            analysis.update(Some(tap), 1.0 / fps);
         }
     }
+
+    /// The frame rates the low end is tried at: a kick or a bass note is
+    /// weighed in its first few hundredths of a second, which each of
+    /// these cuts up differently.
+    const RATES: [f32; 3] = [60.0, 144.0, 240.0];
 
     #[test]
     fn a_tone_lights_up_its_band() {
@@ -1095,6 +1639,262 @@ mod tests {
         let around = |x: f32, y: f32| ((x - y).rem_euclid(1.0)).min((y - x).rem_euclid(1.0));
         assert!((around(c, g) - 1.0 / 12.0).abs() < 0.02, "C {c} G {g}");
         assert!((around(c, f_sharp) - 0.5).abs() < 0.02, "C {c} F# {f_sharp}");
+    }
+
+    /// A bass string `p` seconds after it was plucked at `hz`: every
+    /// overtone up to 3 kHz, the nth 1/n as strong as the first and dying
+    /// away sooner the higher it is.
+    fn bass_string(p: f32, hz: f32) -> f32 {
+        let overtones = (1..=(3000.0 / hz) as usize).map(|n| {
+            let n = n as f32;
+            (TAU * hz * n * p).sin() / n * (-p * (2.0 + 0.3 * n)).exp()
+        });
+        overtones.sum::<f32>() * smoothstep(0.0, 0.003, p)
+    }
+
+    /// A bass line in eighth notes at 120 beats a minute, from the low E of
+    /// a bass guitar to the E above; each note is damped as the next one
+    /// is plucked.
+    fn bass_line(t: f32) -> f32 {
+        const RIFF: [f32; 8] = [41.2, 41.2, 55.0, 41.2, 61.7, 55.0, 49.0, 82.4];
+        let (step, p) = ((t / 0.25) as usize, t % 0.25);
+        let last = if step > 0 {
+            bass_string(p + 0.25, RIFF[(step - 1) % 8]) * (1.0 - smoothstep(0.0, 0.02, p))
+        } else {
+            0.0
+        };
+        0.35 * (bass_string(p, RIFF[step % 8]) + last)
+    }
+
+    /// A slow tune over it: a note every half second, each with a few
+    /// overtones, swelling in and fading.
+    fn slow_tune(t: f32) -> f32 {
+        const NOTES: [f32; 4] = [329.6, 392.0, 493.9, 440.0];
+        let (step, p) = ((t / 0.5) as usize, t % 0.5);
+        let hz = NOTES[step % 4];
+        (1..=3)
+            .map(|n| (TAU * hz * n as f32 * p).sin() / (n * n) as f32)
+            .sum::<f32>()
+            * 0.12
+            * smoothstep(0.0, 0.03, p)
+            * (1.0 - smoothstep(0.35, 0.5, p))
+    }
+
+    /// Plays `sound` for six seconds, and returns the analyser with the
+    /// level of the tune over the last four: at most, and on average.
+    fn tune_of(sound: impl Fn(f32) -> f32) -> (Analysis, f32, f32) {
+        let tap = Tap::new();
+        let mut a = Analysis::new();
+        feed(&tap, &mut a, 2.0, &sound);
+        let (mut most, mut sum) = (0.0f32, 0.0f32);
+        for i in 0..240 {
+            feed(&tap, &mut a, 1.0 / 60.0, |t| sound(t + 2.0 + i as f32 / 60.0));
+            most = most.max(a.melody);
+            sum += a.melody;
+        }
+        (a, most, sum / 240.0)
+    }
+
+    #[test]
+    fn a_bass_line_is_not_a_tune() {
+        // Its overtones fill the range a tune would sound in, and are none.
+        let (a, most, _) = tune_of(bass_line);
+        assert!(most < 0.15, "tune at most {most}");
+        assert!(a.bassline > 0.6, "bass line {}", a.bassline);
+    }
+
+    #[test]
+    fn a_tune_over_a_bass_line_is_still_heard() {
+        let (alone, _, tune) = tune_of(slow_tune);
+        let (a, most, under) = tune_of(|t| bass_line(t) + slow_tune(t));
+        assert!(most > 0.6, "tune at most {most}");
+        // It reads much as it does alone, and sits as high.
+        assert!(under > 0.7 * tune, "tune {under} over the bass line, {tune} alone");
+        assert!(
+            (a.pitch - alone.pitch).abs() < 0.15,
+            "pitch {} and {}",
+            a.pitch,
+            alone.pitch
+        );
+        assert!(a.bassline > 0.6, "bass line {}", a.bassline);
+        assert!(
+            alone.bassline < 0.2,
+            "bass line under the tune alone {}",
+            alone.bassline
+        );
+    }
+
+    #[test]
+    fn a_plucked_bass_is_not_a_kick() {
+        for fps in RATES {
+            let tap = Tap::new();
+            let mut a = Analysis::new();
+            feed_at(&tap, &mut a, 6.0, fps, bass_line);
+            let [kick, snare, hat] = &a.onsets;
+            assert_eq!((a.beat.count, kick.count), (0.0, 0.0), "at {fps} fps");
+            assert_eq!((snare.count, hat.count), (0.0, 0.0), "at {fps} fps");
+            // Nor a note of the tune. (Away from 60 frames a second a few
+            // of the 24 plucks still pass for one.)
+            let notes = if fps == 60.0 { 0.0 } else { 6.0 };
+            assert!(a.note.count <= notes, "notes {} at {fps} fps", a.note.count);
+        }
+    }
+
+    /// A kick on every beat of that bass line: a decaying 60 Hz thump.
+    fn kick_line(t: f32) -> f32 {
+        let p = t % 0.5;
+        0.8 * (TAU * 60.0 * p).sin() * (-p * 14.0).exp() * smoothstep(0.0, 0.008, p)
+    }
+
+    #[test]
+    fn kicks_come_and_go_over_a_bass_line() {
+        for fps in RATES {
+            let tap = Tap::new();
+            let mut a = Analysis::new();
+            // The bass line alone, then with a kick on every beat, then alone.
+            feed_at(&tap, &mut a, 3.0, fps, bass_line);
+            let before = a.onsets[0].count;
+            feed_at(&tap, &mut a, 3.0, fps, |t| bass_line(t + 3.0) + kick_line(t));
+            let with = a.onsets[0].count - before;
+            feed_at(&tap, &mut a, 3.0, fps, |t| bass_line(t + 6.0));
+            let after = a.onsets[0].count - before - with;
+            assert_eq!(before, 0.0, "at {fps} fps");
+            assert!((5.0..=7.0).contains(&with), "kicks {with} at {fps} fps");
+            // (The first note after the kicks stop may be taken for one more.)
+            assert!(after <= 1.0, "kicks after the kicks {after} at {fps} fps");
+        }
+    }
+
+    #[test]
+    fn a_kick_with_a_bass_note_is_still_a_kick() {
+        // Each kick lands together with a note of the bass line, from the
+        // very first, and is never heard without one.
+        for fps in RATES {
+            let tap = Tap::new();
+            let mut a = Analysis::new();
+            feed_at(&tap, &mut a, 6.0, fps, |t| kick_line(t) + bass_line(t));
+            let (kicks, beats) = (a.onsets[0].count, a.beat.count);
+            assert!((11.0..=13.0).contains(&kicks), "kicks {kicks} at {fps} fps");
+            assert!((11.0..=13.0).contains(&beats), "beats {beats} at {fps} fps");
+        }
+    }
+
+    /// The built-in demo track as a display of `fps` frames a second hears
+    /// it, at the default reactivity: the whole mix, or one of its voices
+    /// alone (numbered as the shaders number them). `each` sees the analyser
+    /// after every frame, with the number of that frame.
+    fn demo(solo: Option<usize>, seconds: f32, fps: f32, mut each: impl FnMut(usize, &Analysis)) {
+        let tap = Tap::new();
+        let mut a = Analysis::new();
+        a.reactivity = 0.5;
+        let mut synth = crate::audio::demo::DemoSynth::new(48_000);
+        match solo {
+            // (Past the last voice: all of them but the bass.)
+            Some(voice) if voice >= synth.voices.len() => synth.voices[3] = false,
+            Some(voice) => synth.voices = std::array::from_fn(|i| i == voice),
+            None => {}
+        }
+        let mut audio = Vec::new();
+        let mut played = 0;
+        for frame in 0..(seconds * fps) as usize {
+            // (Whole samples each frame, and none lost over the run.)
+            let until = ((frame + 1) as f64 * 48_000.0 / fps as f64).round() as usize;
+            audio.resize((until - played) * 2, 0.0f32);
+            played = until;
+            synth.render(&mut audio);
+            tap.push_interleaved(&audio, 2);
+            a.update(Some(&tap), 1.0 / fps);
+            each(frame, &a);
+        }
+    }
+
+    /// Prints what the analyser makes of the demo track, voice by voice: run
+    /// it before and after a change to the detectors and compare.
+    ///   cargo test --locked demo_track_voice_by_voice -- --ignored --nocapture
+    /// With `BUTTERCANDY_TRACE=<file>` it also writes every hit and every
+    /// frame's levels there; with `BUTTERCANDY_FPS=<rate>` it hears the track
+    /// as a display of that frame rate does, not one of 60.
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn demo_track_voice_by_voice() {
+        use std::fmt::Write;
+        const TAKES: [&str; 7] = ["mix", "kick", "snare", "hats", "bass", "tune", "nobass"];
+        const HITS: [&str; 5] = ["beat", "kick", "snare", "hat", "note"];
+        // One pass through the arrangement, and the stretch of it in which
+        // every voice plays (the second and third sections).
+        let (seconds, full) = (101.0, 23.3..54.1);
+        let fps = std::env::var("BUTTERCANDY_FPS")
+            .ok()
+            .and_then(|fps| fps.parse().ok())
+            .unwrap_or(60.0f32);
+        // A sixteenth note at 124 beats a minute, in seconds.
+        let step = 60.0 / 124.0 / 4.0;
+        let mut trace = String::new();
+        println!(
+            "{:6} {:>5} {:>5} {:>5} {:>5} {:>5}   {:>11} {:>11}   (at {fps} fps: hits in {seconds} s; levels as mean/peak over {full:?} s)",
+            "take", "beat", "kick", "snare", "hat", "note", "bass line", "tune"
+        );
+        for (take, name) in TAKES.iter().enumerate() {
+            let mut counts = [0.0f32; 5];
+            // How long after the sixteenth it belongs to each hit was found.
+            let mut late: [Vec<f32>; 5] = Default::default();
+            let (mut bass, mut tune, mut frames) = ((0.0f32, 0.0f32), (0.0f32, 0.0f32), 0.0f32);
+            demo(take.checked_sub(1), seconds, fps, |frame, a| {
+                let now = [
+                    a.beat.count,
+                    a.onsets[0].count,
+                    a.onsets[1].count,
+                    a.onsets[2].count,
+                    a.note.count,
+                ];
+                for (voice, (was, now)) in counts.iter_mut().zip(now).enumerate() {
+                    if now > *was {
+                        let at = (frame + 1) as f32 / fps;
+                        late[voice].push((at - (at / step).floor() * step) * 1000.0);
+                        writeln!(trace, "hit {name} {} {frame}", HITS[voice]).unwrap();
+                    }
+                    *was = now;
+                }
+                writeln!(
+                    trace,
+                    "level {name} {frame} {:.4} {:.4} {:.4}",
+                    a.bassline, a.melody, a.pitch
+                )
+                .unwrap();
+                if full.contains(&(frame as f32 / fps)) {
+                    bass = (bass.0 + a.bassline, bass.1.max(a.bassline));
+                    tune = (tune.0 + a.melody, tune.1.max(a.melody));
+                    frames += 1.0;
+                }
+            });
+            println!(
+                "{name:6} {:5} {:5} {:5} {:5} {:5}   {:.2} / {:.2} {:.2} / {:.2}",
+                counts[0],
+                counts[1],
+                counts[2],
+                counts[3],
+                counts[4],
+                bass.0 / frames,
+                bass.1,
+                tune.0 / frames,
+                tune.1
+            );
+            if take == 0 {
+                for (voice, late) in late.iter_mut().enumerate() {
+                    late.sort_by(f32::total_cmp);
+                    if let (Some(first), Some(last)) = (late.first(), late.last()) {
+                        println!(
+                            "         {:5} found {first:.0} to {last:.0} ms after its sixteenth (median {:.0})",
+                            HITS[voice],
+                            late[late.len() / 2]
+                        );
+                    }
+                }
+            }
+        }
+        if let Ok(path) = std::env::var("BUTTERCANDY_TRACE") {
+            std::fs::write(path, trace).unwrap();
+        }
     }
 
     #[test]

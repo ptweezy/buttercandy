@@ -9,7 +9,10 @@
 //! - the place to fall to: the centre (nucleus) of a miniature copy of the
 //!   set, found by `find_leg`, small enough to be a hundred thousand million
 //!   times deep or more;
-//! - that nucleus's orbit, which is periodic, as the reference;
+//! - that nucleus's orbit, which is periodic, as the reference, two steps
+//!   of it to each entry of the table the shader reads it from (`Leg::write`):
+//!   reading the table is the slowest part of a step, and this way the shader
+//!   reads it once in two;
 //! - where to start: the first few thousand iterations move every pixel of
 //!   the view almost alike, so the view's orbits are a cubic polynomial in
 //!   the pixel's offset there (`Series`), and the shader starts from that
@@ -27,7 +30,7 @@
 //! when a pixel comes nearer to 0 than to it), and how nuclei are hunted (the
 //! period of a box of the plane, then Newton's method).
 //!
-//! The shader's loop is repeated here (`shader_escape`) to test it against
+//! The shader's loop is repeated here (`shader_orbit`) to test it against
 //! plain 64-bit iteration: change it and `iterate` in jawbreaker.wgsl
 //! together.
 //!
@@ -295,6 +298,23 @@ impl Leg {
             orbit,
         }
     }
+
+    /// The step of the orbit after its beginning, as the shader has it. The
+    /// shader starts the orbit again and again, and is handed this with the
+    /// view to save it a look at the table each time.
+    fn first_step(&self) -> [f32; 2] {
+        self.orbit[1 % self.orbit.len()].f32s()
+    }
+
+    /// Put the orbit in the leg's half of the table: in entry m, step m and
+    /// the step after it, which after the last is step 0 again.
+    fn write(&self, half: &mut [f32]) {
+        let period = self.orbit.len();
+        for (m, z) in self.orbit.iter().enumerate() {
+            half[m * 4..m * 4 + 2].copy_from_slice(&z.f32s());
+            half[m * 4 + 2..m * 4 + 4].copy_from_slice(&self.orbit[(m + 1) % period].f32s());
+        }
+    }
 }
 
 /// A small generator of random numbers: the path has to repeat exactly in a
@@ -409,7 +429,8 @@ fn openness(leg: &Leg) -> f64 {
     open as f64 / all as f64
 }
 
-/// Steps the shader takes after the skipped ones: `MAXIT` in jawbreaker.wgsl.
+/// Steps the shader gives every pixel after the skipped ones: `MAXIT` in
+/// jawbreaker.wgsl.
 const STEPS: usize = 640;
 
 /// The share of open ground that looks best: tangle and terraces in about
@@ -585,10 +606,7 @@ impl Dive {
                 None => return,
             },
         };
-        for (i, z) in leg.orbit.iter().enumerate() {
-            let at = (half * ORBIT + i) * 4;
-            self.table[at..at + 2].copy_from_slice(&z.f32s());
-        }
+        leg.write(&mut self.table[half * ORBIT * 4..][..ORBIT * 4]);
         self.dirty = true;
     }
 
@@ -618,7 +636,8 @@ impl Dive {
     }
 
     /// One view's sixteen numbers: where each pixel starts, and from which
-    /// step.
+    /// step. (A seventeenth, the other half of the orbit's first step, is in
+    /// the last row of `params`.)
     fn pack_view(leg: &Leg, half: usize, v: View, skip: usize) -> [[f32; 4]; 4] {
         let s = v.ln_s.exp();
         let off = (v.centre - leg.nucleus).scale(1.0 / s);
@@ -637,8 +656,9 @@ impl Dive {
                 (half * ORBIT) as f32,
             ],
             [a.re as f32, a.im as f32, b.re as f32, b.im as f32],
-            // The steps skipped, for the shader to count on from.
-            [c.re as f32, c.im as f32, skip as f32, 0.0],
+            // The steps skipped, for the shader to count on from, and the
+            // real part of the orbit's first step.
+            [c.re as f32, c.im as f32, skip as f32, leg.first_step()[0]],
         ]
     }
 
@@ -663,11 +683,14 @@ impl Dive {
 
         let dissolve = if self.next.is_some() { self.dissolve() } else { 0.0 };
         let mut b = [[0.0; 4]; 4];
+        // The imaginary parts of the two orbits' first steps.
+        let mut first = [self.leg.first_step()[1], 0.0];
         if let (Some(next), true) = (&self.next, dissolve > 0.0) {
             let v = self.handed_on(view);
             let s = v.ln_s.exp();
             let reach = (v.centre - next.nucleus).abs() / s + REACH;
             b = Self::pack_view(next, 1 - self.half, v, next.series.skip(0, s, reach));
+            first[1] = next.first_step()[1];
         }
         self.params = [
             a[0],
@@ -679,7 +702,7 @@ impl Dive {
             b[2],
             b[3],
             [(q * dth.cos()) as f32, (q * dth.sin()) as f32, t.re as f32, t.im as f32],
-            [dissolve as f32, 0.0, 0.0, 0.0],
+            [dissolve as f32, 0.0, first[0], first[1]],
         ];
     }
 }
@@ -807,57 +830,274 @@ mod tests {
         None
     }
 
-    /// The shader's loop, in the shader's 32-bit floats: the step at which
-    /// the pixel `u` screen units from the nucleus leaves.
-    fn shader_escape(leg: &Leg, v: View, skip: usize, u: [f32; 2], cap: usize) -> Option<usize> {
-        fn mul(a: [f32; 2], b: [f32; 2]) -> [f32; 2] {
-            [a[0] * b[0] - a[1] * b[1], a[0] * b[1] + a[1] * b[0]]
+    /// How the shader's loop ends for a pixel: it leaves, its slope is too
+    /// steep to go on, or it is out of steps.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum End {
+        Left,
+        Steep,
+        Spent,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    struct Ended {
+        end: End,
+        /// Steps taken, as the shader counts them: the skipped ones included.
+        n: usize,
+        z: C,
+        slope: C,
+    }
+
+    impl Ended {
+        /// The log of the distance to the set, in screen units, as `place`
+        /// in the shader has it.
+        fn log_distance(&self) -> f64 {
+            let m = dot(self.z) as f64;
+            (m.sqrt() * 0.5 * m.ln() / (dot(self.slope) as f64).sqrt()).ln()
         }
-        fn add(a: [f32; 2], b: [f32; 2]) -> [f32; 2] {
-            [a[0] + b[0], a[1] + b[1]]
+
+        /// Is it drawn as glaze for want of steps? (One out of steps whose
+        /// slope is gentle is drawn as the set's body.)
+        fn unfinished(&self) -> bool {
+            self.end == End::Spent && dot(self.slope) > GENTLE * GENTLE
         }
-        fn dot(a: [f32; 2]) -> f32 {
-            a[0] * a[0] + a[1] * a[1]
+    }
+
+    type C = [f32; 2];
+
+    fn mul(a: C, b: C) -> C {
+        [a[0] * b[0] - a[1] * b[1], a[0] * b[1] + a[1] * b[0]]
+    }
+
+    fn add(a: C, b: C) -> C {
+        [a[0] + b[0], a[1] + b[1]]
+    }
+
+    fn dot(a: C) -> f32 {
+        a[0] * a[0] + a[1] * a[1]
+    }
+
+    fn ends(full: C, slope: C) -> Option<End> {
+        if dot(full) > 1e6 {
+            Some(End::Left)
+        } else if dot(slope) > 1e11 {
+            Some(End::Steep)
+        } else {
+            None
         }
+    }
+
+    /// One step of the slope, and one of the difference from the reference
+    /// orbit where that is at `z`.
+    fn step(slope: C, full: C, dz: C, z: C, s: f32, dc: C) -> (C, C) {
+        (
+            add(mul([2.0 * full[0], 2.0 * full[1]], slope), [s, 0.0]),
+            add(mul(dz, add([2.0 * z[0], 2.0 * z[1]], dz)), dc),
+        )
+    }
+
+    /// Where the shader starts the pixel `u` screen units from the nucleus:
+    /// `viewAt` and the top of `iterate`.
+    struct Start {
+        s: f32,
+        dz: C,
+        slope: C,
+        dc: C,
+        m: usize,
+        period: usize,
+        /// The orbit's first step, as the view has it.
+        z1: C,
+    }
+
+    fn start(leg: &Leg, v: View, skip: usize, u: C) -> Start {
         let p = Dive::pack_view(leg, 0, v, skip);
         let s = p[0][2];
         let (a, b, c) = ([p[2][0], p[2][1]], [p[2][2], p[2][3]], [p[3][0], p[3][1]]);
-        let period = leg.orbit.len();
-        let orbit = |m: usize| leg.orbit[m].f32s();
-        let mut dz = mul(u, add(a, mul(u, add(b, mul(u, c)))));
-        let dc = [s * u[0], s * u[1]];
-        let mut m = skip % period;
-        let mut zm = orbit(m);
-        let mut full = add(zm, dz);
-        for i in 0..cap {
-            if dot(full) > 1e6 {
-                return Some(skip + i);
+        Start {
+            s,
+            dz: mul(u, add(a, mul(u, add(b, mul(u, c))))),
+            slope: add(
+                a,
+                mul(u, add([2.0 * b[0], 2.0 * b[1]], mul([3.0 * u[0], 3.0 * u[1]], c))),
+            ),
+            dc: [s * u[0], s * u[1]],
+            m: p[1][2] as usize,
+            period: p[1][1] as usize,
+            z1: [p[3][3], leg.first_step()[1]],
+        }
+    }
+
+    /// A leg's half of the table, as the shader is sent it.
+    fn table(leg: &Leg) -> Vec<f32> {
+        let mut half = vec![0.0; ORBIT * 4];
+        leg.write(&mut half);
+        half
+    }
+
+    /// The shader's loop, in the shader's 32-bit floats: `steps` steps for
+    /// the pixel (the shader's MAXIT), and `extra` more (its EXTRA) if it is
+    /// then still going and too steep to be the set's body.
+    fn shader_orbit(leg: &Leg, table: &[f32], v: View, skip: usize, u: C, steps: usize, extra: usize) -> Ended {
+        assert!(steps.is_multiple_of(2) && extra.is_multiple_of(2));
+        let Start {
+            s,
+            mut dz,
+            mut slope,
+            dc,
+            mut m,
+            period,
+            z1,
+        } = start(leg, v, skip, u);
+        let entry = |m: usize| -> [f32; 4] { table[m * 4..m * 4 + 4].try_into().unwrap() };
+        // The orbit's beginning: 0, and the step after it.
+        let first = [0.0, 0.0, z1[0], z1[1]];
+        let mut e = entry(m);
+        let mut full = add([e[0], e[1]], dz);
+        let mut end = End::Spent;
+        let mut i = 0;
+        let mut limit = steps;
+        for _ in 0..2 {
+            while i < limit {
+                if let Some(how) = ends(full, slope) {
+                    end = how;
+                    break;
+                }
+                (slope, dz) = step(slope, full, dz, [e[0], e[1]], s, dc);
+                m += 1;
+                if m >= period {
+                    m = 0;
+                }
+                let mut z = [e[2], e[3]];
+                full = add(z, dz);
+                if dot(full) < dot(dz) {
+                    dz = full;
+                    m = 0;
+                    z = [0.0, 0.0];
+                }
+                if let Some(how) = ends(full, slope) {
+                    end = how;
+                    i += 1;
+                    break;
+                }
+                (slope, dz) = step(slope, full, dz, z, s, dc);
+                m += 1;
+                if m >= period {
+                    m = 0;
+                }
+                e = entry(m);
+                full = add([e[0], e[1]], dz);
+                if dot(full) < dot(dz) {
+                    dz = full;
+                    m = 0;
+                    e = first;
+                }
+                i += 2;
             }
-            dz = add(mul(dz, add([2.0 * zm[0], 2.0 * zm[1]], dz)), dc);
+            if end != End::Spent || dot(slope) <= GENTLE * GENTLE {
+                break;
+            }
+            limit = steps + extra;
+        }
+        Ended {
+            end,
+            n: skip + if end == End::Spent { steps } else { i },
+            z: full,
+            slope,
+        }
+    }
+
+    /// The same steps taken one at a time, each with its own look at the
+    /// orbit: the loop as it was before the table held two steps to an
+    /// entry.
+    fn single_steps(leg: &Leg, v: View, skip: usize, u: C, steps: usize) -> Ended {
+        let Start {
+            s,
+            mut dz,
+            mut slope,
+            dc,
+            mut m,
+            period,
+            ..
+        } = start(leg, v, skip, u);
+        let mut z = leg.orbit[m].f32s();
+        let mut full = add(z, dz);
+        for i in 0..steps {
+            if let Some(end) = ends(full, slope) {
+                return Ended {
+                    end,
+                    n: skip + i,
+                    z: full,
+                    slope,
+                };
+            }
+            (slope, dz) = step(slope, full, dz, z, s, dc);
             m += 1;
             if m >= period {
                 m = 0;
             }
-            zm = orbit(m);
-            full = add(zm, dz);
+            z = leg.orbit[m].f32s();
+            full = add(z, dz);
             if dot(full) < dot(dz) {
                 dz = full;
                 m = 0;
-                zm = [0.0, 0.0];
+                z = [0.0, 0.0];
             }
         }
-        None
+        Ended {
+            end: End::Spent,
+            n: skip + steps,
+            z: full,
+            slope,
+        }
+    }
+
+    /// The same pixel's orbit in 64 bits, a step at a time, as the difference
+    /// from the reference orbit (the pixel's own c has too few digits left
+    /// this deep to iterate it plainly): how it ends, at which step, and the
+    /// log of its distance from the set if it leaves.
+    fn true_orbit(leg: &Leg, v: View, skip: usize, u: Z, steps: usize) -> (End, usize, f64) {
+        let s = v.ln_s.exp();
+        let (a, b, c) = (
+            leg.series.a[skip].scale(s),
+            leg.series.b[skip].scale(s * s),
+            leg.series.c[skip].scale(s * s * s),
+        );
+        let period = leg.orbit.len();
+        let mut dz = u * (a + u * (b + u * c));
+        let mut slope = a + u * (b.scale(2.0) + (u * c).scale(3.0));
+        let dc = u.scale(s);
+        let mut m = skip % period;
+        let mut full = leg.orbit[m] + dz;
+        for n in 0..steps {
+            if full.norm() > 1e6 {
+                let log_distance = (full.abs() * full.abs().ln() / slope.abs()).ln();
+                return (End::Left, skip + n, log_distance);
+            }
+            if slope.norm() > 1e11 {
+                return (End::Steep, skip + n, f64::NEG_INFINITY);
+            }
+            slope = (full * slope).scale(2.0) + Z::new(s, 0.0);
+            dz = dz * (leg.orbit[m].scale(2.0) + dz) + dc;
+            m = (m + 1) % period;
+            full = leg.orbit[m] + dz;
+            if full.norm() < dz.norm() {
+                dz = full;
+                m = 0;
+            }
+        }
+        (End::Spent, skip + steps, f64::NEG_INFINITY)
     }
 
     #[test]
     fn the_shaders_loop_agrees_with_plain_iteration() {
         let leg = find_leg(7);
+        let half = table(&leg);
         let size = leg.size.abs();
         assert!((SMALLEST..=BIGGEST).contains(&size), "size {size:e}");
         // From the whole set down to where the dissolve is over.
         let mut ln_s = 0.0;
         let mut skip = 0;
-        let (mut same, mut all) = (0, 0);
+        let (mut same, mut left, mut all) = (0, 0, 0);
         while ln_s > (DISSOLVE_TO * size).ln() {
             let v = View {
                 centre: leg.nucleus,
@@ -894,13 +1134,18 @@ mod tests {
             for (u, n) in found {
                 if n <= soonest + 25 {
                     all += 1;
-                    same += (shader_escape(&leg, v, skip, u.f32s(), 4000) == Some(n)) as usize;
+                    // (A few the shader does not see leave: on the way out
+                    // their slope passes the steepness that ends a pixel.)
+                    let got = shader_orbit(&leg, &half, v, skip, u.f32s(), 4000, 0);
+                    left += (got.end == End::Left) as usize;
+                    same += (got.end == End::Left && got.n == n) as usize;
                 }
             }
             ln_s -= 0.7;
         }
         assert!(all > 300, "only {all} points to compare");
-        assert!(same * 100 >= all * 97, "{same} of {all} agree");
+        assert!(left * 100 >= all * 90, "{left} of {all} leave");
+        assert!(same * 100 >= left * 97, "{same} of {left} agree");
     }
 
     #[test]
@@ -927,10 +1172,157 @@ mod tests {
         assert!((last * last + leg.nucleus).abs() < 1e-6);
     }
 
+    /// EXTRA and GENTLE in jawbreaker.wgsl: the steps a pixel has after its
+    /// first `STEPS` if it is still going, and the slope under which it is
+    /// taken for the set's body and has none.
+    const EXTRA: usize = 256;
+    const GENTLE: f32 = 100.0;
+
     #[test]
-    fn the_shader_takes_the_steps_the_search_counts_on() {
+    fn the_shader_and_the_driver_agree_on_their_numbers() {
         let source = crate::gfx::presets::PRESETS[crate::gfx::presets::index_of("jawbreaker")].source;
         assert!(source.contains(&format!("const MAXIT: i32 = {STEPS};")));
+        assert!(source.contains(&format!("const EXTRA: i32 = {EXTRA};")));
+        assert!(source.contains(&format!("const GENTLE: f32 = {GENTLE:?};")));
+        // The shader takes its steps two at a time.
+        const { assert!(STEPS.is_multiple_of(2) && EXTRA.is_multiple_of(2)) };
+    }
+
+    #[test]
+    fn the_table_holds_the_orbit_two_steps_to_an_entry() {
+        for leg in [first_leg(), find_leg(7)] {
+            let half = table(&leg);
+            let period = leg.orbit.len();
+            for m in 0..period {
+                assert_eq!(half[m * 4..m * 4 + 2], leg.orbit[m].f32s(), "step {m}");
+                if m + 1 < period {
+                    assert_eq!(half[m * 4 + 2..m * 4 + 4], leg.orbit[m + 1].f32s(), "after step {m}");
+                }
+            }
+            // The orbit starts from 0, and a round of it ends there.
+            assert_eq!(half[..2], [0.0, 0.0]);
+            assert_eq!(half[2..4], leg.first_step());
+            assert_eq!(half[period * 4 - 2..period * 4], [0.0, 0.0]);
+            assert!(half[period * 4..].iter().all(|&x| x == 0.0));
+        }
+    }
+
+    /// A view some way down the first legs of the fall, and pixels of it:
+    /// a grid over the whole picture and another over the middle of it,
+    /// where the copy is, as offsets from the nucleus in screen units.
+    fn pixels(depth: f64) -> (Dive, Vec<Z>) {
+        let mut dive = Dive::new();
+        dive.fast_forward(depth);
+        let v = dive.view;
+        let off = (v.centre - dive.leg.nucleus).scale((-v.ln_s).exp());
+        let mut pts = Vec::new();
+        for spread in [1.0, 0.08] {
+            for k in 0..24 * 24 {
+                let ps = Z::new(
+                    ((k % 24) as f64 + 0.37) / 12.0 - 1.0,
+                    ((k / 24) as f64 + 0.61) / 12.0 - 1.0,
+                );
+                pts.push(off + turn(v.theta, Z::new(ps.re * 1.7 * spread, ps.im * 0.95 * spread)));
+            }
+        }
+        (dive, pts)
+    }
+
+    #[test]
+    fn each_view_is_handed_its_orbits_first_step() {
+        // In the dissolve, where there are two views.
+        let (dive, _) = pixels(18.7);
+        let p = dive.params;
+        assert!(p[9][0] > 0.0, "no dissolve");
+        assert_eq!([p[3][3], p[9][2]], dive.leg.orbit[1].f32s());
+        assert_eq!([p[7][3], p[9][3]], dive.next.as_ref().unwrap().orbit[1].f32s());
+    }
+
+    /// Depths of the fall to test at: near the top of the first leg, down
+    /// it, in the dissolve at its end, and the same of the second.
+    const DEPTHS: [f64; 8] = [4.0, 10.0, 17.9, 18.7, 19.4, 24.0, 37.5, 41.3];
+
+    #[test]
+    fn two_steps_to_a_read_are_the_same_two_steps() {
+        // Not nearly the same: the same numbers, to the last bit.
+        for depth in DEPTHS {
+            let (dive, pts) = pixels(depth);
+            let (leg, v, skip) = (&dive.leg, dive.view, dive.skip);
+            let half = table(leg);
+            let mut left = 0;
+            for &u in &pts {
+                let two = shader_orbit(leg, &half, v, skip, u.f32s(), STEPS + EXTRA, 0);
+                let one = single_steps(leg, v, skip, u.f32s(), STEPS + EXTRA);
+                assert_eq!(two, one, "depth {depth}, pixel {u:?}");
+                left += (two.end == End::Left) as usize;
+            }
+            assert!(left > 200, "depth {depth}: only {left} pixels leave");
+        }
+    }
+
+    #[test]
+    fn the_terraces_are_where_plain_iteration_puts_them() {
+        let px = 2.0 / 2160.0;
+        for depth in DEPTHS {
+            let (dive, pts) = pixels(depth);
+            let (leg, v, skip) = (&dive.leg, dive.view, dive.skip);
+            let half = table(leg);
+            let (mut left, mut late, mut other, mut ended) = (0, 0, 0, 0);
+            let mut furthest: f64 = 0.0;
+            for &u in &pts {
+                let truth = true_orbit(leg, v, skip, u, STEPS + EXTRA);
+                let got = shader_orbit(leg, &half, v, skip, u.f32s(), STEPS, EXTRA);
+                if truth.0 == End::Spent || got.end == End::Spent {
+                    continue;
+                }
+                ended += 1;
+                // (A pixel that leaves in one and is too steep in the other
+                // is one whose slope, on the way out, comes within a
+                // hundredth of the steepness that ends a pixel.)
+                other += (got.end != truth.0) as usize;
+                if got.end == End::Left && truth.0 == End::Left {
+                    left += 1;
+                    late += (got.n != truth.1) as usize;
+                    // An error in the log of the distance is the same as
+                    // moving the pixel by that share of the distance.
+                    furthest = furthest.max((got.log_distance() - truth.2).abs() * truth.2.exp() / px);
+                }
+            }
+            assert!(left > 200, "depth {depth}: only {left} pixels leave");
+            assert!(furthest < 0.1, "depth {depth}: a pixel moved {furthest} px");
+            assert!(
+                late * 200 <= left,
+                "depth {depth}: {late} of {left} leave at another step"
+            );
+            assert!(
+                other * 100 <= ended,
+                "depth {depth}: {other} of {ended} end another way"
+            );
+        }
+    }
+
+    #[test]
+    fn the_second_pass_finishes_most_of_what_the_first_leaves() {
+        // Of the pixels that do end, given steps enough: those drawn as glaze
+        // only for want of steps, with the second pass and without it.
+        let (mut before, mut after) = (0, 0);
+        for depth in DEPTHS {
+            let (dive, pts) = pixels(depth);
+            let (leg, v, skip) = (&dive.leg, dive.view, dive.skip);
+            let half = table(leg);
+            for &u in &pts {
+                if true_orbit(leg, v, skip, u, 60_000).0 == End::Spent {
+                    continue;
+                }
+                before += shader_orbit(leg, &half, v, skip, u.f32s(), STEPS, 0).unfinished() as usize;
+                after += shader_orbit(leg, &half, v, skip, u.f32s(), STEPS, EXTRA).unfinished() as usize;
+            }
+        }
+        assert!(before >= 100, "only {before} unfinished after the first pass");
+        assert!(
+            after * 3 <= before,
+            "{after} unfinished after the second pass, {before} after the first"
+        );
     }
 
     #[test]

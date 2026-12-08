@@ -17,9 +17,11 @@
 //   -----  -----------------------------------  -------------------  ------
 //   KICK   a wave of light runs up the hall     the whole hall,      KICK
 //          from its far end to the eye (the     from its far end at
-//          kick's age is how far it has come),  the centre of the
-//          the far end flares, and the flight   picture
-//          is pushed on a little
+//          kick's age is how far it has come):  the centre of the
+//          the big pearls of the pillars glow   picture
+//          from within as it passes, the far
+//          end flares, and the flight is
+//          pushed on a little
 //   SNARE  light in the seams (snareEnv): for   the joints between   SNARE
 //          an instant the joints between the    the pearls, in a
 //          pearls glow, as if the hall were     swath across the
@@ -56,6 +58,8 @@ const FAR: f32 = 18.0;
 struct Field {
   d: f32,
   tr: vec3f,
+  // How many times smaller than the hall the pearls at p are.
+  k: f32,
 }
 
 // How far p is from the hall, at least, and how it was folded on the way.
@@ -81,7 +85,7 @@ fn field(p0: vec3f, fine: f32) -> Field {
     k *= s;
     if (k > fine) { break; }
   }
-  return Field(0.5 * abs(p.z) / k, tr);
+  return Field(0.5 * abs(p.z) / k, tr, k);
 }
 
 fn scene(uv: vec2f) -> vec3f {
@@ -106,7 +110,7 @@ fn scene(uv: vec2f) -> vec3f {
   var hit = false;
   var steps = 0.0;
   var low = 0.0;
-  var f = Field(1.0, vec3f(0.0));
+  var f = Field(1.0, vec3f(0.0), 1.0);
   var fine = 1.0;
   for (var i = 0; i < MARCH; i++) {
     let p = ro + rd * t;
@@ -165,14 +169,20 @@ fn scene(uv: vec2f) -> vec3f {
     // TUNE: a line of light at one height, higher as the pitch rises.
     surf += voiceCol(TUNE) * tuneBand(depth, 0.04) * (0.4 + 1.6 * glow);
 
-    // KICK: a wave of light from the far end of the hall to the eye.
+    // KICK: a wave of light from the far end of the hall to the eye. What it
+    // passes it lights, and the coarsest things most: the big pearls of the
+    // pillars glow from within as it goes through them, brightest at the
+    // heart of each, where the hall's rule has folded the point least.
     var wave = 0.0;
     for (var k = 0; k < 4; k++) {
       let a = uKickAges[k];
-      let x = (t - (8.0 - 14.0 * fracPace() * a)) / 0.9;
-      wave += exp(-x * x) * exp(-a * 1.6) * uKickHits[k];
+      let x = (t - (8.0 - 14.0 * fracPace() * a)) / 1.1;
+      wave += exp(-x * x) * exp(-a * 1.1) * uKickHits[k];
     }
-    surf += voiceCol(KICK) * min(wave * fracAmp(), 1.0) * (0.12 + 1.3 * glow);
+    let heart = 1.0 - sstep(1.5, 5.5, log2(f.k));
+    let pillar = sstep(0.05, 0.2, depth) * (1.0 - sstep(0.8, 0.95, depth));
+    let within = heart * pillar * (0.4 + 0.6 * max(dot(n, -rd), 0.0));
+    surf += voiceCol(KICK) * min(wave * fracAmp(), 1.0) * (0.12 + 1.3 * glow + 2.4 * within);
 
     // HATS: glints in the tracery overhead.
     let cell = floor(p * 60.0);
