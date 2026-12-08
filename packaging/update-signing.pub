@@ -1,0 +1,81 @@
+# The public half of the key that signs every release's update.json: an
+# ML-DSA-87 key (FIPS 204), the post-quantum signature NSA's CNSA 2.0 suite
+# approves for signing software. A copy of buttercandy installs no update
+# that this key did not sign. With OpenSSL 3.5 or later, anyone can check a
+# release's manifest against it:
+#
+#   openssl pkeyutl -verify -rawin -pubin -inkey update-signing.pub \
+#     -in update.json -sigfile update.json.sig
+#
+# Until there is a key, this file holds only comments and releases are not
+# offered as updates. To make the key, once, with OpenSSL 3.5 or later (the
+# private key is kept as its 32-byte seed):
+#
+#   (umask 077 && openssl genpkey -algorithm ML-DSA-87 \
+#     -provparam ml-dsa.output_formats=seed-only -out buttercandy-update.key)
+#   openssl pkey -in buttercandy-update.key -pubout >> packaging/update-signing.pub
+#
+# then store the private half as the repository secret UPDATE_SIGNING_KEY:
+#
+#   gh secret set UPDATE_SIGNING_KEY < buttercandy-update.key
+#
+# keep a copy of it somewhere safe and offline, and commit this file. Copies
+# already installed trust only this key, so a lost private key means they
+# can no longer be updated.
+-----BEGIN PUBLIC KEY-----
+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
+MDwLHQbfh8fCO+8qijnLj+gcSsMyFw==
+-----END PUBLIC KEY-----

@@ -9,21 +9,39 @@ repository = "https://github.com/ptweezy/buttercandy"
 publish = false
 
 [dependencies]
+# Reads the PEM of the update signing key.
+base64 = "0.23"
 bytemuck = { version = "1.25", features = ["derive"] }
 cosmic-text = "0.19"
 cpal = "0.18"
 dirs = "7"
 env_logger = "0.11"
+# ML-DSA-87 (FIPS 204), which update manifests are signed with: pure Rust,
+# tested against NIST's ACVP vectors; src/update/feed.rs.
+fips204 = { version = "0.5", default-features = false, features = ["ml-dsa-87"] }
+flate2 = "1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 log = "0.4"
 pollster = "1"
 rfd = "0.18"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
 sys-locale = "0.3"
 symphonia = { version = "0.5", features = ["all", "opt-simd"] }
+tar = { version = "0.4", default-features = false }
 wgpu = "30"
 winit = "0.30"
+
+# HTTPS for the updater, through the system's own TLS (SChannel on Windows,
+# Security.framework on macOS) and its own certificate store, so a proxy that
+# the system trusts works too. Linux has no system TLS to speak of: rustls
+# there, which also reads the system's certificates.
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+ureq = { version = "3.5", default-features = false, features = ["native-tls-no-default"] }
+
+[target.'cfg(not(any(windows, target_os = "macos")))'.dependencies]
+ureq = { version = "3.5", default-features = false, features = ["rustls", "platform-verifier"] }
 
 # On Linux it is the sound server (PulseAudio, or PipeWire speaking its
 # protocol) that knows about monitor sources, which is how system audio is

@@ -24,9 +24,11 @@ use crate::stage::Stage;
 use crate::ui::Input;
 use crate::ui::logo::{self, Logo};
 use crate::ui::view::{Action, Model, Popover, TrackRow};
+use crate::update;
 
 pub enum UserEvent {
     FilesPicked(Vec<PathBuf>),
+    Update(update::Event),
 }
 
 struct Track {
@@ -76,6 +78,10 @@ struct Running {
     window_shot: Option<String>,
     /// False for smoke-test runs, which must not touch the saved settings.
     persist: bool,
+    /// Background checks for new releases, in a build that updates itself.
+    updater: Option<update::Updater>,
+    /// The version line in the settings, and what the updater has done.
+    version_note: String,
 }
 
 struct App {
@@ -110,7 +116,7 @@ fn display_hz(window: &Window) -> Option<u32> {
 }
 
 impl Running {
-    fn new(event_loop: &ActiveEventLoop, opts: &Opts) -> Result<Self, String> {
+    fn new(event_loop: &ActiveEventLoop, opts: &Opts, proxy: &EventLoopProxy<UserEvent>) -> Result<Self, String> {
         let mut settings = Settings::load();
         if let Some(p) = &opts.preset_arg {
             settings.preset = p.clone();
@@ -185,6 +191,17 @@ impl Running {
         let engine = Engine::new();
         engine.set_volume(if settings.muted { 0.0 } else { settings.volume });
 
+        // Smoke tests leave the network alone.
+        let persist = opts.exit_after.is_none();
+        let updater = if persist {
+            let proxy = proxy.clone();
+            update::start(settings.auto_update, move |event| {
+                let _ = proxy.send_event(UserEvent::Update(event));
+            })
+        } else {
+            None
+        };
+
         let mut r = Self {
             window,
             surface,
@@ -225,7 +242,9 @@ impl Running {
             cursor_pointer: false,
             exit_at: opts.exit_after.map(|s| Instant::now() + Duration::from_secs_f32(s)),
             window_shot: opts.window_shot.clone(),
-            persist: opts.exit_after.is_none(),
+            persist,
+            updater,
+            version_note: format!("Version {}", env!("CARGO_PKG_VERSION")),
         };
         if opts.fullscreen {
             r.window.set_fullscreen(Some(Fullscreen::Borderless(None)));
@@ -253,6 +272,27 @@ impl Running {
 
     fn toast(&mut self, text: impl Into<String>) {
         self.stage.view.toast(text);
+    }
+
+    /// What the updater found or did. A release it installed runs from the
+    /// next launch; one it cannot install, the user is told how to get.
+    fn update_event(&mut self, event: update::Event) {
+        let current = env!("CARGO_PKG_VERSION");
+        match event {
+            update::Event::Installed { version } => {
+                self.version_note = format!("Version {current} · {version} starts next launch");
+                self.stage.view.toast_for(
+                    format!("Updated to {version} · it starts next time you open buttercandy"),
+                    8.0,
+                );
+            }
+            update::Event::Available { version, how } => {
+                self.version_note = format!("Version {current} · {version} is out");
+                self.stage
+                    .view
+                    .toast_for(format!("buttercandy {version} is out · {how}"), 10.0);
+            }
+        }
     }
 
     // ---- playlist ---------------------------------------------------------
@@ -545,6 +585,13 @@ impl Running {
             }
             Action::ToggleFps => {
                 self.settings.show_fps = !self.settings.show_fps;
+                self.touch_settings();
+            }
+            Action::ToggleAutoUpdate => {
+                self.settings.auto_update = !self.settings.auto_update;
+                if let Some(updater) = &self.updater {
+                    updater.set_enabled(self.settings.auto_update);
+                }
                 self.touch_settings();
             }
             Action::PlayIndex(i) => self.play_index(i),
@@ -852,6 +899,8 @@ impl Running {
                 ]
             },
             dropping: self.dropping,
+            updates: self.updater.is_some(),
+            version_note: &self.version_note,
         };
         let actions = self.stage.view.build(&mut self.stage.ui, &model);
         // One-shot input has been consumed.
@@ -926,7 +975,7 @@ impl ApplicationHandler<UserEvent> for App {
         if self.running.is_some() {
             return;
         }
-        match Running::new(event_loop, &self.opts) {
+        match Running::new(event_loop, &self.opts, &self.proxy) {
             Ok(r) => self.running = Some(r),
             Err(e) => {
                 eprintln!("buttercandy: {e}");
@@ -939,6 +988,7 @@ impl ApplicationHandler<UserEvent> for App {
         if let Some(r) = &mut self.running {
             match event {
                 UserEvent::FilesPicked(paths) => r.add_files(paths),
+                UserEvent::Update(event) => r.update_event(event),
             }
         }
     }

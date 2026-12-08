@@ -112,8 +112,42 @@ ready-made build, with a `SHA256SUMS` file to check it against:
 | macOS 14.2 or newer, Apple silicon or Intel | `buttercandy-macos-universal.dmg` | Open it and drag buttercandy to Applications. |
 | Linux, x64 or ARM64 | `buttercandy-linux-amd64.tar.gz` or `-arm64.tar.gz` | Unpack, then run `./buttercandy --install-desktop` once (see below). Needs a Vulkan driver and glibc 2.39 or newer. |
 
+On a Mac, Homebrew installs the same app:
+
+```bash
+brew install --cask ptweezy/tap/buttercandy
+```
+
 A release's notes say whether its Windows and macOS builds are code-signed,
 and how to open them when they are not.
+
+### Staying up to date
+
+There is nothing to do: buttercandy keeps itself up to date. Every few hours
+it asks GitHub whether a newer release is out, and if so fetches it, checks
+it, and puts it in place of the copy you have. The next time you open
+buttercandy it is the new version; until then the one that is running carries
+on undisturbed, and a note says what is waiting. That holds however you
+installed it: unzipped or unpacked anywhere you can write to, dragged to
+Applications, or with the Homebrew cask (which leaves updates to the app, so
+`brew upgrade` does not fight it).
+
+A copy a package manager owns (Scoop, winget, a Linux distribution, Nix) is
+left to the package manager, and buttercandy only says which command updates
+it. A copy that cannot replace itself (in a folder only an administrator can
+write to, or opened straight from the disk image) says where to get the new
+version.
+
+Every release's downloads are listed, with their SHA-512 digests, in an
+`update.json` signed with a key that only the release pipeline holds. The
+signature is ML-DSA-87 (FIPS 204), the post-quantum algorithm NSA's CNSA 2.0
+suite approves for signing software. buttercandy installs nothing that key did
+not sign, nothing whose digest does not match the list, and no program that
+does not start and report the version it should. The check
+sends GitHub nothing but buttercandy's version and the system it runs on.
+*Update automatically* in the settings turns it off, and
+`buttercandy --update` checks at once. Builds you make yourself never update
+themselves.
 
 ## Building
 
@@ -179,7 +213,7 @@ some music on and it moves. Pick another source from the dock, or:
 | `Esc` | Close a panel / leave fullscreen |
 
 Settings (preset, palette, volume, sensitivity, reactivity, glow, auto-cycle,
-graphics quality, target frame rate) are saved to the platform config
+graphics quality, target frame rate, updates) are saved to the platform config
 directory, e.g. `%APPDATA%\buttercandy\settings.json`.
 
 *Sensitivity* is gain: how loud the music has to be to fill the picture.
@@ -218,6 +252,7 @@ buttercandy [options] [files or folders...]
   --volume <0..1>      playback volume
   --target-fps <n>     hold the picture to n frames a second
   --fullscreen         start fullscreen
+  --update             check for a newer release now, install it, and exit
 ```
 
 Headless rendering, with the demo track as the audio source:
@@ -358,6 +393,15 @@ into the build, so `buttercandy --version` on a release reports its tag; the
 version in `Cargo.toml` is only what a local build reports. A `## X.Y.Z`
 section in a `HISTORY.md`, if there is one, leads the release notes. Signing
 is optional: the header of the workflow lists the secrets that turn it on.
+
+A release becomes an update for the copies already installed by carrying a
+signed `update.json` (see [src/update/](src/update/mod.rs)). That needs the
+update signing key, an ML-DSA-87 key pair: its public half in
+[packaging/update-signing.pub](packaging/update-signing.pub), which says how
+to make it and how to check a release with it, and its private half in the
+`UPDATE_SIGNING_KEY` secret. With a
+`HOMEBREW_TAP_TOKEN` secret, each release also moves the Homebrew cask in
+`ptweezy/homebrew-tap` on to its disk image.
 
 ## Not yet
 

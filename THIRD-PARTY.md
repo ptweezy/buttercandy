@@ -85,7 +85,10 @@ people worked out and published:
 
 buttercandy links Rust crates published under the MIT, Apache-2.0, Zlib, BSD,
 ISC, Unicode and similar permissive licences, and the Symphonia audio
-decoders under the Mozilla Public License 2.0. None of their source is in
+decoders under the Mozilla Public License 2.0. The Linux builds also carry
+Mozilla's list of root certificates, for the updater's HTTPS, from the
+webpki-roots crate under the Community Data License Agreement, Permissive,
+version 2.0. None of their source is in
 this repository; `Cargo.lock` lists the exact versions, and
 
 ```bash

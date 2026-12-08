@@ -1,17 +1,20 @@
 #!/usr/bin/env bash
 # Print the body of a GitHub Release.
 #
-#   release_notes.sh VERSION WINDOWS_SIGNED MACOS_SIGNED > release-notes.md
+#   release_notes.sh VERSION WINDOWS_SIGNED MACOS_SIGNED [OFFERED] > release-notes.md
 #
 # If HISTORY.md has a "## VERSION" section it leads the notes. The download
 # table follows, with a line for each system whose build is not signed.
+# OFFERED is true when the release carries a signed update manifest, which
+# installed copies update themselves from.
 # GitHub keeps the line breaks of a release body, so each paragraph below is
 # one long line.
 set -euo pipefail
 
-version="${1:?usage: release_notes.sh VERSION WINDOWS_SIGNED MACOS_SIGNED}"
+version="${1:?usage: release_notes.sh VERSION WINDOWS_SIGNED MACOS_SIGNED [OFFERED]}"
 windows_signed="${2:-false}"
 macos_signed="${3:-false}"
+offered="${4:-false}"
 
 if [ -f HISTORY.md ]; then
   # The section runs to the next "## " heading. Comparing the second field
@@ -45,7 +48,15 @@ cat <<'EOF'
 - **Windows:** unzip anywhere and run `buttercandy.exe`.
 - **macOS:** open the disk image and drag buttercandy to Applications.
 - **Linux:** unpack, then run `./buttercandy --install-desktop` once to add it to the applications menu. It needs a Vulkan driver and glibc 2.39 or newer (Ubuntu 24.04, Fedora 40, Debian 13).
+- **Homebrew (macOS):** `brew install --cask ptweezy/tap/buttercandy`.
 EOF
+
+if [ "$offered" = "true" ]; then
+  cat <<'EOF'
+
+Installed copies of buttercandy update themselves to this release within a few hours, and it starts the next time they are opened. `buttercandy-macos-universal.app.tar.gz`, `update.json` and `update.json.sig` are what they update from; there is no need to download them.
+EOF
+fi
 
 if [ "$windows_signed" != "true" ]; then
   cat <<'EOF'

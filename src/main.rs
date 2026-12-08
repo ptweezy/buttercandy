@@ -21,6 +21,7 @@ mod settings;
 mod shot;
 mod stage;
 mod ui;
+mod update;
 
 use std::path::PathBuf;
 
@@ -47,6 +48,10 @@ buttercandy [options] [files or folders...]
                        display
   --fullscreen         start fullscreen
   --version            print the version, and exit
+  --update             check for a newer release now, install it if this
+                       copy updates itself, and exit (a release build also
+                       checks every few hours while it runs; Settings turns
+                       that off)
   --exit-after <secs>  quit after a while (for smoke tests)
   --window-shot <png>  with --exit-after: save the last frame the window
                        presented, interface included
@@ -126,6 +131,8 @@ pub struct Opts {
     pub icon: Option<String>,
     /// Install (`true`) or remove (`false`) the launcher entry, and exit.
     pub desktop_entry: Option<bool>,
+    /// Check for a newer release, install it, and exit.
+    pub update_now: bool,
 }
 
 fn pair<T: std::str::FromStr>(s: &str, sep: char) -> Option<(T, T)> {
@@ -165,6 +172,7 @@ fn parse() -> Result<Opts, String> {
         logo_sheet: None,
         icon: None,
         desktop_entry: None,
+        update_now: false,
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -231,6 +239,7 @@ fn parse() -> Result<Opts, String> {
             "--icon" => o.icon = Some(value("--icon")?),
             "--install-desktop" => o.desktop_entry = Some(true),
             "--uninstall-desktop" => o.desktop_entry = Some(false),
+            "--update" => o.update_now = true,
             flag if flag.starts_with("--") => return Err(format!("unknown option {flag}\n\n{USAGE}")),
             file => o.files.push(PathBuf::from(file)),
         }
@@ -295,7 +304,9 @@ fn main() {
             std::process::exit(2);
         }
     };
-    let result = if let Some(install) = opts.desktop_entry {
+    let result = if opts.update_now {
+        update::run_now()
+    } else if let Some(install) = opts.desktop_entry {
         desktop_entry(install)
     } else if let Some(path) = opts.icon.clone() {
         save_icon(&path, opts.size.0.min(opts.size.1))

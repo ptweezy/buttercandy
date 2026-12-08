@@ -200,6 +200,7 @@ fn take(
                 Source::System => ("System audio", "Speakers (Realtek Audio)"),
                 _ => ("Nothing playing", "Open a file or pick a source"),
             };
+            let version_note = format!("Version {}", env!("CARGO_PKG_VERSION"));
             let model = Model {
                 source,
                 playing: source != Source::None,
@@ -229,6 +230,9 @@ fn take(
                     ]
                 },
                 dropping: state == "drop",
+                // As a release build shows them.
+                updates: true,
+                version_note: &version_note,
             };
             stage.view.build(&mut stage.ui, &model);
         }

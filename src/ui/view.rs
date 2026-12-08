@@ -43,6 +43,10 @@ pub struct Model<'a> {
     pub voices: [f32; 5],
     /// Files are being dragged over the window.
     pub dropping: bool,
+    /// This build updates itself, so the settings offer to stop it.
+    pub updates: bool,
+    /// The version, and what the updater has done about a newer one.
+    pub version_note: &'a str,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -76,6 +80,7 @@ pub enum Action {
     /// Frames per second to hold the picture to; 0 for no target.
     SetTargetFps(u32),
     ToggleFps,
+    ToggleAutoUpdate,
     PlayIndex(usize),
     RemoveIndex(usize),
     ClearQueue,
@@ -97,7 +102,8 @@ pub struct View {
     /// Keep the chrome off screen (toggled with H).
     pub hidden: bool,
     queue_scroll: f32,
-    toasts: Vec<(String, f32)>,
+    /// Each message, how long it has been up and how long it stays.
+    toasts: Vec<(String, f32, f32)>,
     idle: f32,
     last_mouse: (f32, f32),
     over_chrome: bool,
@@ -347,6 +353,21 @@ impl Cx<'_> {
         }
         clicked
     }
+
+    /// An on/off switch, 40 by 24. Returns whether it was clicked.
+    fn switch(&mut self, key: &str, sw: Rect, value: bool) -> bool {
+        let wid = id(key, 0);
+        let hit = self.ui.interact(wid, sw);
+        let on = self.ui.anim(wid ^ 0x44, value as u32 as f32, 18.0);
+        self.ui.rect(sw, 12.0, white(0.14));
+        if on > 0.0 {
+            let (a1, a2) = (alpha(self.a1, on), alpha(self.a2, on));
+            self.ui.gradient(sw, 12.0, a1, a2, false);
+        }
+        let knob = Rect::new(sw.x + 3.0 + 16.0 * on, sw.y + 3.0, 18.0, 18.0);
+        self.ui.glass(knob, 9.0, bead());
+        hit.clicked
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -375,6 +396,12 @@ impl View {
 
     /// Show a short message above the dock.
     pub fn toast(&mut self, text: impl Into<String>) {
+        self.toast_for(text, TOAST_LIFE);
+    }
+
+    /// Show a message above the dock for `life` seconds, for news that is
+    /// worth reading twice.
+    pub fn toast_for(&mut self, text: impl Into<String>, life: f32) {
         let text = text.into();
         // Repeating the same message (e.g. holding a key) just refreshes it.
         if let Some(last) = self.toasts.last_mut()
@@ -383,7 +410,7 @@ impl View {
             last.1 = last.1.min(0.2);
             return;
         }
-        self.toasts.push((text, 0.0));
+        self.toasts.push((text, 0.0, life));
         if self.toasts.len() > 3 {
             self.toasts.remove(0);
         }
@@ -446,7 +473,7 @@ impl View {
             8.0 + PALETTE_COL + 4.0 + PALETTE_COL + 8.0
         };
         let pop_h = if self.popover == Popover::Settings {
-            476.0
+            476.0 + if m.updates { 56.0 } else { 0.0 }
         } else {
             16.0 + 26.0 + PALETTES.len().div_ceil(2) as f32 * PALETTE_ROW + 8.0
         };
@@ -1406,21 +1433,29 @@ impl View {
         }
         y += 58.0;
 
-        // FPS toggle switch.
         heading(cx, y + 3.0, "Show frame rate", "");
-        let sw = Rect::new(r.right() - 18.0 - 40.0, y, 40.0, 24.0);
-        let wid = id("fps-switch", 0);
-        let hit = cx.ui.interact(wid, sw);
-        let on = cx.ui.anim(wid ^ 0x44, s.show_fps as u32 as f32, 18.0);
-        cx.ui.rect(sw, 12.0, white(0.14));
-        if on > 0.0 {
-            let (a1, a2) = (alpha(cx.a1, on), alpha(cx.a2, on));
-            cx.ui.gradient(sw, 12.0, a1, a2, false);
-        }
-        let knob = Rect::new(sw.x + 3.0 + 16.0 * on, sw.y + 3.0, 18.0, 18.0);
-        cx.ui.glass(knob, 9.0, bead());
-        if hit.clicked {
+        if cx.switch(
+            "fps-switch",
+            Rect::new(r.right() - 18.0 - 40.0, y, 40.0, 24.0),
+            s.show_fps,
+        ) {
             cx.out.push(Action::ToggleFps);
+        }
+
+        // Updates, with the version and any news of a newer one on a line
+        // of its own below: a build from source has neither the switch nor
+        // anything to say.
+        if cx.m.updates {
+            y += 40.0;
+            heading(cx, y + 3.0, "Update automatically", "");
+            cx.ui.text(cx.m.version_note, x, y + 30.0, 11.5, MEDIUM, dim(0.5));
+            if cx.switch(
+                "update-switch",
+                Rect::new(r.right() - 18.0 - 40.0, y, 40.0, 24.0),
+                s.auto_update,
+            ) {
+                cx.out.push(Action::ToggleAutoUpdate);
+            }
         }
         cx.ui.alpha = outer;
     }
@@ -1483,10 +1518,10 @@ impl View {
         for t in &mut self.toasts {
             t.1 += dt;
         }
-        self.toasts.retain(|t| t.1 < TOAST_LIFE);
+        self.toasts.retain(|t| t.1 < t.2);
         let mut y = dock_top - 16.0;
-        for (i, (text, age)) in self.toasts.iter().enumerate().rev() {
-            let fade = (age / 0.18).min(1.0) * ((TOAST_LIFE - age) / 0.45).clamp(0.0, 1.0);
+        for (i, (text, age, life)) in self.toasts.iter().enumerate().rev() {
+            let fade = (age / 0.18).min(1.0) * ((life - age) / 0.45).clamp(0.0, 1.0);
             let slide = cx.ui.anim_from(id(text, 0xbeef + i), 10.0, 0.0, 18.0);
             let tw = cx.ui.text_width(text, 13.5, MEDIUM);
             let r = Rect::new((w - tw) * 0.5 - 18.0, y - 38.0 + slide, tw + 36.0, 38.0);
