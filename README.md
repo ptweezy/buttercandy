@@ -129,7 +129,7 @@ ready-made build, with a `SHA256SUMS` file to check it against:
 
 | System | Download | Then |
 | --- | --- | --- |
-| Windows, x64 or ARM64 | `buttercandy-windows-amd64.zip` or `-arm64.zip` | Unzip anywhere and run `buttercandy.exe`. |
+| Windows, x64 or ARM64 | `buttercandy-windows-amd64.exe` or `-arm64.exe` | Run it; there is nothing to install. |
 | macOS 14.2 or newer, Apple silicon or Intel | `buttercandy-macos-universal.dmg` | Open it and drag buttercandy to Applications. |
 | Linux, x64 or ARM64 | `buttercandy-linux-amd64.tar.gz` or `-arm64.tar.gz` | Unpack, then run `./buttercandy --install-desktop` once (see below). Needs a Vulkan driver and glibc 2.39 or newer. |
 
@@ -149,7 +149,7 @@ it asks GitHub whether a newer release is out, and if so fetches it, checks
 it, and puts it in place of the copy you have. The next time you open
 buttercandy it is the new version; until then the one that is running carries
 on undisturbed, and a note says what is waiting. That holds however you
-installed it: unzipped or unpacked anywhere you can write to, dragged to
+installed it: saved or unpacked anywhere you can write to, dragged to
 Applications, or with the Homebrew cask (which leaves updates to the app, so
 `brew upgrade` does not fight it).
 
@@ -273,6 +273,7 @@ buttercandy [options] [files or folders...]
   --volume <0..1>      playback volume
   --target-fps <n>     hold the picture to n frames a second
   --fullscreen         start fullscreen
+  --license            print the licence and the third-party notices
   --update             check for a newer release now, install it, and exit
 ```
 
@@ -456,4 +457,5 @@ be released under the same licence with its source. To use it on other terms,
 ask the owner.
 
 [THIRD-PARTY.md](THIRD-PARTY.md) credits the few pieces adapted from other
-people's work.
+people's work. Every build carries both files: `buttercandy --license` prints
+them.

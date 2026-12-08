@@ -20,10 +20,11 @@ if ! printf '%s' "$version" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$'; then
 fi
 
 # The name a build goes by in the manifest, and the file it updates from.
-# macOS updates from a tarball of the app rather than from the disk image.
+# Windows updates from the program itself, and macOS from a tarball of the
+# app rather than from the disk image.
 builds=(
-  "windows-amd64 buttercandy-windows-amd64.zip"
-  "windows-arm64 buttercandy-windows-arm64.zip"
+  "windows-amd64 buttercandy-windows-amd64.exe"
+  "windows-arm64 buttercandy-windows-arm64.exe"
   "macos-universal buttercandy-macos-universal.app.tar.gz"
   "linux-amd64 buttercandy-linux-amd64.tar.gz"
   "linux-arm64 buttercandy-linux-arm64.tar.gz"

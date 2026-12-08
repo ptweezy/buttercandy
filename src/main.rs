@@ -23,6 +23,7 @@ mod stage;
 mod ui;
 mod update;
 
+use std::io::Write;
 use std::path::PathBuf;
 
 const USAGE: &str = "\
@@ -48,6 +49,7 @@ buttercandy [options] [files or folders...]
                        display
   --fullscreen         start fullscreen
   --version            print the version, and exit
+  --license            print the licence and the third-party notices, and exit
   --update             check for a newer release now, install it if this
                        copy updates itself, and exit (a release build also
                        checks every few hours while it runs; Settings turns
@@ -187,6 +189,15 @@ fn parse() -> Result<Opts, String> {
             "-V" | "--version" => {
                 // A release build is stamped with its release's version.
                 println!("buttercandy {}", env!("CARGO_PKG_VERSION"));
+                std::process::exit(0);
+            }
+            "--license" => {
+                // The notices the adapted code asks for go wherever the
+                // program does, the bare Windows download included.
+                let text = concat!(include_str!("../THIRD-PARTY.md"), "\n", include_str!("../LICENSE"));
+                let mut out = std::io::stdout().lock();
+                // A pager that quits early is not an error.
+                let _ = out.write_all(text.as_bytes()).and_then(|()| out.flush());
                 std::process::exit(0);
             }
             "--preset" => {

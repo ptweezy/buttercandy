@@ -37,15 +37,15 @@ cat <<'EOF'
 
 | System | File |
 | --- | --- |
-| Windows, x64 | `buttercandy-windows-amd64.zip` |
-| Windows, ARM64 | `buttercandy-windows-arm64.zip` |
+| Windows, x64 | `buttercandy-windows-amd64.exe` |
+| Windows, ARM64 | `buttercandy-windows-arm64.exe` |
 | macOS 14.2 or newer, Apple silicon and Intel | `buttercandy-macos-universal.dmg` |
 | Linux, x64 | `buttercandy-linux-amd64.tar.gz` |
 | Linux, ARM64 | `buttercandy-linux-arm64.tar.gz` |
 
 `SHA256SUMS` holds the checksum of each file.
 
-- **Windows:** unzip anywhere and run `buttercandy.exe`.
+- **Windows:** run the `.exe` for your system; there is nothing to install.
 - **macOS:** open the disk image and drag buttercandy to Applications.
 - **Linux:** unpack, then run `./buttercandy --install-desktop` once to add it to the applications menu. It needs a Vulkan driver and glibc 2.39 or newer (Ubuntu 24.04, Fedora 40, Debian 13).
 - **Homebrew (macOS):** `brew install --cask ptweezy/tap/buttercandy`.

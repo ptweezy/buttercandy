@@ -227,8 +227,8 @@ jobs:
         run: bash .github/scripts/set_version.sh "$VERSION"
       - name: Build
         run: cargo build --release --locked --target "$TARGET"
-      # Fails the job if the program cannot start. Neither check needs a GPU
-      # or an audio device.
+      # Fails the job if the program cannot start, or cannot show its licence
+      # and notices. No check needs a GPU or an audio device.
       - name: Smoke-test the binary
         run: |
           set -euo pipefail
@@ -242,6 +242,9 @@ jobs:
           fi
           "$bin" --icon "$RUNNER_TEMP/icon.png" --size 64x64
           test -s "$RUNNER_TEMP/icon.png"
+          "$bin" --license > "$RUNNER_TEMP/license.txt"
+          grep -q "GNU AFFERO GENERAL PUBLIC LICENSE" "$RUNNER_TEMP/license.txt"
+          grep -q "MIT License" "$RUNNER_TEMP/license.txt"
       - name: Package (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -249,14 +252,14 @@ jobs:
           mkdir -p stage/buttercandy dist
           cp "target/$TARGET/release/buttercandy" LICENSE README.md THIRD-PARTY.md stage/buttercandy/
           tar -C stage -czf "dist/buttercandy-$ASSET.tar.gz" buttercandy
+      # The Windows download is the program itself, which carries its licence
+      # and notices (--license).
       - name: Package (Windows)
         if: runner.os == 'Windows'
-        shell: pwsh
         run: |
-          $ErrorActionPreference = 'Stop'
-          New-Item -ItemType Directory -Force stage/buttercandy, dist | Out-Null
-          Copy-Item "target/$env:TARGET/release/buttercandy.exe", LICENSE, README.md, THIRD-PARTY.md stage/buttercandy/
-          Compress-Archive -Path stage/buttercandy -DestinationPath "dist/buttercandy-$env:ASSET.zip"
+          set -euo pipefail
+          mkdir -p dist
+          cp "target/$TARGET/release/buttercandy.exe" "dist/buttercandy-$ASSET.exe"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: buttercandy-${{ matrix.asset }}
@@ -477,8 +480,8 @@ jobs:
 
   # Authenticode-sign the Windows builds on a release. One x64 job signs both
   # architectures (Authenticode does not care which), which keeps
-  # id-token: write out of the build jobs. The exe is signed, then zipped
-  # again, so the download carries the signed file.
+  # id-token: write out of the build jobs. The downloads are the exes
+  # themselves, so the signed ones simply take the unsigned ones' place.
   sign-windows:
     needs: [version, build]
     if: needs.version.outputs.release == 'true'
@@ -529,18 +532,7 @@ jobs:
         with:
           pattern: buttercandy-windows-*
           merge-multiple: true
-          path: unsigned
-      - name: Unpack them
-        if: steps.creds.outputs.signed == 'true'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          foreach ($arch in 'amd64', 'arm64') {
-            Expand-Archive "unsigned/buttercandy-windows-$arch.zip" -DestinationPath "work/$arch"
-            if (-not (Test-Path "work/$arch/buttercandy/buttercandy.exe")) {
-              throw "buttercandy-windows-$arch.zip holds no buttercandy/buttercandy.exe"
-            }
-          }
+          path: work
       - name: Log in to Azure (OIDC)
         if: steps.creds.outputs.signed == 'true'
         uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
@@ -564,7 +556,6 @@ jobs:
           certificate-profile-name: ${{ secrets.AZURE_SIGNING_PROFILE }}
           files-folder: ${{ github.workspace }}\work
           files-folder-filter: exe
-          files-folder-recurse: true
           description: buttercandy
           file-digest: SHA256
           timestamp-rfc3161: http://timestamp.acs.microsoft.com
@@ -578,32 +569,31 @@ jobs:
           certificate-profile-name: ${{ secrets.AZURE_SIGNING_PROFILE }}
           files-folder: ${{ github.workspace }}\work
           files-folder-filter: exe
-          files-folder-recurse: true
           description: buttercandy
           file-digest: SHA256
           timestamp-rfc3161: http://timestamp.acs.microsoft.com
           timestamp-digest: SHA256
-      - name: Verify the signatures and zip the builds again
+      - name: Verify the signatures
         if: steps.creds.outputs.signed == 'true'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          New-Item -ItemType Directory -Force signed | Out-Null
           foreach ($arch in 'amd64', 'arm64') {
-            $exe = "work/$arch/buttercandy/buttercandy.exe"
+            $exe = "work/buttercandy-windows-$arch.exe"
+            if (-not (Test-Path $exe)) {
+              throw "$exe is missing from the builds"
+            }
             $sig = Get-AuthenticodeSignature $exe
             if ($sig.Status -ne 'Valid') {
               throw "unsigned or invalid signature on ${exe}: $($sig.Status) $($sig.StatusMessage)"
             }
             Write-Host "OK $exe -> $($sig.SignerCertificate.Subject)"
-            # Same shape as the build job: one top-level buttercandy/ folder.
-            Compress-Archive -Path "work/$arch/buttercandy" -DestinationPath "signed/buttercandy-windows-$arch.zip"
           }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.creds.outputs.signed == 'true'
         with:
           name: signed-windows
-          path: signed/
+          path: work/buttercandy-windows-*.exe
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
@@ -622,8 +612,8 @@ jobs:
       # Every file a release carries, besides SHA256SUMS. A missing one
       # fails the release.
       ASSETS: >-
-        buttercandy-windows-amd64.zip
-        buttercandy-windows-arm64.zip
+        buttercandy-windows-amd64.exe
+        buttercandy-windows-arm64.exe
         buttercandy-macos-universal.dmg
         buttercandy-macos-universal.app.tar.gz
         buttercandy-linux-amd64.tar.gz
