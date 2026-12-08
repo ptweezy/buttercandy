@@ -7,18 +7,31 @@
 //! stays crisp from a 16-pixel icon to a splash screen. The letterforms are
 //! drawn here rather than typed, so the logo does not depend on which fonts a
 //! machine happens to have.
+//!
+//! There are two logos, and every place that shows one uses one of these:
+//! the full label where there is room for the name, and the B everywhere
+//! else. The B is always tilted, in the top bar as in the app icon
+//! ([`icon`]), so that it is the same picture wherever it appears. Only one
+//! of the two is on screen at a time: the landing screen shows the label,
+//! and the top bar shows the B once the landing screen has gone.
+//!
+//! A third, the B standing upright ([`Logo::UprightMark`]), is kept but
+//! drawn nowhere for now.
 
 use super::icons::{polygon, round_rect};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Logo {
     /// The whole label: "BUTTER" over "CANDY", with the net weight in fine
-    /// print in the corner. For large sizes.
+    /// print in the corner. Where there is room for the name: the landing
+    /// screen.
     Full,
-    /// Just "BUTTER". For the top bar, where the small print would not read.
-    Compact,
-    /// A single "B". For icons.
+    /// A single "B", tilted. Everywhere else: the top bar, and the app icon.
     Mark,
+    /// The B standing upright. Drawn nowhere for now: kept in case it is
+    /// wanted again.
+    #[cfg_attr(not(test), expect(dead_code, reason = "kept, but drawn nowhere for now"))]
+    UprightMark,
 }
 
 const fn rgb(hex: u32) -> [f32; 3] {
@@ -293,7 +306,15 @@ fn glyph(c: char) -> (f32, &'static [Op]) {
 fn bowl(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32, (rx, ry): (f32, f32)) -> f32 {
     let qx = px - (x1 - rx);
     let qy = (py - (y0 + y1) * 0.5).abs() - ((y1 - y0) * 0.5 - ry);
-    let edge = if qx > 0.0 && qy > 0.0 {
+    corner(qx, qy, (rx, ry)).max(x0 - px)
+}
+
+/// The curve of [`bowl`] on its own: signed distance to an edge that turns
+/// through a quarter superellipse `rx` wide and `ry` tall, from a point `qx`
+/// and `qy` out from the curve's centre, which is `rx` in from one side of
+/// the box and `ry` in from the other.
+fn corner(qx: f32, qy: f32, (rx, ry): (f32, f32)) -> f32 {
+    if qx > 0.0 && qy > 0.0 {
         // `g` is 1 on the curve and grows evenly along any ray from the
         // curve's centre, so `g - 1` over the slope of `g` is a distance.
         let (a, b) = (qx / rx, qy / ry);
@@ -303,8 +324,7 @@ fn bowl(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32, (rx, ry): (f32, f3
         (g - 1.0) * s / (g * (a15 / rx).hypot(b15 / ry))
     } else {
         (qx - rx).max(qy - ry)
-    };
-    edge.max(x0 - px)
+    }
 }
 
 /// Signed distance to an oval filling the box `x0, y0` to `x1, y1`, its sides
@@ -486,17 +506,7 @@ fn layout(logo: Logo) -> Layout {
                 runs: vec![butter, candy, net],
             }
         }
-        Logo::Compact => {
-            let butter = name("BUTTER", x0 + 0.21, 0.285, 0.43);
-            let x1 = butter.x + butter.width() + 0.21;
-            Layout {
-                width: x1 + END,
-                body_x0: x0,
-                body_x1: x1,
-                runs: vec![butter],
-            }
-        }
-        Logo::Mark => {
+        Logo::Mark | Logo::UprightMark => {
             let b = name("B", x0 + 0.27, 0.24, 0.52);
             let x1 = b.x + b.width() + 0.27;
             Layout {
@@ -509,9 +519,20 @@ fn layout(logo: Logo) -> Layout {
     }
 }
 
-/// Width divided by height.
+/// How far a logo is turned, in radians. The B is tilted: the long sweet
+/// fills more of a square that way, and it is drawn the same everywhere.
+fn tilt(logo: Logo) -> f32 {
+    match logo {
+        Logo::Full | Logo::UprightMark => 0.0,
+        Logo::Mark => -0.5,
+    }
+}
+
+/// Width divided by height: for the B, of the box round it as it is tilted.
 pub fn aspect(logo: Logo) -> f32 {
-    layout(logo).width
+    let width = layout(logo).width;
+    let (sin, cos) = tilt(logo).sin_cos();
+    (width * cos.abs() + sin.abs()) / (width * sin.abs() + cos.abs())
 }
 
 /// How far out from the end of the block the wrapper is twisted. Everything
@@ -678,9 +699,10 @@ impl WrapEnd {
 }
 
 /// Rasterise the logo into a `w x h` straight-alpha RGBA image, as large as
-/// fits, centred, and rotated by `angle` radians.
-pub fn rasterize(logo: Logo, w: u32, h: u32, angle: f32) -> Vec<u8> {
+/// fits and centred: the tilted B turned, the others upright.
+pub fn rasterize(logo: Logo, w: u32, h: u32) -> Vec<u8> {
     let mut l = layout(logo);
+    let angle = tilt(logo);
     let (sin, cos) = angle.sin_cos();
     // Pixels per logo unit, so that the rotated bounding box fits the canvas.
     let fit = |width: f32, height: f32| {
@@ -797,6 +819,104 @@ pub fn rasterize(logo: Logo, w: u32, h: u32, angle: f32) -> Vec<u8> {
     out
 }
 
+// ---- the app icon ----------------------------------------------------------
+
+/// The tile macOS expects behind an app icon sits on Apple's grid: an
+/// 824-unit square with 100 units of margin in a 1024 canvas. macOS 26 and
+/// later show an icon of any other shape shrunk on to a grey plate.
+const TILE_MARGIN: f32 = 100.0 / 1024.0;
+/// How far along each side the tile's corners curve, as a share of its
+/// width. They are the superellipse of the letters' bowls, whose curvature
+/// builds from nothing where it leaves an edge, as Apple's corners do.
+const TILE_CORNER: f32 = 0.27;
+/// How much of the tile's width the B's square takes.
+const TILE_MARK: f32 = 0.94;
+/// The tile is the app's night ground, lit from overhead like the sweet. Its
+/// foot stays a shade above the darkest ground, and a rim catches the light
+/// round its edge, most along the top, so that it keeps its outline on a
+/// dark Dock or desktop.
+const TILE_TOP: [f32; 3] = rgb(0x302438);
+const TILE_BOTTOM: [f32; 3] = rgb(0x160F1B);
+const TILE_RIM: [f32; 3] = rgb(0x7A6888);
+
+/// Where things sit in a tiled icon.
+struct Tile {
+    /// The canvas's width, in pixels.
+    side: f32,
+    /// The margin round the tile, a whole number of pixels so that its
+    /// straight edges are crisp.
+    margin: f32,
+    width: f32,
+    /// The B's square: its width, and how far it is from the canvas's top
+    /// and left. It is centred to the pixel.
+    mark: u32,
+    mark_at: u32,
+}
+
+impl Tile {
+    fn new(side: u32) -> Self {
+        let s = side as f32;
+        let margin = (s * TILE_MARGIN).round();
+        let width = s - 2.0 * margin;
+        let mut mark = (width * TILE_MARK).round() as u32;
+        mark -= (side - mark) % 2;
+        Self {
+            side: s,
+            margin,
+            width,
+            mark,
+            mark_at: (side - mark) / 2,
+        }
+    }
+
+    /// Signed distance from the middle of pixel `x, y` to the tile's
+    /// outline, in pixels.
+    fn sdf(&self, x: u32, y: u32) -> f32 {
+        let reach = TILE_CORNER * self.width;
+        let inset = self.width * 0.5 - reach;
+        let from_middle = |p: u32| (p as f32 + 0.5 - self.side * 0.5).abs() - inset;
+        corner(from_middle(x), from_middle(y), (reach, reach))
+    }
+}
+
+/// The app icon, `side` pixels square, as straight-alpha RGBA: the B,
+/// tilted. With `tile` it sits on the rounded tile macOS expects; Windows
+/// and Linux ask for no shape, and at the small sizes they use most the bare
+/// sweet is a third larger.
+pub fn icon(side: u32, tile: bool) -> Vec<u8> {
+    if !tile {
+        return rasterize(Logo::Mark, side, side);
+    }
+    let t = Tile::new(side);
+    let mark = rasterize(Logo::Mark, t.mark, t.mark);
+    let mut out = Vec::with_capacity((side * side * 4) as usize);
+    for py in 0..side {
+        for px in 0..side {
+            let d = t.sdf(px, py);
+            let alpha = (0.5 - d).clamp(0.0, 1.0);
+            let down = (py as f32 + 0.5 - t.margin) / t.width;
+            let mut color = mix(TILE_TOP, TILE_BOTTOM, down);
+            let rim = smoothstep(-(t.width / 110.0).max(1.0), 0.0, d);
+            color = mix(color, TILE_RIM, rim * (0.55 - 0.35 * down.clamp(0.0, 1.0)));
+            // The B over the tile, which also clips it: nothing leaves the
+            // tile's shape.
+            let (mx, my) = (px.wrapping_sub(t.mark_at), py.wrapping_sub(t.mark_at));
+            if mx < t.mark && my < t.mark {
+                let m = &mark[((my * t.mark + mx) * 4) as usize..][..4];
+                let rgb = [m[0], m[1], m[2]].map(|c| c as f32 / 255.0);
+                color = mix(color, rgb, m[3] as f32 / 255.0);
+            }
+            out.extend_from_slice(&[
+                (color[0] * 255.0 + 0.5) as u8,
+                (color[1] * 255.0 + 0.5) as u8,
+                (color[2] * 255.0 + 0.5) as u8,
+                (alpha * 255.0 + 0.5) as u8,
+            ]);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -807,18 +927,21 @@ mod tests {
 
     #[test]
     fn every_variant_has_butter_ink_and_clear_corners() {
-        for logo in [Logo::Full, Logo::Compact, Logo::Mark] {
+        for logo in [Logo::Full, Logo::Mark, Logo::UprightMark] {
             let h = 96u32;
             let w = (h as f32 * aspect(logo)).round() as u32;
-            let img = rasterize(logo, w, h, 0.0);
+            let img = rasterize(logo, w, h);
             assert_eq!(img.len(), (w * h * 4) as usize);
             let px = |x: u32, y: u32| &img[((y * w + x) * 4) as usize..][..4];
-            // The middle of the left edge of the body is butter, not ink.
-            let body = px((END * h as f32) as u32 + 6, h / 2);
-            assert!(
-                body[3] == 255 && body[0] > 200 && body[1] > 170 && body[2] < 140,
-                "{logo:?}: {body:?}"
-            );
+            let is_butter = |p: &[u8]| p[3] == 255 && p[0] > 200 && p[1] > 170 && p[2] < 140;
+            // A good part of it is butter. On the upright ones, the middle
+            // of the left edge of the body is butter, not ink.
+            let butter = img.as_chunks::<4>().0.iter().filter(|p| is_butter(&p[..])).count() as u32;
+            assert!(butter * 10 > w * h, "{logo:?} has only {butter} px of butter");
+            if logo != Logo::Mark {
+                let body = px((END * h as f32) as u32 + 6, h / 2);
+                assert!(is_butter(body), "{body:?}");
+            }
             let ink = img.as_chunks::<4>().0.iter().filter(is_ink).count();
             assert!(ink > 300, "{logo:?} has almost no lettering ({ink} px)");
             // The silhouette does not touch the corners of its box.
@@ -839,7 +962,7 @@ mod tests {
     /// holding ink (rows without ink are `None`).
     fn ink_rows(logo: Logo, h: u32) -> (u32, Vec<Option<(u32, u32)>>) {
         let w = (h as f32 * aspect(logo)).round() as u32;
-        let img = rasterize(logo, w, h, 0.0);
+        let img = rasterize(logo, w, h);
         let rows = img
             .as_chunks::<4>()
             .0
@@ -904,16 +1027,14 @@ mod tests {
         );
         assert!(second.2 == first, "nothing is printed to the left of CANDY: {lines:?}");
 
-        // The other two carry a single line.
-        for logo in [Logo::Compact, Logo::Mark] {
-            assert_eq!(print_lines(&ink_rows(logo, h).1).len(), 1, "{logo:?}");
-        }
+        // The upright B is a single line of print.
+        assert_eq!(print_lines(&ink_rows(Logo::UprightMark, h).1).len(), 1);
     }
 
     #[test]
     fn the_stick_is_fitted_to_the_name() {
         let h = 240;
-        for logo in [Logo::Full, Logo::Compact, Logo::Mark] {
+        for logo in [Logo::Full, Logo::UprightMark] {
             let (w, rows) = ink_rows(logo, h);
             let x0 = rows.iter().flatten().map(|r| r.0).min().unwrap();
             let x1 = rows.iter().flatten().map(|r| r.1).max().unwrap();
@@ -922,10 +1043,10 @@ mod tests {
             let (left, right) = (x0 as i32, (w - 1 - x1) as i32);
             assert!((left - right).abs() <= 4, "{logo:?}: margins {left} and {right}");
             // And the name runs most of the length of the stick.
-            if logo != Logo::Mark {
+            if logo == Logo::Full {
                 let body = w as f32 - 2.0 * END * h as f32;
                 let name = (x1 - x0 + 1) as f32;
-                assert!(name > 0.78 * body, "{logo:?}: name {name} px on a {body} px stick");
+                assert!(name > 0.78 * body, "name {name} px on a {body} px stick");
             }
         }
     }
@@ -970,7 +1091,7 @@ mod tests {
         // Every size the window icon is shown at: the small ones are fitted
         // to the canvas differently.
         for size in [16u32, 24, 32, 48, 64] {
-            let img = rasterize(Logo::Mark, size, size, -0.5);
+            let img = icon(size, false);
             let alpha = |x: u32, y: u32| img[((y * size + x) * 4 + 3) as usize];
             for i in 0..size {
                 assert!(
@@ -983,6 +1104,46 @@ mod tests {
                 solid * 5 > size * size,
                 "the {size} px icon is nearly empty ({solid} px)"
             );
+        }
+    }
+
+    #[test]
+    fn the_tile_sits_on_apples_grid() {
+        // At 1024 px the tile is the 824 px square of Apple's template, 100
+        // px in from every edge, its corners rounded off.
+        let side = 1024;
+        let img = icon(side, true);
+        let alpha = |x: u32, y: u32| img[((y * side + x) * 4 + 3) as usize];
+        for (x, y) in [(512, 100), (512, 923), (100, 512), (923, 512)] {
+            assert_eq!(alpha(x, y), 255, "{x},{y} is on the tile");
+        }
+        for (x, y) in [(512, 99), (512, 924), (99, 512), (924, 512), (100, 100), (923, 923)] {
+            assert_eq!(alpha(x, y), 0, "{x},{y} is off the tile");
+        }
+        // The B is on it, butter and ink.
+        let px = img.as_chunks::<4>().0;
+        let butter = px.iter().filter(|p| p[0] > 200 && p[1] > 170 && p[2] < 140).count() as u32;
+        let ink = px.iter().filter(is_ink).count() as u32;
+        assert!(
+            butter > side * side / 20 && ink > side * side / 200,
+            "butter {butter} px, ink {ink} px"
+        );
+    }
+
+    #[test]
+    fn the_b_stays_clear_of_the_tiles_edge() {
+        // The tile clips whatever crosses its outline, which would show as a
+        // cut. At every size macOS asks for, the B is wholly inside it.
+        for side in [16u32, 32, 64, 128, 256, 512, 1024] {
+            let t = Tile::new(side);
+            let mark = rasterize(Logo::Mark, t.mark, t.mark);
+            for (i, p) in mark.as_chunks::<4>().0.iter().enumerate() {
+                let (x, y) = (i as u32 % t.mark + t.mark_at, i as u32 / t.mark + t.mark_at);
+                assert!(
+                    p[3] == 0 || t.sdf(x, y) <= -0.5,
+                    "{side} px: the B reaches {x},{y}, on the tile's edge"
+                );
+            }
         }
     }
 }

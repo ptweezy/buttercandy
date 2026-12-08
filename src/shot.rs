@@ -431,11 +431,13 @@ pub fn run(o: &Opts, path: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Save every logo variant, at the sizes it is used, on dark and light
-/// backgrounds. CPU only: handy for reviewing the logo or exporting it.
+/// Save both logos at the sizes they are used, on dark and light backgrounds:
+/// the label, the B as in the top bar (at 1x, 1.5x and 2x), and the app icon,
+/// bare and on the macOS tile. CPU only: handy for reviewing the logo or
+/// exporting it.
 pub fn logo_sheet(path: &str) -> Result<(), String> {
     use crate::ui::logo::{self, Logo};
-    let (w, h) = (1500u32, 860u32);
+    let (w, h) = (1500u32, 1080u32);
     let mut img = vec![0u8; (w * h * 4) as usize];
     for (i, px) in img.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         // Dark like the app on the left, paper on the right of the bottom rows.
@@ -447,8 +449,7 @@ pub fn logo_sheet(path: &str) -> Result<(), String> {
             &[16, 12, 22, 255]
         });
     }
-    let mut place = |logo: Logo, x: u32, y: u32, lw: u32, lh: u32, angle: f32| {
-        let src = logo::rasterize(logo, lw, lh, angle);
+    let mut place = |src: &[u8], x: u32, y: u32, lw: u32, lh: u32| {
         for sy in 0..lh.min(h.saturating_sub(y)) {
             for sx in 0..lw.min(w.saturating_sub(x)) {
                 let s = &src[((sy * lw + sx) * 4) as usize..][..4];
@@ -460,27 +461,37 @@ pub fn logo_sheet(path: &str) -> Result<(), String> {
             }
         }
     };
-    let wide = |logo: Logo, lh: u32| ((lh as f32 * logo::aspect(logo)).round() as u32, lh);
+    let tall = |logo: Logo, lh: u32| {
+        let lw = (lh as f32 * logo::aspect(logo)).round() as u32;
+        (logo::rasterize(logo, lw, lh), lw, lh)
+    };
 
-    let (fw, fh) = wide(Logo::Full, 300);
-    place(Logo::Full, (w - fw) / 2, 50, fw, fh, 0.0);
+    let (src, lw, lh) = tall(Logo::Full, 300);
+    place(&src, (w - lw) / 2, 50, lw, lh);
     let mut x = 40;
-    for lh in [120, 54, 36, 24] {
-        let (cw, ch) = wide(Logo::Compact, lh);
-        place(Logo::Compact, x, 430 + (120 - ch) / 2, cw, ch, 0.0);
-        x += cw + 28;
+    for lh in [100, 75, 50] {
+        let (src, lw, lh) = tall(Logo::Mark, lh);
+        place(&src, x, 430 + (120 - lh) / 2, lw, lh);
+        x += lw + 28;
     }
-    let mut x = 40;
-    for size in [256, 128, 64, 48, 32, 16] {
-        place(Logo::Mark, x, 590 + (256 - size) / 2, size, size, -0.5);
-        x += size + 28;
+    let (src, lw, lh) = tall(Logo::Mark, 100);
+    place(&src, 940, 440, lw, lh);
+    // The app icon, bare and then on the tile: at the sizes the systems ask
+    // for on the dark ground, and three of them again on the paper.
+    for (tile, top, row, sizes) in [
+        (false, 590, 256, &[256, 128, 64, 48, 32, 16][..]),
+        (true, 880, 160, &[160, 128, 64, 32, 16][..]),
+    ] {
+        let mut x = 40;
+        for &size in sizes {
+            place(&logo::icon(size, tile), x, top + (row - size) / 2, size, size);
+            x += size + 28;
+        }
+        let mut x = 960;
+        for size in [row.min(200), 64, 32] {
+            place(&logo::icon(size, tile), x, top + (row - size) / 2, size, size);
+            x += size + 36;
+        }
     }
-    let (cw, ch) = wide(Logo::Compact, 96);
-    place(Logo::Compact, 940, 440, cw, ch, 0.0);
-    let (mw, mh) = wide(Logo::Mark, 110);
-    place(Logo::Mark, 1280, 433, mw, mh, 0.0);
-    place(Logo::Mark, 960, 600, 200, 200, -0.5);
-    place(Logo::Mark, 1200, 668, 64, 64, -0.5);
-    place(Logo::Mark, 1300, 684, 32, 32, -0.5);
     image::save_buffer(path, &img, w, h, image::ExtendedColorType::Rgba8).map_err(|e| e.to_string())
 }

@@ -34,14 +34,15 @@ codesign --force --sign - "$app/Contents/MacOS/buttercandy"
 sed "s/@VERSION@/${version%%-*}/g" packaging/macos/Info.plist > "$app/Contents/Info.plist"
 plutil -lint "$app/Contents/Info.plist"
 
-# The icon, drawn by the app itself at every size macOS asks for. The slice
-# for this machine does the drawing.
+# The icon, drawn by the app itself at every size macOS asks for, on the
+# rounded tile macOS expects: macOS 26 and later show an icon of any other
+# shape shrunk on to a grey plate. The slice for this machine does the drawing.
 iconset="$(mktemp -d)/buttercandy.iconset"
 mkdir -p "$iconset"
 for size in 16 32 128 256 512; do
   double=$((size * 2))
-  "$app/Contents/MacOS/buttercandy" --icon "$iconset/icon_${size}x${size}.png" --size "${size}x${size}"
-  "$app/Contents/MacOS/buttercandy" --icon "$iconset/icon_${size}x${size}@2x.png" --size "${double}x${double}"
+  "$app/Contents/MacOS/buttercandy" --icon "$iconset/icon_${size}x${size}.png" --size "${size}x${size}" --tile
+  "$app/Contents/MacOS/buttercandy" --icon "$iconset/icon_${size}x${size}@2x.png" --size "${double}x${double}" --tile
 done
 iconutil --convert icns --output "$app/Contents/Resources/buttercandy.icns" "$iconset"
 

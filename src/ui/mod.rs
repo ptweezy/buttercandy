@@ -511,7 +511,7 @@ impl Ui {
         let h = (r.h * self.scale).round().max(1.0) as u32;
         let atlas = &mut self.atlas;
         let sprite = *self.logos.entry((logo, w, h)).or_insert_with(|| {
-            let uv = atlas.add(w, h, &logo::rasterize(logo, w, h, 0.0))?;
+            let uv = atlas.add(w, h, &logo::rasterize(logo, w, h))?;
             Some(Sprite {
                 uv,
                 w: w as f32,

@@ -87,8 +87,9 @@ Headless rendering (no window, no audio device):
                        and four moments --every apart down each column
   --logo-sheet <png>   save the logo at every size it is used, and exit
   --icon <png>         save the app icon, a square as wide as the smaller
-                       side of --size, and exit (packaging builds the macOS
-                       icon from it)
+                       side of --size, and exit
+  --tile               with --icon, put it on the rounded tile macOS expects
+                       (packaging builds the macOS icon this way)
 
 Linux:
   --install-desktop    add buttercandy to the applications menu, with its
@@ -129,6 +130,8 @@ pub struct Opts {
     pub logo_sheet: Option<String>,
     /// Save the app icon here, and exit.
     pub icon: Option<String>,
+    /// Draw that icon on the macOS tile.
+    pub tile: bool,
     /// Install (`true`) or remove (`false`) the launcher entry, and exit.
     pub desktop_entry: Option<bool>,
     /// Check for a newer release, install it, and exit.
@@ -171,6 +174,7 @@ fn parse() -> Result<Opts, String> {
         solo: None,
         logo_sheet: None,
         icon: None,
+        tile: false,
         desktop_entry: None,
         update_now: false,
     };
@@ -237,6 +241,7 @@ fn parse() -> Result<Opts, String> {
             }
             "--logo-sheet" => o.logo_sheet = Some(value("--logo-sheet")?),
             "--icon" => o.icon = Some(value("--icon")?),
+            "--tile" => o.tile = true,
             "--install-desktop" => o.desktop_entry = Some(true),
             "--uninstall-desktop" => o.desktop_entry = Some(false),
             "--update" => o.update_now = true,
@@ -281,14 +286,14 @@ fn desktop_entry(_install: bool) -> Result<(), String> {
 }
 
 /// Save the app icon as a square PNG, `side` pixels wide: the same drawing
-/// the window and the Linux launcher entry use. The macOS bundle's icon is
-/// built from this, so it cannot drift from the logo.
-fn save_icon(path: &str, side: u32) -> Result<(), String> {
-    use ui::logo::{self, Logo};
+/// the window and the Linux launcher entry use, on the macOS tile if `tile`.
+/// The macOS bundle's icon is built from this, so it cannot drift from the
+/// logo.
+fn save_icon(path: &str, side: u32, tile: bool) -> Result<(), String> {
     if side == 0 {
         return Err("--icon needs a --size of at least 1x1".into());
     }
-    let rgba = logo::rasterize(Logo::Mark, side, side, -0.5);
+    let rgba = ui::logo::icon(side, tile);
     image::save_buffer(path, &rgba, side, side, image::ExtendedColorType::Rgba8).map_err(|e| format!("{path}: {e}"))
 }
 
@@ -309,7 +314,7 @@ fn main() {
     } else if let Some(install) = opts.desktop_entry {
         desktop_entry(install)
     } else if let Some(path) = opts.icon.clone() {
-        save_icon(&path, opts.size.0.min(opts.size.1))
+        save_icon(&path, opts.size.0.min(opts.size.1), opts.tile)
     } else if let Some(path) = opts.logo_sheet.clone() {
         shot::logo_sheet(&path)
     } else if let Some(path) = opts.shot.clone() {

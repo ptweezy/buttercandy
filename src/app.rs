@@ -22,7 +22,7 @@ use crate::palette::{self, PALETTES};
 use crate::settings::{self, Settings};
 use crate::stage::Stage;
 use crate::ui::Input;
-use crate::ui::logo::{self, Logo};
+use crate::ui::logo;
 use crate::ui::view::{Action, Model, Popover, TrackRow};
 use crate::update;
 
@@ -103,10 +103,10 @@ pub fn run(opts: Opts) -> Result<(), String> {
     event_loop.run_app(&mut app).map_err(|e| e.to_string())
 }
 
-/// The logo, tilted to fill a square, as the window icon.
+/// The app icon, bare, as the window icon.
 fn window_icon() -> Option<winit::window::Icon> {
     let size = 64;
-    winit::window::Icon::from_rgba(logo::rasterize(Logo::Mark, size, size, -0.5), size, size).ok()
+    winit::window::Icon::from_rgba(logo::icon(size, false), size, size).ok()
 }
 
 /// The refresh rate of the display `window` is on, to the nearest Hz.

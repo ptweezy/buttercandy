@@ -268,7 +268,8 @@ saves a contact sheet of successive frames, `--sheet palettes` the same
 moment in every palette and `--sheet presets` in every preset of the chosen
 preset's genre; a name ending
 in `.jpg` saves a JPEG. `--logo-sheet logo.png` saves the logo at every size
-it is used, and `--icon icon.png --size 512x512` the app icon alone.
+it is used, and `--icon icon.png --size 512x512` the app icon alone (`--tile`
+puts it on the rounded tile of the macOS icon).
 `buttercandy --help` lists everything.
 
 ## How it works

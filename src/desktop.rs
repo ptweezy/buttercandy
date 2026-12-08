@@ -8,7 +8,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::ui::logo::{self, Logo};
+use crate::ui::logo;
 
 /// The application id the window announces, and the name of the launcher
 /// entry and icon that go with it.
@@ -78,7 +78,7 @@ pub fn install() -> Result<(), String> {
     };
 
     for size in ICON_SIZES {
-        let rgba = logo::rasterize(Logo::Mark, size, size, -0.5);
+        let rgba = logo::icon(size, false);
         let mut png = Vec::new();
         image::write_buffer_with_format(
             &mut std::io::Cursor::new(&mut png),

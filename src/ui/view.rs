@@ -518,7 +518,7 @@ impl View {
                 // Quieten the visuals behind the landing screen.
                 cx.ui.rect(Rect::new(0.0, 0.0, w, h), 0.0, [0.02, 0.01, 0.04, 0.34]);
             }
-            self.top_bar(&mut cx, w, pad, actions_x);
+            self.top_bar(&mut cx, w, pad, actions_x, landing);
             if landing {
                 self.hero(&mut cx, w, dock.y);
             }
@@ -561,20 +561,25 @@ impl View {
 
     // ---------------------------------------------------------------------
 
-    fn top_bar(&mut self, cx: &mut Cx, w: f32, pad: f32, actions_x: f32) {
+    fn top_bar(&mut self, cx: &mut Cx, w: f32, pad: f32, actions_x: f32, landing: bool) {
         let cy = 38.0;
         let m = cx.m;
 
-        // Brand: the butter-stick sweet.
+        // Brand: the B sweet, tilted, the same picture as the app icon. The
+        // landing screen carries the full label instead: only one of the two
+        // is ever on screen. Its room is kept either way, so that nothing in
+        // the bar moves when the landing screen comes and goes.
         let (a1, a2) = (cx.a1, cx.a2);
-        let brand_h = 36.0;
+        let brand_h = 50.0;
         let brand = Rect::new(
             pad - 4.0,
             cy - brand_h * 0.5,
-            brand_h * logo::aspect(Logo::Compact),
+            brand_h * logo::aspect(Logo::Mark),
             brand_h,
         );
-        cx.ui.logo(Logo::Compact, brand);
+        if !landing {
+            cx.ui.logo(Logo::Mark, brand);
+        }
         let brand_right = brand.right();
 
         // Right-hand buttons.
@@ -766,19 +771,19 @@ impl View {
         // window first shrinks the logo, then closes the gap above the
         // cards, and at last gives up the line of tips. The demo link stays.
         let mut logo_h = (w * 0.105).clamp(84.0, 168.0);
-        let (mut lead, mut tips) = (34.0, true);
-        let mut short = logo_h + 48.0 + lead + grid_h + 68.0 - (dock_top - 94.0);
+        let (mut lead, mut tips) = (48.0, true);
+        let mut short = logo_h + lead + grid_h + 68.0 - (dock_top - 94.0);
         if short > 0.0 {
             let cut = short.min(logo_h - 64.0);
             logo_h -= cut;
             short -= cut;
-            let cut = short.min(lead - 18.0);
+            let cut = short.min(lead - 28.0);
             lead -= cut;
             short -= cut;
             tips = short <= 0.0;
         }
         let logo_w = logo_h * logo::aspect(Logo::Full);
-        let block_h = logo_h + 48.0 + lead + grid_h + if tips { 68.0 } else { 44.0 };
+        let block_h = logo_h + lead + grid_h + if tips { 68.0 } else { 44.0 };
         let top = ((76.0 + dock_top - block_h) * 0.5).max(84.0);
 
         // The logo, with a warm glow behind it.
@@ -796,17 +801,7 @@ impl View {
         );
         cx.ui.logo(Logo::Full, mark);
 
-        let tag = Rect::new(0.0, top + logo_h + 14.0, w, 28.0);
-        cx.ui.label(
-            "Ear candy for your eyes. Pick something to listen to.",
-            tag,
-            17.0,
-            REGULAR,
-            dim(0.74),
-            Align::Center,
-        );
-
-        let gy = tag.bottom() + lead;
+        let gy = mark.bottom() + lead;
         let gx = (w - grid_w) * 0.5;
         for (i, (icon, title, hint, key, action)) in cards.into_iter().enumerate() {
             let base = Rect::new(gx + (cw + gap) * i as f32, gy, cw, ch);
