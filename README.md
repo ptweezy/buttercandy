@@ -6,10 +6,7 @@ Media Player visualizations, rebuilt on a modern GPU pipeline.
 ![The landing screen](docs/hero.jpg)
 
 It visualizes **whatever your computer is playing**, **your own music files**,
-or a **microphone**, through seventeen shader presets in two genres and sixteen
-colour palettes,
-with a custom GPU-drawn interface that gets out of the way while the music
-plays.
+or a **microphone**.
 
 ![The ten Classics](docs/presets.jpg)
 
