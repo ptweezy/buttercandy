@@ -22,19 +22,19 @@
 // and here depth is how fine a rope is: the broad ropes along the floor of
 // each channel at depth 0, the fine ones against the lace at depth 1.
 //
-//   voice  what it does                         where                colour
+//   voice  what it does                         where                color
 //   -----  -----------------------------------  -------------------  ------
 //   KICK   a ring of light runs out from the    the broadest ropes,  KICK
-//          centre across the ropes (the kick's  and the far end of
+//          center across the ropes (the kick's  and the far end of
 //          age is its radius), a light fires    the fall at the
-//          at the far end, and the fall is      centre
+//          at the far end, and the fall is      center
 //          pushed on a little
 //   SNARE  the joints crack (snareEnv): for an  the hearts of the    SNARE
 //          instant a spark shows where the      middle-sized swirls,
 //          arms of each small swirl meet,       in a swath across
 //          which is a copy of the point the     the picture, a new
 //          whole picture winds into             one each hit
-//   HATS   a tick (hatEnv): the icing glints,   the lace, towards    HATS
+//   HATS   a tick (hatEnv): the icing glints,   the lace, toward     HATS
 //          a new scatter each tick              the edge
 //   BASS   the sweets set along the floor of    the beads between    BASS
 //          each channel fill with light from    the arms
@@ -44,19 +44,19 @@
 //          (tuneBand), and a new note plucks    rises
 //          it brighter
 //
-// Scenery, in pal() colours and dimmer than anything a voice lights:
+// Scenery, in pal() colors and dimmer than anything a voice lights:
 //
 // - The ropes: bands of how long a point takes to leave, counted from the
 //   floor of the channel between the arms. Each is pulled sugar pressed
-//   against its neighbours, flat on top and rounded at the shoulders, every
-//   other one pale, under a lamp up and to the left. A rope's colour is its
-//   number, which the fall does not change, so the colours fall with them.
+//   against its neighbors, flat on top and rounded at the shoulders, every
+//   other one pale, under a lamp up and to the left. A rope's color is its
+//   number, which the fall does not change, so the colors fall with them.
 // - The icing: where the ropes would be thinner than a couple of pixels the
 //   lace itself is piped in pale threads on a dark ground.
 // - Fullness (uEnergy): how round and how polished the ropes are. A
 //   breakdown leaves them flatter and matt; a full mix shines them.
 // - Harmony (uHarmony): chooses the Julia set, and turns the palette.
-// - Idle: no events and the voices' colours are put away; the fall goes on
+// - Idle: no events and the voices' colors are put away; the fall goes on
 //   and the key goes slowly round by itself.
 //
 // Reactivity (uReact): the envelopes carry it. Besides them the fall is
@@ -166,7 +166,7 @@ fn place(c: Chart, ps0: vec2f, px: f32, joints: bool) -> Place {
     let dd = dot(D, D);
     if (dd > stop && zz < 16.0) { break; }
     // A joint: the orbit comes back close to z* once it has grown, so this
-    // pixel is close to a point that lands on z*, and sees what the centre
+    // pixel is close to a point that lands on z*, and sees what the center
     // of the picture sees, smaller.
     if (joints && i > 0) {
       let vv = dot(v, v);
@@ -189,14 +189,14 @@ fn place(c: Chart, ps0: vec2f, px: f32, joints: bool) -> Place {
     let lz = 0.5 * log(m2);
     p.d = sqrt(m2) * lz / length(D);
     // The smooth count of steps it took, plus what the multiplier would
-    // have added between here and the centre: unchanged by u -> L * u, so
+    // have added between here and the center: unchanged by u -> L * u, so
     // the ropes wrap exactly. The half puts the floor of the channel in the
     // middle of a rope.
     let nu = f32(i) + 1.0 - log2(lz / (0.5 * log(BAIL)));
     let ropes = ROPES * c.lrho;
     p.band = (nu + lu / c.lrho - c.low) * ropes + 0.5;
     // Its slope across the screen: the count falls away from the set, and
-    // the other part rises away from the centre.
+    // the other part rises away from the center.
     let away = normalize(cdiv(z, D));
     let g = (-away / (p.d * LN2) + ps / (dot(ps, ps) * c.lrho)) * ropes;
     p.steep = length(g);
@@ -210,7 +210,7 @@ fn place(c: Chart, ps0: vec2f, px: f32, joints: bool) -> Place {
   return p;
 }
 
-// One rope, lit: its colour, and how much it faces the lamp and catches it.
+// One rope, lit: its color, and how much it faces the lamp and catches it.
 struct Rope {
   col: vec3f,
   lambert: f32,
@@ -220,14 +220,14 @@ struct Rope {
 // Rope `idx`, at x across it (-1 the side down the slope, 1 the side up
 // it); `up` is the way up the slope on screen, `round` how round it is drawn.
 // A rope is flat on top and rounded at the shoulders, like pulled sugar
-// pressed against its neighbours.
+// pressed against its neighbors.
 fn rope(idx: f32, x: f32, up: vec2f, round: f32, dome: vec2f) -> Rope {
   let tilt = sign(x) * sstep(0.35, 1.0, abs(x)) * 0.93 * round;
   let nrm = vec3f(up * tilt, sqrt(1.0 - tilt * tilt));
   let L = normalize(vec3f(-0.5, 0.62, 0.6));
   let lambert = max(dot(nrm, L), 0.0);
   // The whole sweet is a little domed, so its shine gathers on the side
-  // towards the lamp.
+  // toward the lamp.
   let h = max(dot(normalize(nrm + vec3f(dome, 0.0)), normalize(L + vec3f(0.0, 0.0, 1.0))), 0.0);
   let gloss = pow(h, 120.0) + 0.16 * pow(h, 14.0);
   // Every other rope is a pale one.
@@ -269,7 +269,7 @@ fn scene(uv: vec2f) -> vec3f {
   col += vec3f(1.0) * gloss * 0.7 * mix(0.5, 1.0, full);
 
   // The lace itself, where the ropes are finer than can be drawn: icing,
-  // piped in pale threads on a ground of the colour the ropes were coming to.
+  // piped in pale threads on a ground of the color the ropes were coming to.
   let wire = exp(-de / 1.5);
   let ground = pal(p.band * HUE + uHarmony + 0.05) * 0.12;
   let thread = mix(pal(uHarmony + 0.3), vec3f(1.0), 0.7) * 0.40;
@@ -305,7 +305,7 @@ fn scene(uv: vec2f) -> vec3f {
     col += voiceCol(SNARE) * spark * hit * mid * 3.9;
   }
 
-  // HATS: the finest threads glint, towards the edge.
+  // HATS: the finest threads glint, toward the edge.
   let gp = ps * 11.0;
   let cell = floor(gp);
   var glint = 0.0;

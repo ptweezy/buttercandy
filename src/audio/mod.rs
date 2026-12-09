@@ -1,6 +1,6 @@
 //! Audio I/O: file playback, the built-in demo synth, system-audio loopback
 //! and microphone capture. Whatever is sounding is mirrored into a [`Tap`]
-//! for the analyser.
+//! for the analyzer.
 
 pub mod analysis;
 pub mod demo;
@@ -20,6 +20,8 @@ use cpal::{ErrorKind, FromSample, Sample, SampleFormat, SizedSample, StreamConfi
 use demo::DemoSynth;
 use player::{Cmd, PlayerShared, TrackInfo};
 use ring::Tap;
+
+use crate::support::Support;
 
 pub enum AudioEvent {
     /// A file opened and started playing.
@@ -335,11 +337,12 @@ impl Engine {
     }
 
     /// Whether what the system is playing can be captured as such. Where it
-    /// cannot (Linux with no sound server offering a monitor source),
-    /// `start_capture(true)` would fall back to the microphone, which is not
-    /// something to open without being asked.
+    /// cannot, `start_capture(true)` refuses (a Mac older than the system
+    /// audio needs) or falls back to the microphone (Linux with no sound
+    /// server offering a monitor source), which is not something to open
+    /// without being asked.
     pub fn system_audio_available() -> bool {
-        !cfg!(target_os = "linux") || output_monitor().is_some()
+        Support::detect().system_audio.is_ok() && (!cfg!(target_os = "linux") || output_monitor().is_some())
     }
 
     /// Capture what the system is playing (`loopback`) or the default input
@@ -348,6 +351,12 @@ impl Engine {
     /// provide a monitor source, `loopback` falls back to the default input,
     /// which the user then has to route by hand.
     pub fn start_capture(&mut self, loopback: bool) -> Result<(String, bool), String> {
+        // On a Mac without process taps, the functions cpal would call are
+        // missing. Weak linking (build.rs) lets the program start there, but
+        // calling one would crash it.
+        if loopback && let Err(needs) = Support::detect().system_audio {
+            return Err(format!("System audio needs {needs}"));
+        }
         let host = output_host();
         // Windows (WASAPI) and macOS 14.6+ can record an output device
         // directly. On Linux the sound server exposes a "monitor" source
@@ -440,7 +449,7 @@ impl Engine {
         self.shared.volume.store((v * v).to_bits(), Ordering::Relaxed);
     }
 
-    /// The tap to analyse, or `None` while nothing is sounding.
+    /// The tap to analyze, or `None` while nothing is sounding.
     pub fn active_tap(&self) -> Option<&Tap> {
         self.playing().then_some(&*self.tap)
     }

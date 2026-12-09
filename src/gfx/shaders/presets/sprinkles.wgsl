@@ -1,24 +1,24 @@
 // Sprinkles: falling through a jar of sweets under a macro lens.
 //
-// Eight sheets of candy drift towards the camera through a very shallow depth
-// of field. The lens holds one sheet in focus as it falls towards us, and on
+// Eight sheets of candy drift toward the camera through a very shallow depth
+// of field. The lens holds one sheet in focus as it falls toward us, and on
 // it the candy is crisp and glossy. Everything behind and in front is bokeh:
 // each piece spreads into its own shape convolved with the aperture, its
 // highlight into a six-bladed disc, and whatever is nearest the lens washes
 // across the frame as a veil. Then the lens racks back to the next sheet.
 //
 // There are four kinds of candy, and the bokeh, and each belongs to one voice
-// of the music. While music plays a piece is drawn in its voice's colour:
-// the full colour, lit, while that voice is asking something of it, and a
+// of the music. While music plays a piece is drawn in its voice's color:
+// the full color, lit, while that voice is asking something of it, and a
 // dull, dim shade of it otherwise.
 //
-//   voice  what              does                             where              colour
+//   voice  what              does                             where              color
 //   -----  ----------------  -------------------------------  -----------------  ---------------
 //   KICK   the balls, the    swell and glow with the kick's   from the middle    voiceCol(KICK)
 //          largest pieces    push (kickSum), each one later   of the frame
 //                            the further out it is; and the   outward
 //                            whole fall surges a step
-//                            towards the lens at the speed
+//                            toward the lens at the speed
 //                            of that push
 //   SNARE  the stars         a crack runs out both ways from  along a straight   voiceCol(SNARE)
 //                            a point (snareEnv): a streak of  line that cuts
@@ -30,8 +30,8 @@
 //                            thirds of the specks in focus    the frame, and
 //                            (hatEnv): four-pointed glints    round its edge
 //   BASS   the bokeh: the    swell with uBassLine: the veils  the bottom of the  voiceCol(BASS)
-//          veils at the      fill with colour (without it     frame
-//          lens, the lights  they are thin and grey), the
+//          veils at the      fill with color (without it      frame
+//          lens, the lights  they are thin and gray), the
 //          behind the jar,   lights grow and brighten, the
 //          a pool of light   pool wells up, and the bokeh
 //          under it          swirls more at the corners
@@ -42,16 +42,16 @@
 //                            (noteSum) plucks them: a flash
 //                            and a twist that springs back
 //
-// What belongs to no voice is scenery, slow and in pal() colours:
+// What belongs to no voice is scenery, slow and in pal() colors:
 //
 //   energy    where the focal plane sits: far off in a breakdown (small crisp
 //             candy seen through big soft veils), close in when the mix is
 //             full (a few large pieces, sharp, against the bokeh).
 //   loudness  sets the speed of the fall and of the slow roll (uPhase).
-//   harmony   where the scenery's colours sit in the palette (uHarmony).
+//   harmony   where the scenery's colors sit in the palette (uHarmony).
 //   silence   no voice is playing, so the jar is all scenery: every piece has
 //             a note, one of the twelve pitch classes, which gives it its
-//             pal() colour and lights it when it sounds in the idle chroma;
+//             pal() color and lights it when it sounds in the idle chroma;
 //             the balls breathe on their own, the sugar twinkles, the veils
 //             are full, and the focus wanders between near and far.
 //   uReact    the voices' envelopes already follow it. Here it also sets the
@@ -63,8 +63,8 @@
 // How it is drawn: each sheet is a jittered grid with one piece per cell. A
 // pixel looks at the four cells nearest to it, which is enough because a
 // piece, its jitter and its blur together never reach further than one cell
-// from its cell centre; and it visits them in a fixed order, so overlapping
-// neighbours stack the same way from every pixel and no cell edge shows.
+// from its cell center; and it visits them in a fixed order, so overlapping
+// neighbors stack the same way from every pixel and no cell edge shows.
 // Sheets are composited far to near, each piece over what is behind it.
 
 const LAYERS: f32 = 8.0;
@@ -72,7 +72,7 @@ const LAYERS: f32 = 8.0;
 const S_FAR: f32 = 8.0;
 const S_NEAR: f32 = 0.5;
 // Fraction of cells that hold a piece, and how far one strays from its cell
-// centre. JIT + a piece's size + its blur radius must stay under 1 cell.
+// center. JIT + a piece's size + its blur radius must stay under 1 cell.
 const FILL: f32 = 0.72;
 const JIT: f32 = 0.24;
 // Of the cells left empty, the fraction (of all cells) that hold a speck of
@@ -95,7 +95,7 @@ const STAR: f32 = 0.83;
 // SNARE: how fast a crack runs along its line, in aspect() units a second.
 const CRACK: f32 = 15.0;
 
-// Key light and its half vector (towards the viewer), in the jar's frame.
+// Key light and its half vector (toward the viewer), in the jar's frame.
 const LIGHT: vec3f = vec3f(-0.453, 0.655, 0.605);
 const HALF: vec3f = vec3f(-0.253, 0.366, 0.896);
 
@@ -115,7 +115,7 @@ var<private> gPitchY: f32; // TUNE: the height on screen its pitch asks for
 var<private> gRide: f32;   // TUNE: how far the rods have ridden up, in cells
 var<private> gLean: f32;   // TUNE: how far the rods lean, in radians
 var<private> gBass: f32;   // BASS: the swell
-var<private> gHue: f32;    // where the scenery's colours sit in the palette
+var<private> gHue: f32;    // where the scenery's colors sit in the palette
 var<private> gP0: vec2f;   // this pixel, in aspect() units
 // Per sheet.
 var<private> gAx: vec2f;   // cos, sin of the turn from sheet to screen
@@ -166,7 +166,7 @@ fn snareLate(k: i32, along: f32) -> f32 {
   return e;
 }
 
-// Where each voice lives, for a piece centred at `c` (aspect() units).
+// Where each voice lives, for a piece centered at `c` (aspect() units).
 // HATS: the upper part of the frame, and round its edge.
 fn hatPlace(c: vec2f) -> f32 {
   let e = max(abs(c.x) * uRes.y / uRes.x, abs(c.y));
@@ -190,11 +190,11 @@ fn sd_star5(p0: vec2f, r: f32, rf: f32) -> f32 {
   return length(p - ba * h) * sign(p.y * ba.x - p.x * ba.y);
 }
 
-// One piece of candy. `v` is the pixel relative to its centre, `sz` its size,
+// One piece of candy. `v` is the pixel relative to its center, `sz` its size,
 // `R` its circle of confusion and `px` the pixel footprint, all in cells;
-// `kind` and the two hashes say which piece it is, `ctr` is where its centre
+// `kind` and the two hashes say which piece it is, `ctr` is where its center
 // is on the screen (aspect() units) and `veil` how far it has gone from candy
-// (0) to a veil at the lens (1). Returns premultiplied colour and alpha.
+// (0) to a veil at the lens (1). Returns premultiplied color and alpha.
 fn sprinkle(v: vec2f, kind: f32, hB: vec2f, hC: vec2f, sz: f32, R: f32, px: f32, ctr: vec2f, veil: f32) -> vec4f {
   let w = sqrt(R * R + px * px);
   let dir = select(-1.0, 1.0, hB.x > 0.5);
@@ -250,7 +250,7 @@ fn sprinkle(v: vec2f, kind: f32, hB: vec2f, hC: vec2f, sz: f32, R: f32, px: f32,
   var rin: f32;      // its inradius
   var area: f32;
   var nxy: vec2f;    // surface normal
-  var hc: vec2f;     // highlight: centre,
+  var hc: vec2f;     // highlight: center,
   var hh = 0.0;      //   half-length,
   var wh: f32;       //   half-width in focus,
   var gloss: f32;    //   power,
@@ -343,11 +343,11 @@ fn sprinkle(v: vec2f, kind: f32, hB: vec2f, hC: vec2f, sz: f32, R: f32, px: f32,
   let dif = mix(lo, clamp(dot(n, Ll) * 0.65 + 0.35, 0.0, 1.0), sharp);
   let edge = mix(1.0, 0.6 + 0.4 * nz, sharp);
 
-  // Colour. With music, a piece is its voice's colour: dull and dim at rest,
-  // the full colour while the voice plays. A veil at the lens is the BASS's,
+  // Color. With music, a piece is its voice's color: dull and dim at rest,
+  // the full color while the voice plays. A veil at the lens is the BASS's,
   // and swells from the bottom of the frame. With nothing playing the jar is
   // scenery: each piece has a note, which places it in the palette (a fifth
-  // apart is one step apart, and one piece in eight takes the colour
+  // apart is one step apart, and one piece in eight takes the color
   // opposite, as an accent) and lights it when it sounds.
   let live = 1.0 - uIdle;
   let swell = veil * gBass * bassPlace(ctr.y);
@@ -434,7 +434,7 @@ fn lights(q: vec2f, seed: f32, ax: vec2f, px: f32, b: f32) -> vec3f {
 
 // One sheet of candy: a jittered grid, one sprinkle per cell. `ratio` is the
 // sheet's distance over the focal distance; a cell is left empty when its
-// centre lies further than `span` from `mid` along either axis; and `only`,
+// center lies further than `span` from `mid` along either axis; and `only`,
 // unless negative, is the kind every piece is to be.
 fn sheet(q: vec2f, lid: f32, ratio: f32, px: f32, dens: f32, mid: vec2f, span: vec2f, rh: vec2f, sw: f32, only: f32) -> vec4f {
   let id = floor(q);
@@ -445,11 +445,11 @@ fn sheet(q: vec2f, lid: f32, ratio: f32, px: f32, dens: f32, mid: vec2f, span: v
   let up = vec2f(gAx.y, gAx.x);
   var acc = vec4f(0.0);
   // The four cells nearest the pixel, always visited in the same order
-  // (by parity) so overlapping neighbours stack the same way everywhere.
+  // (by parity) so overlapping neighbors stack the same way everywhere.
   for (var c = 0; c < 4; c++) {
     let want = vec2f(f32(c & 1), f32(c >> 1));
     let o = sgn * abs(want - par);
-    // Nothing reaches further than this from its cell centre.
+    // Nothing reaches further than this from its cell center.
     let far = g - o;
     if (dot(far, far) > 0.9604) {
       continue;
@@ -485,7 +485,7 @@ fn sheet(q: vec2f, lid: f32, ratio: f32, px: f32, dens: f32, mid: vec2f, span: v
     if (dot(v0, v0) > reach * reach) {
       continue;
     }
-    // Where its centre is on the screen.
+    // Where its center is on the screen.
     let ctr = gP0 - vec2f(gAx.x * v0.x - gAx.y * v0.y, gAx.y * v0.x + gAx.x * v0.y) * gInv;
     // In front of the focal plane and well out of focus it is a veil.
     let veil = sstep(0.04, 0.15, R) * step(ratio * dz, 1.0);
@@ -493,7 +493,7 @@ fn sheet(q: vec2f, lid: f32, ratio: f32, px: f32, dens: f32, mid: vec2f, span: v
     // along the radius, as an old portrait lens does to its bokeh.
     let v = v0 + rh * (dot(v0, rh) * sw * R / (R + 0.1 * sz));
     // The blur radius is capped so a sprinkle never leaves its
-    // neighbourhood; beyond the cap it thins out instead, as the light of a
+    // neighborhood; beyond the cap it thins out instead, as the light of a
     // still larger disc would.
     let there = select(sstep(dens, dens - 0.06, hA.x), sstep(dens, dens + 0.05, hA.x) * sstep(dens + SPARE, dens + SPARE - 0.05, hA.x), spare);
     let thin = (R + 1e-3) / (Rt + 1e-3) * there;
@@ -560,13 +560,13 @@ fn scene(uv: vec2f) -> vec3f {
 
   // Where the music wants the focal plane: close when the mix is full, far
   // when it is thin. The lens follows the sheet nearest to that as it falls
-  // towards us, then racks back to the next one behind it (over more of the
+  // toward us, then racks back to the next one behind it (over more of the
   // sheet's travel, so more slowly, at lower reactivity).
   let want = mix(0.34, 0.62, sstep(0.3, 0.85, uEnergy)) + 0.1 * uIdle * sin(uTime * 0.23);
   let fx = want * LAYERS - zf + 0.5;
   let fj = floor(fx);
   let focus = (fj - 1.0 + sstep(0.0, mix(0.4, 0.22, uReact), fx - fj) + zf) / LAYERS;
-  // BASS: swirl grows towards the corners, and with the bass line.
+  // BASS: swirl grows toward the corners, and with the bass line.
   let r2 = dot(p, p);
   let rr = sqrt(r2 + 1e-6);
   let ph = p / rr;

@@ -15,6 +15,7 @@ use crate::gfx::renderer::FRAME_FORMAT;
 use crate::palette;
 use crate::settings::Settings;
 use crate::stage::Stage;
+use crate::support::Support;
 use crate::ui::Input;
 use crate::ui::view::{Model, Popover, TrackRow};
 
@@ -233,6 +234,7 @@ fn take(
                 // As a release build shows them.
                 updates: true,
                 version_note: &version_note,
+                support: if o.oldest { Support::oldest() } else { Support::detect() },
             };
             stage.view.build(&mut stage.ui, &model);
         }

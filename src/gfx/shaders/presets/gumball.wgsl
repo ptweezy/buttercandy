@@ -4,7 +4,7 @@
 // The picture is an Apollonian gasket: wherever three balls touch, another
 // sits in the gap between them, and so on down. This one is built on a
 // spiral chain of balls, ball n at MU^n with radius R0 * RHO^n, in which
-// every four neighbours touch one another. The whole packing is therefore
+// every four neighbors touch one another. The whole packing is therefore
 // unchanged by z -> MU * z (a turn of THETA and a growth of RHO), which makes
 // the fall into it exact: the view is only ever a fraction of one turn deep,
 // and one turn later it is the same picture. What is inside a ball is the
@@ -14,12 +14,12 @@
 // The five voices (see preset_header.wgsl and fractal.wgsl). Depth is pitch,
 // and here depth is the size of a ball on screen, the biggest at depth 0:
 //
-//   voice  what it does                         where                colour
+//   voice  what it does                         where                color
 //   -----  -----------------------------------  -------------------  ------
 //   KICK   a ring of light swells from the      the biggest balls,   KICK
 //          heart of each big ball to its rim    and the far end of
 //          (the kick's age is its radius), a    the fall at the
-//          light fires at the far end, and the  centre
+//          light fires at the far end, and the  center
 //          fall is pushed on a little
 //   SNARE  the balls clack (snareEnv): for an   where middle-sized   SNARE
 //          instant a spark shows at every       balls touch, in a
@@ -27,26 +27,26 @@
 //                                               picture, a new one
 //                                               each hit
 //   HATS   a tick (hatEnv): a scatter of the    the smallest balls,  HATS
-//          smallest balls glints, a new         towards the edge
+//          smallest balls glints, a new         toward the edge
 //          scatter each tick
 //   BASS   the biggest low balls fill from the  the biggest balls    BASS
 //          bottom like syrup, as deep as        in the lower part
 //          uBassLine
 //   TUNE   the balls of one size sing, smaller  a band of sizes;     TUNE
-//          ones as the pitch rises (tuneBand),  towards the middle
+//          ones as the pitch rises (tuneBand),  toward the middle
 //          and a new note plucks them brighter
 //
-// Scenery, in pal() colours and dimmer than anything a voice lights:
+// Scenery, in pal() colors and dimmer than anything a voice lights:
 //
 // - The glass itself: a fine bright edge, a glow just inside it, light
 //   gathered on the side away from the lamp and one small hot spot. A ball's
-//   colour is its size in the world, which the fall does not change, so the
-//   colours fall with the balls.
+//   color is its size in the world, which the fall does not change, so the
+//   colors fall with the balls.
 // - Fullness (uEnergy): how small a ball can be and still be seen into. A
 //   breakdown shows fewer worlds inside worlds; a full mix opens them all.
-// - Harmony (uHarmony): turns the palette, so a chord change recolours the
+// - Harmony (uHarmony): turns the palette, so a chord change recolors the
 //   whole packing by a glide.
-// - Idle: no events and the voices' colours are put away; the fall goes on.
+// - Idle: no events and the voices' colors are put away; the fall goes on.
 //
 // Reactivity (uReact): the envelopes carry it. Besides them the fall and the
 // kick's ring are slower below 1, the kick's push is smaller, and the syrup
@@ -71,7 +71,7 @@ fn mupow(t: f32) -> vec2f {
   return exp(t * LOGRHO) * vec2f(cos(t * THETA), sin(t * THETA));
 }
 
-// A circle as (curvature, curvature * centre): reflecting one circle of four
+// A circle as (curvature, curvature * center): reflecting one circle of four
 // that all touch through the other three is linear in these.
 fn chain(n: f32) -> vec3f {
   let k = 1.0 / (R0 * exp(n * LOGRHO));
@@ -146,7 +146,7 @@ fn locate(p: vec2f, rmin: f32) -> Ball {
       z2 = zc;
       third = ia;
     }
-    // Inside the triangle of centres, p is in the gap between the middle ball
+    // Inside the triangle of centers, p is in the gap between the middle ball
     // and that pair, and the third ball is reflected into it. Outside, p is
     // beyond all four, and the middle ball is reflected out there.
     let edge = z2 - z1;
@@ -324,7 +324,7 @@ fn scene(uv: vec2f) -> vec3f {
   var wrad: array<f32, 6>;
   var ids: array<vec2f, 6>;
   var opn: array<f32, 6>;
-  // Where each ball touches its three neighbours, on screen.
+  // Where each ball touches its three neighbors, on screen.
   var con: array<vec2f, 18>;
   let clack = snareSum() > 0.002;
   var n = 0;

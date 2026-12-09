@@ -6,7 +6,7 @@
 //
 //   N(z) = z - 1 / sum_k w_k / (z - r_k)
 //
-// Every pixel is a starting point, and it is coloured by the root it ends
+// Every pixel is a starting point, and it is colored by the root it ends
 // at (its basin) and striped by how many steps it took to get there. The
 // basins all meet at one point, infinity, and round it the picture repeats
 // itself exactly at every scale, so the view looks straight at it (the
@@ -17,17 +17,17 @@
 // one voice's, and its basin is that voice's sweet: the weights follow how
 // much of each voice there has been over the last few seconds, so whoever
 // is playing owns more of the picture. A sweet is pale until its voice
-// sounds, and then its coloured stripes take the voice's colour. Depth is
+// sounds, and then its colored stripes take the voice's color. Depth is
 // pitch, and here depth is how fine the stripes are: 0 where a pair of them
 // is a quarter of the picture high, 1 where it is a fortieth. Along a sweet
-// that runs from its broad end at the edge of the picture in to the centre.
+// that runs from its broad end at the edge of the picture in to the center.
 //
-//   voice  what it does                         where                colour
+//   voice  what it does                         where                color
 //   -----  -----------------------------------  -------------------  ------
 //   KICK   a ring of light runs out from the    the broad stripes    KICK
-//          centre along its sweet (uKickAges),  of its sweet, left
+//          center along its sweet (uKickAges),  of its sweet, left
 //          the far end flares (kickSum), and    and low, from the
-//          the fall is pushed on a little       centre
+//          the fall is pushed on a little       center
 //          (divePush)
 //   SNARE  light in the seams (snareSwath):     the seams where the  SNARE
 //          for an instant the lines where the   sweets meet, in a
@@ -47,13 +47,13 @@
 //          (tuneBand); a new note plucks them   the right
 //          brighter
 //
-// Scenery, in pal() colours and dimmer than anything a voice lights:
+// Scenery, in pal() colors and dimmer than anything a voice lights:
 //
 // - The sweets: each basin striped in a tint of its own and cream, every
 //   stripe a rib of pulled sugar with a soft sheen, and the seams between
 //   them dark.
 // - Harmony (uHarmony): turns the palette.
-// - Idle: no events and the voices' colours are put away; the fall goes on
+// - Idle: no events and the voices' colors are put away; the fall goes on
 //   and the weights wander.
 //
 // Reactivity (uReact): the envelopes carry it. Besides them the fall and
@@ -185,7 +185,7 @@ fn scene(uv: vec2f) -> vec3f {
     let pair = 1.0 / steep;
     let dir = s.slope / steep;
 
-    // The stripes: colour about each whole step, cream between, with edges
+    // The stripes: color about each whole step, cream between, with edges
     // a pixel soft, fading to their mean where they are too fine to draw.
     let c = cos(TAU * s.nu);
     let soft = clamp(TAU * 0.7 * px / pair, 0.001, 1.0);
@@ -202,7 +202,7 @@ fn scene(uv: vec2f) -> vec3f {
     let H = normalize(L + vec3f(0.0, 0.0, 1.0));
     let sheen = pow(max(dot(nrm, H), 0.0), 14.0);
 
-    // Each sweet is round across as well: darker towards its seams.
+    // Each sweet is round across as well: darker toward its seams.
     let body = clamp(s.room / max(rad, 1e-6), 0.0, 1.0);
     let dome = sstep(0.0, 0.5, body);
 
@@ -216,7 +216,7 @@ fn scene(uv: vec2f) -> vec3f {
     let deep = clamp(fineness / log(60.0), 0.0, 1.0);
     let coarse = sstep(0.04, 0.12, pair / max(rad, 1e-6));
 
-    // At rest a sweet is pale, its colour only a tint in the sugar; the
+    // At rest a sweet is pale, its color only a tint in the sugar; the
     // small ones in the seams are stronger.
     let base = pal((f32(k) + 0.5) / 5.0 + uHarmony);
     let tint = mix(vec3f(dot(base, vec3f(0.3, 0.55, 0.15))), base, mix(0.6, 0.95, deep));
@@ -226,7 +226,7 @@ fn scene(uv: vec2f) -> vec3f {
 
     // How strongly the basin's own voice lights this part of it.
     var light = 0.0;
-    // KICK: a ring of light runs out from the centre along its sweet.
+    // KICK: a ring of light runs out from the center along its sweet.
     if (k == KICK) {
       var ring = 0.0;
       for (var h = 0; h < 4; h++) {
@@ -236,7 +236,7 @@ fn scene(uv: vec2f) -> vec3f {
       }
       light = (min(ring * fracAmp(), 1.0) * 1.5 + 0.25 * kickSum()) * coarse;
     }
-    // BASS: its sweet glows from the middle outwards.
+    // BASS: its sweet glows from the middle outward.
     if (k == BASS) {
       let on = min(bassOn() * fracHeft(), 1.0);
       let edge = mix(0.6, 0.06, on);
@@ -246,7 +246,7 @@ fn scene(uv: vec2f) -> vec3f {
     if (k == TUNE) {
       light = tuneBand(depth, 0.12) * 1.5;
     }
-    // A voice lights the coloured stripes of its sweet in its own colour,
+    // A voice lights the colored stripes of its sweet in its own color,
     // and the cream ones only a little.
     let lit = (cream * 0.36 * (1.0 - stripe) + voiceCol(k) * (0.10 + 0.95 * stripe)) * shade;
     candy = mix(candy, lit, min(light, 1.0)) + voiceCol(k) * (max(light - 1.0, 0.0) * stripe * shade + 0.4 * light * sheen);

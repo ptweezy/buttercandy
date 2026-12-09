@@ -7,7 +7,7 @@ name: CI
 #
 # A release happens ONLY on:
 #   - a push to `main` where a pushed commit SUBJECT starts with a marker:
-#         [release]          -> minor (default)
+#         [release]          -> patch (default)
 #         [release:major]    -> major
 #         [release:minor]    -> minor
 #         [release:patch]    -> patch
@@ -22,11 +22,13 @@ name: CI
 # Versions come from tags, which are bare X.Y.Z: the next one is counted from
 # the latest tag and stamped into the build (.github/scripts/set_version.sh),
 # so the version committed in Cargo.toml is only what a local build reports.
-# The first `[release]` makes 0.1.0.
+# With no tag yet, the count starts from 0.0.0.
 #
 # Publication starts only after every build and test job succeeds: the tag,
 # then a GitHub Release with each download and one SHA256SUMS. If HISTORY.md
-# has a `## X.Y.Z` section for the version, it leads the release notes.
+# has a `## X.Y.Z` section for the version, it leads the release notes, and
+# the notes GitHub generates (a link to every change since the last release)
+# end them.
 #
 # Signing is optional and all-or-nothing per system. With its secrets set, a
 # release signs that system's build and fails if signing does; with none of
@@ -52,7 +54,9 @@ name: CI
 #   HOMEBREW_TAP_TOKEN   optional: a token that can push to
 #                        <owner>/homebrew-tap, where each release updates the
 #                        cask (Casks/buttercandy.rb). Unset, the cask is not
-#                        touched.
+#                        touched. A fine-grained token for that repository
+#                        alone, with Contents: Read and write, is enough;
+#                        give buttercandy its own rather than share one.
 
 on:
   push:
@@ -73,7 +77,7 @@ on:
 # One in-flight run per (head repo, branch, kind); a same-repo push and its PR
 # share a group. The HEAD repo keeps a fork PR from a branch named `main` out
 # of the push-to-main group, where it would cancel a release mid-publish. The
-# kind gives releases their own group, and a release is never cancelled.
+# kind gives releases their own group, and a release is never canceled.
 #
 # The release test is a loose superset of the `version` job's decision (a
 # false negative could cancel a publish): any dispatch, or a push to `main`
@@ -227,7 +231,7 @@ jobs:
         run: bash .github/scripts/set_version.sh "$VERSION"
       - name: Build
         run: cargo build --release --locked --target "$TARGET"
-      # Fails the job if the program cannot start, or cannot show its licence
+      # Fails the job if the program cannot start, or cannot show its license
       # and notices. No check needs a GPU or an audio device.
       - name: Smoke-test the binary
         run: |
@@ -252,7 +256,7 @@ jobs:
           mkdir -p stage/buttercandy dist
           cp "target/$TARGET/release/buttercandy" LICENSE README.md THIRD-PARTY.md stage/buttercandy/
           tar -C stage -czf "dist/buttercandy-$ASSET.tar.gz" buttercandy
-      # The Windows download is the program itself, which carries its licence
+      # The Windows download is the program itself, which carries its license
       # and notices (--license).
       - name: Package (Windows)
         if: runner.os == 'Windows'
@@ -280,9 +284,11 @@ jobs:
       signed: ${{ steps.creds.outputs.signed }}
     env:
       VERSION: ${{ needs.version.outputs.new }}
-      # The audio library's floor. LSMinimumSystemVersion in
-      # packaging/macos/Info.plist says the same.
-      MACOSX_DEPLOYMENT_TARGET: "14.2"
+      # The oldest macOS buttercandy runs on, the first for Apple silicon.
+      # LSMinimumSystemVersion in packaging/macos/Info.plist says the same.
+      # A feature that needs a newer one (system audio, 14.6) is checked at
+      # run time and dimmed where it is missing: src/support.rs.
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
       DMG: dist/buttercandy-macos-universal.dmg
       BUTTERCANDY_SELF_UPDATE: "1"
     steps:
@@ -297,6 +303,10 @@ jobs:
         with:
           key: macos-universal
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # For dmgbuild, which lays out the disk image's window.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
       # Before compiling, so a bad certificate fails in a minute, not thirty.
       - name: Prepare macOS signing credentials
         id: creds
@@ -412,21 +422,26 @@ jobs:
             echo "::error::the app tarball holds AppleDouble files"
             exit 1
           fi
+      # The window opens on the app and an Applications link, laid out by
+      # packaging/macos/dmg.json over a picture the app draws itself (on the
+      # CPU, like the icon), so it cannot drift from the logo or the palette.
       - name: Build the disk image
         run: |
           set -euo pipefail
-          staging="$RUNNER_TEMP/dmg"
-          mkdir -p "$staging" dist
-          ditto build/buttercandy.app "$staging/buttercandy.app"
-          ln -s /Applications "$staging/Applications"
-          # hdiutil fails now and then on a busy runner ("Resource busy").
+          mkdir -p build/dmg dist
+          bin=build/buttercandy.app/Contents/MacOS/buttercandy
+          "$bin" --dmg-background build/dmg/background.png
+          "$bin" --dmg-background build/dmg/background@2x.png --scale 2
+          python3 -m venv "$RUNNER_TEMP/dmgbuild"
+          "$RUNNER_TEMP/dmgbuild/bin/pip" install --quiet --require-hashes --only-binary :all: \
+            -r packaging/macos/dmgbuild.txt
+          # Making an image fails now and then on a busy runner ("Resource busy").
           for attempt in 1 2 3; do
-            if hdiutil create -volname buttercandy -srcfolder "$staging" \
-                 -fs HFS+ -format UDZO -ov "$DMG"; then
+            if "$RUNNER_TEMP/dmgbuild/bin/dmgbuild" -s packaging/macos/dmg.json buttercandy "$DMG"; then
               break
             fi
             if [ "$attempt" -eq 3 ]; then
-              echo "::error::hdiutil could not build the disk image"
+              echo "::error::dmgbuild could not build the disk image"
               exit 1
             fi
             sleep 10
@@ -749,13 +764,15 @@ jobs:
           if [ -s dist/update.json ]; then
             assets+=(update.json update.json.sig)
           fi
+          # --generate-notes puts GitHub's own notes after ours.
           gh release create "$NEW" --verify-tag --title "$NEW" \
-            --notes-file release-notes.md \
+            --notes-file release-notes.md --generate-notes \
             dist/SHA256SUMS "${assets[@]/#/dist/}"
 
-  # Point the Homebrew cask at the new disk image. The app updates itself
-  # (the cask says `auto_updates true`), so this is for new installs and for
-  # `brew upgrade --greedy`. Skipped without a token for the tap.
+  # Point the Homebrew cask at the new disk image, for new installs and for
+  # `brew upgrade`. The app updates itself too (the cask says `auto_updates
+  # true`), and Homebrew then goes by the version in the app, so it upgrades
+  # only a copy that is behind. Skipped without a token for the tap.
   homebrew:
     needs: [version, release]
     if: needs.version.outputs.release == 'true'

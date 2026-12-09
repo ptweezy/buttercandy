@@ -10,13 +10,13 @@
 // One point, STAR, comes back to itself under the rule, and close to it a
 // pass is nothing but "enlarge and turn about STAR". So what lies round STAR
 // is the same at every scale, and the picture is drawn in a frame that falls
-// towards it: after one unit of the fall everything is SC times the size and
+// toward it: after one unit of the fall everything is SC times the size and
 // has turned THETA about AXIS, which is the picture the fall began with.
 // Every point looked at is first brought, by whole steps of that enlarging
 // and turning, into one shell round STAR (a factor of SC deep), and the rule
 // is run from there. The numbers stay near 1 however long the fall lasts,
 // and the fall has no seam because it is the same arithmetic one step on.
-// What is drawn is that neighbourhood of STAR carried outward for ever as
+// What is drawn is that neighborhood of STAR carried outward for ever as
 // well as inward: there are always bigger crystals behind.
 //
 // SC sets how crowded the picture is. With four copies a pass, at 2 the
@@ -28,11 +28,11 @@
 // The five voices (see preset_header.wgsl and fractal.wgsl). Depth is pitch,
 // and here depth is the size of a crystal on screen, the biggest at depth 0:
 //
-//   voice  what it does                         where                colour
+//   voice  what it does                         where                color
 //   -----  -----------------------------------  -------------------  ------
 //   KICK   a ring of light runs out from the    the biggest          KICK
-//          centre through the big crystals      crystals, from the
-//          (the kick's age is its radius), the  centre; the far end
+//          center through the big crystals      crystals, from the
+//          (the kick's age is its radius), the  center; the far end
 //          light at the far end flares and      of the fall
 //          shows through every facet turned to
 //          it, and the fall is pushed on
@@ -42,7 +42,7 @@
 //          another, and along the mirrors that  picture, a new one
 //          twin them                            each hit
 //   HATS   a tick (hatEnv): a scatter of the    the smallest         HATS
-//          smallest crystals glints, a new      crystals, towards
+//          smallest crystals glints, a new      crystals, toward
 //          scatter each tick                    the edge
 //   BASS   the biggest crystals fill with       the biggest          BASS
 //          light from their thickest part       crystals in the
@@ -52,18 +52,18 @@
 //          rises (tuneBand), and a new note     pitch rises
 //          plucks them brighter
 //
-// Scenery, in pal() colours and dimmer than anything a voice lights:
+// Scenery, in pal() colors and dimmer than anything a voice lights:
 //
 // - The sugar: clear crystals with cut corners. Each facet shows the light
 //   that reaches the eye through the crystal (bent going in, tinted by how
 //   much sugar it crossed, bent again coming out) and a little of what it
-//   mirrors, so the facets turned towards the far end of the fall blaze and
-//   the rest stay dim. A crystal's colour is its place in the order of
+//   mirrors, so the facets turned toward the far end of the fall blaze and
+//   the rest stay dim. A crystal's color is its place in the order of
 //   sizes, which the fall does not change.
 // - Fullness (uEnergy): how far the eye reaches through the mist. A
 //   breakdown closes in to the nearest crystals; a full mix shows the swarm.
 // - Harmony (uHarmony): turns the palette.
-// - Idle: no events and the voices' colours are put away; the fall goes on.
+// - Idle: no events and the voices' colors are put away; the fall goes on.
 //
 // Reactivity (uReact): the envelopes carry it. Besides them the fall, the
 // camera's drift and the kick's ring are slower below 1, the kick's push is
@@ -80,7 +80,7 @@ const AXIS: vec3f = vec3f(-0.6359987, 0.7419985, 0.2119996);
 // The point the rule brings back to itself.
 const STAR: vec3f = vec3f(0.70, 0.58, 0.75);
 // One crystal: half its size along each of its axes, and two cuts across
-// its corners (a normal in the mirrored octant, a distance from the centre).
+// its corners (a normal in the mirrored octant, a distance from the center).
 const HB: vec3f = vec3f(0.46, 0.40, 0.74);
 const NA: vec3f = vec3f(0.7071068, 0.7071068, 0.0);
 const DA: f32 = 0.50;
@@ -131,7 +131,7 @@ const HALO: f32 = 0.13;
 // How far the fall has come, less the whole steps.
 var<private> gTau: f32;
 // The light at the far end of the fall; the lamp behind the eye, where it
-// is and its colour; and the way the bands of soft light run.
+// is and its color; and the way the bands of soft light run.
 var<private> gEnd: vec3f;
 var<private> gLamp: vec3f;
 var<private> gKey: vec3f;
@@ -465,7 +465,7 @@ fn scene(uv: vec2f) -> vec3f {
 
     // What a voice lights. The light is inside the crystal, as in a sheet
     // of glass lit from its rim: the facets stay clear, showing what they
-    // showed before in the voice's colour, and the edges, near and far, are
+    // showed before in the voice's color, and the edges, near and far, are
     // where the light gets out.
     let inside = 0.05 + 1.6 * dot(seen, vec3f(0.333)) + 0.16 * thick_in * thick_in;
     let glow = (inside + 0.8 * edge + 0.6 * back + 0.5 * fres) * (0.35 + 0.65 * ao);
@@ -478,7 +478,7 @@ fn scene(uv: vec2f) -> vec3f {
     let body = fill * sstep(0.42, 0.16, depth) * low;
     surf = mix(surf, surf * 0.55 + voiceCol(BASS) * (0.10 + 0.75 * glow), 0.8 * body);
 
-    // KICK: a ring of light out from the centre, through the big crystals.
+    // KICK: a ring of light out from the center, through the big crystals.
     surf += voiceCol(KICK) * kickRing(length(ps)) * sstep(0.6, 0.3, depth) * (0.12 + 2.2 * glow);
 
     // TUNE: the crystals of one size light up inside.

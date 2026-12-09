@@ -1,5 +1,5 @@
 //! Icons, described as a few vector primitives on a 24-unit grid and
-//! rasterised on demand at exactly the pixel size they are drawn at, by
+//! rasterized on demand at exactly the pixel size they are drawn at, by
 //! evaluating signed distances on the CPU.
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -31,9 +31,9 @@ pub enum Icon {
 enum Shape {
     /// Stroked segment.
     Line(f32, f32, f32, f32),
-    /// Stroked circle: centre, radius.
+    /// Stroked circle: center, radius.
     Ring(f32, f32, f32),
-    /// Stroked arc: centre, radius, start and end angle in degrees
+    /// Stroked arc: center, radius, start and end angle in degrees
     /// (0 = right, clockwise on screen).
     Arc(f32, f32, f32, f32, f32),
     /// Filled polygon with corners rounded by the given radius.
@@ -248,7 +248,7 @@ fn distance(shape: &Shape, x: f32, y: f32) -> f32 {
     }
 }
 
-/// Rasterise `icon` into a `px x px` RGBA coverage mask.
+/// Rasterize `icon` into a `px x px` RGBA coverage mask.
 pub fn rasterize(icon: Icon, px: u32) -> Vec<u8> {
     let scale = px as f32 / 24.0;
     let list = shapes(icon);

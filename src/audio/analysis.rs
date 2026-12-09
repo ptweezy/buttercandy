@@ -1,5 +1,5 @@
 //! Turns raw samples into the signals the shaders consume: a log-frequency
-//! spectrum, a stabilised waveform, band energies, a beat pulse and per-band
+//! spectrum, a stabilized waveform, band energies, a beat pulse and per-band
 //! onsets, brightness, the harmony (chroma) and a scrolling spectrogram.
 
 use std::f32::consts::TAU;
@@ -13,7 +13,7 @@ pub const BINS: usize = 512;
 /// chroma.
 pub const ROWS: usize = 5;
 /// Texels each pitch class fills in the chroma row. Wide blocks, so a
-/// linearly filtered lookup at a block's centre never blends its neighbours.
+/// linearly filtered lookup at a block's center never blends its neighbors.
 pub const CHROMA_TEXELS: usize = BINS / 12;
 /// The age reported for an onset that has not happened (yet, or for a while).
 pub const AGE_CAP: f32 = 10.0;
@@ -71,7 +71,7 @@ fn byte(v: f32) -> u8 {
 /// towers over it, while a quiet hi-hat still counts in a band that holds
 /// nothing else.
 pub struct Onset {
-    /// 1.0 on a hit, decaying towards 0.
+    /// 1.0 on a hit, decaying toward 0.
     pub pulse: f32,
     /// Number of hits so far.
     pub count: f32,
@@ -310,7 +310,7 @@ fn spread(rise: &[f32], bin_hz: f32, lo: f32, hi: f32) -> f32 {
     sum * sum / (band.len() as f32 * squares)
 }
 
-/// Where between its neighbours the crest of a spectral peak lies, in bins
+/// Where between its neighbors the crest of a spectral peak lies, in bins
 /// from the middle one (-0.5..0.5), given the three magnitudes across it.
 fn crest(below: f32, at: f32, above: f32) -> f32 {
     let (a, b, c) = (below.max(1e-9).ln(), at.max(1e-9).ln(), above.max(1e-9).ln());
@@ -432,7 +432,7 @@ impl Ladder {
             let peak = peak_near(&self.peaks, n as f32 * f, Self::reach(f, bin_hz));
             *rung = peak.map_or(0.0, |p| p.1);
         }
-        // A rung that is next to nothing beside its neighbours is no rung:
+        // A rung that is next to nothing beside its neighbors is no rung:
         // a note an octave up leaves such crumbs between its own.
         let stands = |n: usize| heights[n] > 0.1 * heights[n - 1].max(heights[(n + 1).min(95)]);
         let rungs = (1..heights.len()).filter(|&n| stands(n));
@@ -473,7 +473,7 @@ impl Ladder {
 
         // The pitches worth trying: the one made out a moment ago, each
         // low peak (as the note itself), and the distance between each two
-        // neighbouring peaks that could be neighbouring rungs.
+        // neighboring peaks that could be neighboring rungs.
         let bass = |hz: f32| (BASS_HZ.0..=BASS_HZ.1).contains(&hz);
         let mut pitches = [0.0f32; 64];
         let mut count = 0;
@@ -521,12 +521,12 @@ impl Ladder {
         self.found = found;
 
         // What the bass may claim of each rung. Down in the bass's own
-        // register, all of it. Higher up, no more than its neighbours make
+        // register, all of it. Higher up, no more than its neighbors make
         // likely: the overtones of a note fall away smoothly as they climb,
         // about as a sawtooth's do (the richest of the usual waves, whose
         // nth overtone is 1/n as strong) under whatever a filter makes of
         // them. So n times the height of the nth rung changes little from
-        // one rung to the next, and the middle value of five neighbours
+        // one rung to the next, and the middle value of five neighbors
         // says what a rung should hold. A melody note that happens to sit
         // on a rung stands well above that, and keeps the difference.
         let grasp = Self::grasp(f0, bin_hz);
@@ -538,7 +538,7 @@ impl Ladder {
         // The weight of the note: n times the height of the nth rung, at
         // its largest in the bass's own register. No rung may claim more
         // than a note of that weight could put there, whatever stands on
-        // its neighbours (a chord can make a ladder of its own).
+        // its neighbors (a chord can make a ladder of its own).
         let mut weight = 0.0f32;
         for n in 1..=top {
             let nf = n as f32;
@@ -663,9 +663,9 @@ pub struct Analysis {
     /// twelve share (noise, drums) taken out.
     pub chroma: [f32; 12],
     /// Where the harmony sits on the circle of fifths, 0..1 and cyclic.
-    /// Related chords are neighbours, so it glides rather than jumps.
+    /// Related chords are neighbors, so it glides rather than jumps.
     pub harmony: f32,
-    /// How clearly the sound has a tonal centre, 0 (noise, silence) to 1.
+    /// How clearly the sound has a tonal center, 0 (noise, silence) to 1.
     pub tonal: f32,
     /// Time that runs faster when the music is louder.
     pub phase: f32,
@@ -895,7 +895,7 @@ impl Analysis {
             };
             let db = 20.0 * (mag + 1e-9).log10();
             let mut v = ((db - DB_FLOOR) / (DB_CEIL - DB_FLOOR)).clamp(0.0, 1.0);
-            // Music rolls off towards the top end; tilt it back so highs read.
+            // Music rolls off toward the top end; tilt it back so highs read.
             let x = i as f32 / BINS as f32;
             v += (x - 0.3) * 0.45 * smoothstep(0.02, 0.2, v);
             self.shaped[i] = v.max(0.0);
@@ -989,7 +989,7 @@ impl Analysis {
                 self.born.find(&self.rise, bin_hz, floor * 0.05, dt);
                 looked = true;
             }
-            // How heavy the kicks are is learnt from each one the kick
+            // How heavy the kicks are is learned from each one the kick
             // detector settles on; and unlearnt, if what was taken for one
             // on the strength of it was a bass note.
             match low.settle(fired, before, lows, heavy, &self.born, dt) {
@@ -1216,7 +1216,7 @@ impl Analysis {
             &mut self.voiced,
             0.35 + 0.15 * (t * 0.31).cos(),
         );
-        // How high the tune sits: the centre of its weight, on a log scale
+        // How high the tune sits: the center of its weight, on a log scale
         // from 250 Hz to 2 kHz. With no tune to speak of, it stays put.
         if pitched > 0.2 * self.tune_peak.max(floor) && tune > 0.0 {
             let height = (tune_height / tune / 8.0f32.ln()).clamp(0.0, 1.0);
@@ -1243,7 +1243,7 @@ impl Analysis {
             total += *cur;
         }
         self.tonal = (kx.hypot(ky) / total.max(1.0)).min(1.0);
-        // A weak tonal centre pulls weakly, so noise leaves the key where the
+        // A weak tonal center pulls weakly, so noise leaves the key where the
         // last chord put it rather than spinning it.
         // Asked to react less, the key also takes longer to move: within a
         // chord it shifts a little with every note, and a picture steered
@@ -1680,7 +1680,7 @@ mod tests {
             * (1.0 - smoothstep(0.35, 0.5, p))
     }
 
-    /// Plays `sound` for six seconds, and returns the analyser with the
+    /// Plays `sound` for six seconds, and returns the analyzer with the
     /// level of the tune over the last four: at most, and on average.
     fn tune_of(sound: impl Fn(f32) -> f32) -> (Analysis, f32, f32) {
         let tap = Tap::new();
@@ -1781,7 +1781,7 @@ mod tests {
 
     /// The built-in demo track as a display of `fps` frames a second hears
     /// it, at the default reactivity: the whole mix, or one of its voices
-    /// alone (numbered as the shaders number them). `each` sees the analyser
+    /// alone (numbered as the shaders number them). `each` sees the analyzer
     /// after every frame, with the number of that frame.
     fn demo(solo: Option<usize>, seconds: f32, fps: f32, mut each: impl FnMut(usize, &Analysis)) {
         let tap = Tap::new();
@@ -1808,7 +1808,7 @@ mod tests {
         }
     }
 
-    /// Prints what the analyser makes of the demo track, voice by voice: run
+    /// Prints what the analyzer makes of the demo track, voice by voice: run
     /// it before and after a change to the detectors and compare.
     ///   cargo test --locked demo_track_voice_by_voice -- --ignored --nocapture
     /// With `BUTTERCANDY_TRACE=<file>` it also writes every hit and every

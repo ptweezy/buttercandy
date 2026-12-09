@@ -7,7 +7,7 @@ hearing. This page says how to send one, and on what terms.
 
 buttercandy belongs to Parker Loflin and is published under the GNU Affero
 General Public License, version 3 ([LICENSE](LICENSE)). It has one owner on
-purpose: one person who can enforce the licence, and who can decide later to
+purpose: one person who can enforce the license, and who can decide later to
 offer the project under other terms as well.
 
 To keep it that way, **anything you contribute becomes Parker Loflin's.** You
@@ -26,23 +26,23 @@ means Parker Loflin.
    the full term of those rights. The assignment takes effect when you submit
    the contribution.
 
-2. **Fallback licence.** Where the law does not allow some or all of that
+2. **Fallback license.** Where the law does not allow some or all of that
    assignment (for example where copyright or moral rights cannot be
    transferred), you grant the owner a perpetual, irrevocable, worldwide,
-   royalty-free licence to use, copy, modify, publish and distribute your
+   royalty-free license to use, copy, modify, publish and distribute your
    contribution, to license it to others on any terms, and to transfer this
-   licence. The licence is exclusive where the law allows that and
+   license. The license is exclusive where the law allows that and
    non-exclusive otherwise. To the extent the law allows, you agree not to
    assert moral rights in your contribution against the owner or anyone the
    owner licenses it to.
 
 3. **Patents.** You grant the owner, and everyone who receives the project
    from the owner, a perpetual, irrevocable, worldwide, royalty-free,
-   non-exclusive licence under any patent claims you own or control that your
+   non-exclusive license under any patent claims you own or control that your
    contribution infringes, on its own or combined with the project.
 
 4. **Your right to your own work.** The owner grants you a perpetual,
-   irrevocable, worldwide, royalty-free, non-exclusive licence to use, copy,
+   irrevocable, worldwide, royalty-free, non-exclusive license to use, copy,
    modify and distribute your contribution, as you submitted it, for any
    purpose.
 
@@ -52,7 +52,7 @@ means Parker Loflin.
    - If your employer, school or a client has rights in what you write, you
      have their permission to contribute it on these terms.
    - Anything in it that you did not write yourself is clearly pointed out in
-     the pull request, with where it came from and its licence.
+     the pull request, with where it came from and its license.
    - As far as you know, the contribution does not infringe anyone else's
      rights.
 
@@ -77,6 +77,11 @@ log, is the record.
 You need a recent stable Rust toolchain; the README lists the extra packages
 each platform needs.
 
+A feature that needs a newer system than the oldest buttercandy runs on
+(macOS 11, for instance) does not raise that floor. `src/support.rs` checks
+for it at run time, and where it is missing the interface dims it and says
+what it needs. `--shot out.png --ui hero --oldest` shows how that looks.
+
 Before opening a pull request, please run:
 
 ```bash
@@ -93,7 +98,7 @@ device.
 
 A preset is one WGSL file. Read "The five voices" in
 `src/gfx/shaders/preset_header.wgsl` first: every preset gives the kick, the
-snare, the hi-hats, the bass line and the tune each their own colour, motion
+snare, the hi-hats, the bass line and the tune each their own color, motion
 and place, and scales how hard it moves by the reactivity setting. Check
 yours with:
 
@@ -107,5 +112,5 @@ the second should look good in every palette.
 
 ### Palettes
 
-A palette is one entry in `src/palette.rs`: a cyclic gradient, a colour for
+A palette is one entry in `src/palette.rs`: a cyclic gradient, a color for
 each of the five voices, and a pair of accents for the interface.

@@ -10,6 +10,7 @@ use crate::audio::Source;
 use crate::gfx::presets::{self, GENRES, PRESETS};
 use crate::palette::PALETTES;
 use crate::settings::{MIN_TARGET_FPS, Settings, max_target_fps};
+use crate::support::Support;
 
 pub struct TrackRow {
     pub title: String,
@@ -38,7 +39,7 @@ pub struct Model<'a> {
     /// Log-frequency spectrum, one byte per bin.
     pub spectrum: &'a [u8],
     pub beat: f32,
-    /// How strongly each voice the analyser listens for is sounding, 0..1:
+    /// How strongly each voice the analyzer listens for is sounding, 0..1:
     /// kick, snare, hats, bass line, tune.
     pub voices: [f32; 5],
     /// Files are being dragged over the window.
@@ -47,6 +48,9 @@ pub struct Model<'a> {
     pub updates: bool,
     /// The version, and what the updater has done about a newer one.
     pub version_note: &'a str,
+    /// What this system can do. What it cannot is drawn dimmed, with what
+    /// it needs.
+    pub support: Support,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -129,7 +133,7 @@ fn dim(a: f32) -> Color {
 // bending, so the differences are only in how sanded and how tinted each is.
 
 /// The big panes that carry text: the dock, the queue, the landing cards.
-/// The film is a neutral grey a shade above black, so the pane stands clear
+/// The film is a neutral gray a shade above black, so the pane stands clear
 /// of a dark picture and still quietens a bright one.
 fn pane() -> Glass {
     Glass::new(hex(0x26252c, 0.50), white(0.36))
@@ -163,7 +167,7 @@ fn lens(hover: f32, press: f32) -> Glass {
     .shadow(0.5)
 }
 
-/// Glass tinted with the palette's two accent colours, left to right.
+/// Glass tinted with the palette's two accent colors, left to right.
 fn stained(a1: Color, a2: Color) -> Glass {
     Glass::new(alpha(a1, 0.88), white(0.5))
         .gradient(alpha(a2, 0.88))
@@ -199,7 +203,7 @@ struct Cx<'a> {
     out: Vec<Action>,
     a1: Color,
     a2: Color,
-    tooltip: Option<(&'static str, Rect, bool)>,
+    tooltip: Option<(String, Rect, bool)>,
 }
 
 impl Cx<'_> {
@@ -210,12 +214,12 @@ impl Cx<'_> {
     }
 
     /// Show `tip` near `r` once the pointer has rested there a moment.
-    fn tip(&mut self, wid: u64, hit: &Hit, r: Rect, tip: &'static str, below: bool) {
+    fn tip(&mut self, wid: u64, hit: &Hit, r: Rect, tip: &str, below: bool) {
         let t = self
             .ui
             .anim_from(wid ^ 0x33, 0.0, if hit.hover && !hit.held { 1.0 } else { 0.0 }, 3.0);
         if hit.hover && t > 0.7 && !tip.is_empty() {
-            self.tooltip = Some((tip, r, below));
+            self.tooltip = Some((tip.to_owned(), r, below));
         }
         if !hit.hover {
             self.ui.reset_anim(wid ^ 0x33);
@@ -230,7 +234,7 @@ impl Cx<'_> {
         cy: f32,
         size: f32,
         icon: Icon,
-        tip: &'static str,
+        tip: &str,
         style: Style,
         enabled: bool,
     ) -> bool {
@@ -267,7 +271,18 @@ impl Cx<'_> {
                 self.ui.icon(icon, cx, cy, icon_size, INK);
             }
         }
-        self.tip(wid, &hit, r, tip, cy < 120.0);
+        // A disabled button does not respond, but still says what it is (or
+        // why it cannot be used) when the pointer rests on it, unless
+        // something else is being dragged across it.
+        let tip_hit = if enabled {
+            hit
+        } else {
+            Hit {
+                hover: self.ui.active.is_none() && self.ui.hovered(r),
+                ..Hit::default()
+            }
+        };
+        self.tip(wid, &tip_hit, r, tip, cy < 120.0);
         hit.clicked
     }
 
@@ -465,7 +480,7 @@ impl View {
         let pad = 20.0;
         let dock_w = (w - pad * 2.0).min(1080.0);
         let dock = Rect::new((w - dock_w) * 0.5, h - pad - 92.0, dock_w, 92.0);
-        let actions_x = w - pad - 20.0; // centre of the right-most top button
+        let actions_x = w - pad - 20.0; // center of the right-most top button
         let queue = Rect::new(w - pad - 340.0, 78.0, 340.0, (dock.y - 14.0 - 78.0).max(120.0));
         let pop_w = if self.popover == Popover::Settings {
             300.0
@@ -539,7 +554,7 @@ impl View {
                 Popover::None => {}
             }
             if let Some((tip, r, below)) = cx.tooltip.take() {
-                tooltip(cx.ui, tip, r, below, w);
+                tooltip(cx.ui, &tip, r, below, w);
             }
         }
         cx.ui.blockers.clear();
@@ -639,7 +654,7 @@ impl View {
         let actions_left = xs[0] - 20.0;
 
         // The genre on screen: a button that steps to the next genre, then
-        // that genre's presets as tabs. Centred; the tabs collapse to a
+        // that genre's presets as tabs. Centered; the tabs collapse to a
         // stepper when they do not fit.
         let shown = m.preset.min(PRESETS.len() - 1);
         let genre = PRESETS[shown].genre;
@@ -742,23 +757,34 @@ impl View {
 
         // The three places music comes from. The demo track is not one of
         // them: it is the quiet link underneath, for when there is nothing
-        // to play.
-        let cards: [(Icon, &str, &str, &str, Action); 3] = [
+        // to play. One this system cannot use says what it needs instead of
+        // what it does.
+        let system_needs = cx.m.support.system_audio.err().map(|needs| format!("Needs {needs}"));
+        let cards: [(Icon, &str, &str, &str, Action, bool); 3] = [
             (
                 Icon::Music,
                 "Open music",
                 "Play files from your library",
                 "O",
                 Action::OpenFiles,
+                true,
             ),
             (
                 Icon::Monitor,
                 "System audio",
-                "Visualize whatever is playing",
+                system_needs.as_deref().unwrap_or("Visualize whatever is playing"),
                 "A",
                 Action::StartSystem,
+                system_needs.is_none(),
             ),
-            (Icon::Mic, "Microphone", "React to the room", "M", Action::StartMic),
+            (
+                Icon::Mic,
+                "Microphone",
+                "React to the room",
+                "M",
+                Action::StartMic,
+                true,
+            ),
         ];
         // One row, even in the smallest window.
         let (ch, gap) = (132.0, 14.0);
@@ -803,27 +829,40 @@ impl View {
 
         let gy = mark.bottom() + lead;
         let gx = (w - grid_w) * 0.5;
-        for (i, (icon, title, hint, key, action)) in cards.into_iter().enumerate() {
+        for (i, (icon, title, hint, key, action, enabled)) in cards.into_iter().enumerate() {
             let base = Rect::new(gx + (cw + gap) * i as f32, gy, cw, ch);
             let wid = id("hero-card", i);
-            let hit = cx.ui.interact(wid, base);
+            // A card this system cannot use stays in its place but does not
+            // respond: its badge is clear glass instead of the palette's,
+            // and its words are dimmed, all but the line saying what it needs.
+            let hit = if enabled {
+                cx.ui.interact(wid, base)
+            } else {
+                Hit::default()
+            };
             let (hv, pr) = cx.hover_anim(wid, &hit);
             let r = Rect::new(base.x, base.y - 4.0 * hv + 2.0 * pr, base.w, base.h);
             cx.ui.shadow(r, 26.0, 24.0, alpha(a2, 0.28 * hv));
             cx.ui.glass(r, 26.0, pane().glow(hv));
             let badge = Rect::new(r.x + 18.0, r.y + 18.0, 40.0, 40.0);
-            cx.ui.glass(badge, 20.0, stained(a1, a2).glow(hv));
-            cx.ui.icon(icon, badge.cx(), badge.cy(), 22.0, INK);
+            if enabled {
+                cx.ui.glass(badge, 20.0, stained(a1, a2).glow(hv));
+                cx.ui.icon(icon, badge.cx(), badge.cy(), 22.0, INK);
+            } else {
+                cx.ui.glass(badge, 20.0, lens(0.0, 0.0));
+                cx.ui.icon(icon, badge.cx(), badge.cy(), 22.0, dim(0.4));
+            }
             // Keyboard hint.
             let kr = Rect::new(r.right() - 18.0 - 24.0, r.y + 18.0, 24.0, 22.0);
             cx.ui.rect_bordered(kr, 6.0, white(0.06), 1.0, white(0.14));
-            cx.ui.label(key, kr, 11.5, SEMIBOLD, dim(0.6), Align::Center);
+            let key_ink = dim(if enabled { 0.6 } else { 0.3 });
+            cx.ui.label(key, kr, 11.5, SEMIBOLD, key_ink, Align::Center);
             cx.ui.label(
                 title,
                 Rect::new(r.x + 18.0, r.y + 70.0, r.w - 36.0, 22.0),
                 15.5,
                 SEMIBOLD,
-                TEXT,
+                if enabled { TEXT } else { dim(0.5) },
                 Align::Left,
             );
             cx.ui.label(
@@ -864,7 +903,7 @@ impl View {
         let hit = cx.ui.interact(wid, lr.inset(-4.0));
         let (hv, _) = cx.hover_anim(wid, &hit);
         cx.ui.label(link, lr, size, MEDIUM, dim(0.66 + 0.34 * hv), Align::Left);
-        // A hairline underline that takes the palette's colours on hover.
+        // A hairline underline that takes the palette's colors on hover.
         let rule = Rect::new(lr.x, lr.cy() + 8.0, lr.w, 1.0);
         cx.ui.rect(rule, 0.0, white(0.24 * (1.0 - hv)));
         cx.ui.gradient(rule, 0.0, alpha(a1, hv), alpha(a2, hv), false);
@@ -953,7 +992,7 @@ impl View {
 
         let cy = dock.y + 61.0;
 
-        // ---- transport (centre) ----------------------------------------------
+        // ---- transport (center) ----------------------------------------------
         let has_queue = m.tracks.len() > 1 || (m.source != Source::Player && !m.tracks.is_empty());
         if cx.icon_button(
             "prev",
@@ -1035,15 +1074,29 @@ impl View {
         cx.ui.rect(Rect::new(x, cy - 11.0, 1.0, 22.0), 0.0, white(0.14));
         x -= 9.0 + 17.0;
         // The demo track has no button here: the landing screen offers it,
-        // and D starts it from anywhere.
+        // and D starts it from anywhere. A source this system cannot use is
+        // disabled, and its tip says what it needs.
+        let system_needs = m
+            .support
+            .system_audio
+            .err()
+            .map(|needs| format!("System audio needs {needs}"));
         let sources = [
-            ("src-mic", Icon::Mic, "Microphone (M)", Source::Mic, Action::StartMic),
+            (
+                "src-mic",
+                Icon::Mic,
+                "Microphone (M)",
+                Source::Mic,
+                Action::StartMic,
+                true,
+            ),
             (
                 "src-system",
                 Icon::Monitor,
-                "System audio (A)",
+                system_needs.as_deref().unwrap_or("System audio (A)"),
                 Source::System,
                 Action::StartSystem,
+                system_needs.is_none(),
             ),
             (
                 "src-files",
@@ -1051,11 +1104,12 @@ impl View {
                 "Open music (O)",
                 Source::Player,
                 Action::OpenFiles,
+                true,
             ),
         ];
-        for (key, icon, tip, source, action) in sources {
+        for (key, icon, tip, source, action, enabled) in sources {
             let style = if m.source == source { Style::Accent } else { Style::Bare };
-            if cx.icon_button(key, x, cy, 34.0, icon, tip, style, true) {
+            if cx.icon_button(key, x, cy, 34.0, icon, tip, style, enabled) {
                 cx.out.push(action);
             }
             x -= 38.0;
@@ -1207,7 +1261,7 @@ impl View {
             }
             let num = Rect::new(row.x + 6.0, row.y, 26.0, row.h);
             if current {
-                // A tiny equaliser marks the playing track.
+                // A tiny equalizer marks the playing track.
                 for b in 0..3 {
                     let bin = m.spectrum.len() * (b * 2 + 1) / 12;
                     let v = if m.playing {
@@ -1529,10 +1583,10 @@ impl View {
     }
 }
 
-/// The voices key: a lamp for each thing the analyser listens for, in the
-/// colour every preset draws that voice in, lit by how strongly it is
-/// sounding. It teaches the colour code, and shows at a glance whether the
-/// analyser is hearing the music right. It sits at the left edge, clear of
+/// The voices key: a lamp for each thing the analyzer listens for, in the
+/// color every preset draws that voice in, lit by how strongly it is
+/// sounding. It teaches the color code, and shows at a glance whether the
+/// analyzer is hearing the music right. It sits at the left edge, clear of
 /// the middle of the picture, and stays up when the rest of the interface
 /// fades away.
 fn voices_key(cx: &mut Cx, dock_top: f32) {

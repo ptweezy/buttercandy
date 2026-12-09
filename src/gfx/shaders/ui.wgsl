@@ -2,8 +2,8 @@
 // a rounded rectangle evaluated as a signed distance field, optionally
 // textured (glyphs, icons, cover art) or made of glass.
 //
-// Glass is modelled as a real piece of it: a slab lying on the picture, flat
-// on top and rounding off towards its rim. Its shape gives a surface normal,
+// Glass is modeled as a real piece of it: a slab lying on the picture, flat
+// on top and rounding off toward its rim. Its shape gives a surface normal,
 // and the normal gives everything else: how the picture underneath is bent
 // (refraction, with a little dispersion), where the light catches the edge
 // (specular highlights), and how much of the surroundings the rim reflects
@@ -40,11 +40,11 @@ struct Instance {
   @location(0) rect: vec4f,    // x, y, w, h in pixels
   @location(1) uv: vec4f,      // atlas u0, v0, u1, v1; glass: frost, bevel, bend, glow
   @location(2) color: vec4f,   // straight-alpha sRGB
-  @location(3) color2: vec4f,  // gradient end colour
+  @location(3) color2: vec4f,  // gradient end color
   @location(4) grad: vec4f,    // gradient axis: x0, y0, x1, y1 (equal = solid)
   @location(5) clip: vec4f,    // x0, y0, x1, y1
   @location(6) params: vec4f,  // corner radius, border width (glass: pixel scale), kind, extra
-  @location(7) border: vec4f,  // border colour
+  @location(7) border: vec4f,  // border color
 }
 
 struct Varyings {
@@ -110,7 +110,7 @@ fn luma(c: vec3f) -> f32 {
   return dot(c, vec3f(0.299, 0.587, 0.114));
 }
 
-// The visualizer behind `px`, blurred over about `radius` pixels: a centre
+// The visualizer behind `px`, blurred over about `radius` pixels: a center
 // tap and two rings on the half-size copy.
 fn frosted(px: vec2f, radius: f32) -> vec3f {
   let uv = px / screen.size;
@@ -128,7 +128,7 @@ fn frosted(px: vec2f, radius: f32) -> vec3f {
 }
 
 // The picture behind `px` seen through clear glass that bends light by
-// `shift` pixels. Glass bends blue more than red, so each colour is looked
+// `shift` pixels. Glass bends blue more than red, so each color is looked
 // up a little further along: five taps across the spectrum.
 fn refracted(px: vec2f, shift: vec2f, spread: f32) -> vec3f {
   var hue = array<vec3f, 5>(
@@ -147,7 +147,7 @@ fn refracted(px: vec2f, shift: vec2f, spread: f32) -> vec3f {
 // light happens in that lip, and the highlights sit on it; the flat top
 // only softens and tints what is behind. `d` and `g` are the signed
 // distance to the outline and the outward direction there; `local` is the
-// position relative to the centre and `half` the half-size.
+// position relative to the center and `half` the half-size.
 fn glass(in: Varyings, d: f32, g: vec2f, local: vec2f, half: vec2f, radius: f32, tint: vec4f) -> vec3f {
   // One interface pixel, in screen pixels.
   let u = max(in.params.y, 0.5);
@@ -164,7 +164,7 @@ fn glass(in: Varyings, d: f32, g: vec2f, local: vec2f, half: vec2f, radius: f32,
   let profile = sd_round_rect(local, half, max(radius, bevel));
   let out = profile.yz;
   // Across the lip the surface follows a squircle, (1 - (1-x)^4)^(1/4):
-  // it drops away steeply right at the edge and has all but levelled off a
+  // it drops away steeply right at the edge and has all but leveled off a
   // third of the way in, so the lens is thin and strong and meets the flat
   // top without a visible seam. +z faces the viewer.
   let x = clamp(-profile.x / bevel, 0.0, 1.0);
@@ -176,7 +176,7 @@ fn glass(in: Varyings, d: f32, g: vec2f, local: vec2f, half: vec2f, radius: f32,
   let n = normalize(vec3f(out * slope, 1.0));
 
   // ---- refraction ----------------------------------------------------------
-  // Snell's law for glass of index 1.5: a ray from the eye bends towards
+  // Snell's law for glass of index 1.5: a ray from the eye bends toward
   // the normal as it enters, then travels down through the slab to the
   // picture. `bend` is how thick the slab is, in lip-widths. In the outer
   // third of the lip the bend is strong enough that the picture folds over
@@ -207,7 +207,7 @@ fn glass(in: Varyings, d: f32, g: vec2f, local: vec2f, half: vec2f, radius: f32,
   var rgb = mix(behind, tint.rgb, min(tint.a + 0.4 * glare * (1.0 - tint.a), 1.0));
 
   // ---- light ---------------------------------------------------------------
-  // The key light sits up and to the left, and leans towards the pointer.
+  // The key light sits up and to the left, and leans toward the pointer.
   var lean = vec2f(0.0);
   var near = 0.0;
   if (screen.mouse.x >= 0.0) {
@@ -261,7 +261,7 @@ fn fs_main(in: Varyings) -> @location(0) vec4f {
   let d = sd.x;
   let coverage = clamp(0.5 - d, 0.0, 1.0);
 
-  // Fill colour, optionally a linear gradient along the given axis.
+  // Fill color, optionally a linear gradient along the given axis.
   var fill = in.color;
   let axis = in.grad.zw - in.grad.xy;
   let axis_len = dot(axis, axis);
@@ -276,7 +276,7 @@ fn fs_main(in: Varyings) -> @location(0) vec4f {
   if (kind == KIND_RECT) {
     let bw = in.params.y;
     if (bw > 0.0) {
-      // Blend from the border colour into the fill across the border's inner edge.
+      // Blend from the border color into the fill across the border's inner edge.
       let inner = clamp(0.5 - (d + bw), 0.0, 1.0);
       let b = in.border;
       let pre = mix(b.rgb * b.a, fill.rgb * fill.a, inner);

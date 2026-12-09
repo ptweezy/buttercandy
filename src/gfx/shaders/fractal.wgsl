@@ -3,13 +3,13 @@
 // A fractal has something to show at every scale, and the genre gives the
 // five voices their places along that one axis. Depth is pitch:
 //
-//   KICK   the coarsest things in the picture, from the centre.
+//   KICK   the coarsest things in the picture, from the center.
 //   BASS   the body: the biggest or lowest mass.
 //   TUNE   one band of scales, which slides finer as the pitch rises.
 //   SNARE  light in the joints: for an instant the cracks, contacts or seams
 //          where the pieces of the fractal meet show, in a swath straight
 //          across the picture, at the middle scales.
-//   HATS   the finest things the picture can draw, towards the edge.
+//   HATS   the finest things the picture can draw, toward the edge.
 //
 // Each preset measures scale its own way (the size of a ball, the distance
 // from the set, the height up a pillar) and puts it on a `depth` axis, 0 at
@@ -70,7 +70,7 @@ fn tuneBand(depth: f32, width: f32) -> f32 {
   return exp(-x * x) * sstep(0.05, 0.4, uTune) * (0.45 + 0.9 * noteSum()) * (1.0 - uIdle);
 }
 
-// KICK: a ring that runs out from the centre of the picture, at radius `r`
+// KICK: a ring that runs out from the center of the picture, at radius `r`
 // (aspect units). It lights what it passes; it does not move it.
 fn kickRing(r: f32) -> f32 {
   var ring = 0.0;
@@ -83,7 +83,7 @@ fn kickRing(r: f32) -> f32 {
 }
 
 // SNARE: each hit strikes along a line straight across the picture through
-// the centre, at one of twelve angles, a new one each time. The line itself
+// the center, at one of twelve angles, a new one each time. The line itself
 // is never drawn. What shows is whatever joints of the fractal lie in a swath
 // along it: how strongly the snare lights a joint at `ps`, the swath being
 // `width` to either side.

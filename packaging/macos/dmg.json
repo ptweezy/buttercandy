@@ -1,0 +1,17 @@
+{
+  "title": "buttercandy",
+  "icon": "build/buttercandy.app/Contents/Resources/buttercandy.icns",
+  "background": "build/dmg/background.png",
+  "icon-size": 128,
+  "text-size": 13,
+  "window": {
+    "position": { "x": 200, "y": 120 },
+    "size": { "width": 660, "height": 432 }
+  },
+  "format": "UDZO",
+  "filesystem": "HFS+",
+  "contents": [
+    { "x": 170, "y": 226, "type": "file", "path": "build/buttercandy.app" },
+    { "x": 490, "y": 226, "type": "link", "path": "/Applications" }
+  ]
+}

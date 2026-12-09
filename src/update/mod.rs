@@ -4,9 +4,10 @@
 //! it does about one depends on who looks after the copy it runs from:
 //!
 //! - **The copy is its own** (a release download, run where it was saved or
-//!   unpacked, or put in Applications by the Homebrew cask, which leaves
-//!   updates to the app): it fetches the new release, checks it, and puts it
-//!   in place of itself. The next launch runs it, and the interface says so.
+//!   unpacked, or put in Applications by the Homebrew cask, whose
+//!   `brew upgrade` goes by the version in the app and so never undoes this):
+//!   it fetches the new release, checks it, and puts it in place of itself.
+//!   The next launch runs it, and the interface says so.
 //! - **A package manager installed it** (Scoop, winget, a Linux distribution,
 //!   Nix, a Homebrew formula): it says the command that updates it, once per
 //!   release, and leaves the rest to the package manager.

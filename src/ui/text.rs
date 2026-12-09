@@ -1,4 +1,4 @@
-//! Text shaping and glyph rasterisation via cosmic-text, using system fonts
+//! Text shaping and glyph rasterization via cosmic-text, using system fonts
 //! (with script and emoji fallback) so any track title renders.
 
 use std::collections::HashMap;
@@ -43,7 +43,7 @@ pub struct Text {
 }
 
 /// The interface typeface: the platform's own UI font where we can find it.
-fn pick_family(fonts: &FontSystem) -> String {
+pub fn pick_family(fonts: &FontSystem) -> String {
     let wanted: &[&str] = if cfg!(target_os = "windows") {
         &["Segoe UI", "Arial"]
     } else if cfg!(target_os = "macos") {

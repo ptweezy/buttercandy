@@ -30,7 +30,7 @@
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.music</string>
 	<key>LSMinimumSystemVersion</key>
-	<string>14.2</string>
+	<string>11.0</string>
 	<key>NSAudioCaptureUsageDescription</key>
 	<string>buttercandy listens to what your Mac is playing so the picture can move with it. Nothing is recorded or sent anywhere.</string>
 	<key>NSHighResolutionCapable</key>

@@ -2,10 +2,10 @@
 // light that is the music. The candy is a lens and a lamp: everything seen on
 // it, in it or through it is the sound, reflected and refracted.
 //
-// The five voices (see preset_header.wgsl). Each has one colour, one kind of
+// The five voices (see preset_header.wgsl). Each has one color, one kind of
 // motion and one place, and leaves no trace when it is not playing.
 //
-//   voice  what it does                         where                colour
+//   voice  what it does                         where                color
 //   -----  -----------------------------------  -------------------  ---------------
 //   KICK   Pushes the jelly down and out        The whole sweet,     voiceCol(KICK):
 //          (kickEnv), and it wobbles and sways  the biggest thing    the light
@@ -46,7 +46,7 @@
 //          note starting (noteEnv) makes all
 //          of it flare and bows the filament.
 //
-// The scenery, in pal() colours, which never flashes:
+// The scenery, in pal() colors, which never flashes:
 //
 //   spectrum       is the curtain round the stage: frequency runs bass to
 //                  treble and back, three times round the ring, and every
@@ -60,13 +60,13 @@
 //                  filament bare; as the energy returns it stands up and the
 //                  frost line climbs back. The softbox is a little brighter
 //                  in a full section.
-//   the flavour    (the colour of the jelly) drifts round the palette by the
+//   the flavor     (the color of the jelly) drifts round the palette by the
 //                  clock. It no longer follows the harmony: the chord shows
 //                  in the lamps.
 //   idle           it breathes and sways, the frost comes and goes like a
 //                  tide, crystals twinkle by the clock, one slow droplet
 //                  keeps leaving and returning, and the pool and the lamp
-//                  drift with uBassLine, uTune and uPitch in the colours of
+//                  drift with uBassLine, uTune and uPitch in the colors of
 //                  the scenery.
 //   uReact         the envelopes carry it for everything a hit sets off. It
 //                  also slows what never stops: the camera's orbit (down to
@@ -77,7 +77,7 @@
 //                  droplet, and the swell of the pool.
 //
 // The shape is driven only by float uniforms and analytic functions. The
-// 8-bit textures colour and light it but never move the surface. There is no
+// 8-bit textures color and light it but never move the surface. There is no
 // feedback, so nothing here depends on the frame rate.
 
 const CAM_F: f32 = 2.0;
@@ -88,7 +88,7 @@ const IOR: f32 = 1.33;
 const FLIGHT: f32 = 1.05;
 const SUGAR_N: f32 = 25.0;
 // The kick: how far its push squashes the jelly, and how much it wobbles
-// and sways afterwards.
+// and sways afterward.
 const SQUASH: f32 = 0.10;
 const WOBBLE: f32 = 0.045;
 const SWAY: f32 = 0.07;
@@ -96,8 +96,8 @@ const SWAY: f32 = 0.07;
 const CUT_SPEED: f32 = 6.0;
 const STAGE_C: vec3f = vec3f(0.0, 0.55, 0.0);
 
-var<private> gDrop: array<vec4f, 4>; // droplet centres and radii
-var<private> gCone: vec4f;           // r1, r2, h, height of the lower centre
+var<private> gDrop: array<vec4f, 4>; // droplet centers and radii
+var<private> gCone: vec4f;           // r1, r2, h, height of the lower center
 var<private> gConeAB: vec2f;
 var<private> gTop: f32;              // height of the tip at rest
 var<private> gSq: vec2f;             // 1/s and the widening for a vertical scale s
@@ -106,7 +106,7 @@ var<private> gKey: vec3f;
 var<private> gKeyU: vec3f;
 var<private> gKeyV: vec3f;
 var<private> gKeyI: f32;
-var<private> gJelly: f32;            // palette position of the flavour (scenery)
+var<private> gJelly: f32;            // palette position of the flavor (scenery)
 var<private> gCrust: f32;            // 0 glass .. 1 sugared
 var<private> gPace: f32;             // uReact on the speed of what never stops
 var<private> gCam: vec2f;            // the camera's angle round the stage, and its clock
@@ -130,7 +130,7 @@ var<private> gBassCol: vec3f;
 var<private> gBass: f32;             // the swell
 var<private> gPoolR: f32;            // how far the pool of light reaches
 // TUNE
-var<private> gTuneVoice: vec3f;      // the tune's own colour
+var<private> gTuneVoice: vec3f;      // the tune's own color
 var<private> gTuneCol: vec3f;        // the same, or the scenery's while idle
 var<private> gTune: f32;             // how much tune there is
 var<private> gTuneY: f32;            // the height its light sits at in the jelly
@@ -178,7 +178,7 @@ fn setup() {
   let cb = (r1 - r2) / hh;
   gConeAB = vec2f(cb, sqrt(1.0 - cb * cb));
   gTop = c1 + hh + r2;
-  // The flavour is scenery: it drifts round the palette by the clock.
+  // The flavor is scenery: it drifts round the palette by the clock.
   gJelly = 0.58 + uTime * 0.004;
 
   // KICK. kickEnv() is the push; the wobble, the droplet and the ripple
@@ -259,7 +259,7 @@ fn setup() {
   gTicks = gTick.x + gTick.y + gTick.z + gTick.w;
 
   // BASS and TUNE have no hits to wait for; while idle they drift, and what
-  // they light goes back to the colours of the scenery.
+  // they light goes back to the colors of the scenery.
   // (The swell is a little steeper than the bass line, so that the pool
   // visibly breathes in a full mix, where the line sits near the top.)
   gBass = uBassLine * sqrt(uBassLine);
@@ -462,9 +462,9 @@ fn caustic(p: vec2f, t: f32) -> f32 {
 }
 
 // The light on the floor under and round the candy. A little of it is
-// scenery: what the softbox sends through the jelly, in the flavour's colour,
+// scenery: what the softbox sends through the jelly, in the flavor's color,
 // where `focus` says the lens gathers it. The rest is the BASS: a pool in its
-// colour, webbed with caustics, that swells and spreads with the bass line.
+// color, webbed with caustics, that swells and spreads with the bass line.
 fn pool(fp: vec3f, focus: f32) -> vec3f {
   let r2 = dot(fp.xz, fp.xz);
   // (It has an edge, so that its swelling shows as a change of size.)
@@ -543,7 +543,7 @@ fn cutInside(p: vec3f, d: vec3f, len: f32) -> f32 {
 }
 
 // One layer of sugar: cubes scattered through the jelly's rest space and cut
-// by its surface, each lit face by face. Returns lit colour and coverage, and
+// by its surface, each lit face by face. Returns lit color and coverage, and
 // adds to gSpark the grains the hats have lit here.
 fn sugar(q0: vec3f, scale: f32, cover: f32, pxw: f32, n: vec3f, rd: vec3f) -> vec4f {
   let aa = pxw * scale;
@@ -702,13 +702,13 @@ fn shadeBody(pos: vec3f, n: vec3f, rd: vec3f, pxw: f32) -> vec3f {
   let low = exp(-max(fy, 0.0) * 1.3);
   let glow = 0.9 * low * 0.10 / (d2 + 0.10) + 0.25 * dens * mix(1.0, 0.3, clamp(q.y / gTop, 0.0, 1.0));
   thru += gKickCol * gPush * glow * pow(jc, vec3f(0.1 + sc * 0.3)) * (1.0 + gCrust);
-  // TUNE: the thread lights in the tune's colour, and its light gathers into
+  // TUNE: the thread lights in the tune's color, and its light gathers into
   // a lamp that rides up and down it with the pitch. A note makes it flare.
   let yb = fy - gTuneY;
   let bead = exp(-yb * yb / 0.018) * (1.0 + 1.2 * gPluck);
   // The lamp is a ball of light, tight enough that the lens of the jelly
   // does not smear it into a band. Where it is, its light stands in for the
-  // jelly's own colour instead of adding to it, so that it keeps the tune's.
+  // jelly's own color instead of adding to it, so that it keeps the tune's.
   let ball = clamp(gTune * bead * exp(-d2 / 0.018) * along, 0.0, 0.85);
   thru = mix(thru, gTuneCol * 1.8, ball);
   let lamp = core * (0.7 + 2.0 * bead) + bead * 0.004 / (d2 + 0.02);

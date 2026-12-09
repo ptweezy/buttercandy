@@ -3,7 +3,7 @@
 //! It borrows the look of a supermarket butter stick: soft butter yellow, a
 //! single royal-blue ink, and heavy condensed capitals. The twisted wrapper
 //! ends make it a candy. Like the icons, it is described as signed distances
-//! and rasterised on the CPU at exactly the size it is drawn, so the lettering
+//! and rasterized on the CPU at exactly the size it is drawn, so the lettering
 //! stays crisp from a 16-pixel icon to a splash screen. The letterforms are
 //! drawn here rather than typed, so the logo does not depend on which fonts a
 //! machine happens to have.
@@ -215,7 +215,7 @@ fn glyph(c: char) -> (f32, &'static [Op]) {
                 Poly(&[(0.0, 0.0), (0.20, 0.0), (0.68, 1.0), (0.48, 1.0)]),
             ],
         ),
-        // The arms are a stem's weight at the cap line and narrow towards the
+        // The arms are a stem's weight at the cap line and narrow toward the
         // fork, like the legs of the A, so that the notch between them runs
         // deep. They meet the stem just below half way.
         'Y' => (
@@ -262,7 +262,7 @@ fn glyph(c: char) -> (f32, &'static [Op]) {
         ),
         '.' => (0.21, &[Rect(0.0, 0.79, 0.21, 1.0)]),
         // Four strokes have to share the room of two, so they are lighter
-        // than a stem and taper towards the joins, which keeps the notches
+        // than a stem and taper toward the joins, which keeps the notches
         // deep enough to stay open at small sizes. It overhangs its advance a
         // little on both sides: a diagonal next to an upright looks further
         // off than it is.
@@ -301,7 +301,7 @@ fn glyph(c: char) -> (f32, &'static [Op]) {
 ///
 /// The distance is exact along the straight sides and first-order round the
 /// curves: true at the outline, where antialiasing reads it, and approximate
-/// far from it. The left corners are mitred, not rounded, so that thinning
+/// far from it. The left corners are mitered, not rounded, so that thinning
 /// the letters leaves the corners of a counter square.
 fn bowl(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32, (rx, ry): (f32, f32)) -> f32 {
     let qx = px - (x1 - rx);
@@ -311,12 +311,12 @@ fn bowl(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32, (rx, ry): (f32, f3
 
 /// The curve of [`bowl`] on its own: signed distance to an edge that turns
 /// through a quarter superellipse `rx` wide and `ry` tall, from a point `qx`
-/// and `qy` out from the curve's centre, which is `rx` in from one side of
+/// and `qy` out from the curve's center, which is `rx` in from one side of
 /// the box and `ry` in from the other.
 fn corner(qx: f32, qy: f32, (rx, ry): (f32, f32)) -> f32 {
     if qx > 0.0 && qy > 0.0 {
         // `g` is 1 on the curve and grows evenly along any ray from the
-        // curve's centre, so `g - 1` over the slope of `g` is a distance.
+        // curve's center, so `g - 1` over the slope of `g` is a distance.
         let (a, b) = (qx / rx, qy / ry);
         let (a15, b15) = (a * a.sqrt(), b * b.sqrt());
         let s = a * a15 + b * b15;
@@ -378,7 +378,7 @@ const REACH: f32 = 0.25;
 
 /// Adjustment to the space between a pair of letters, in cap heights. Equal
 /// gaps do not look equal: the hole under the arm of a T adds itself to the
-/// gap beside it, the bowls of a B fall away from their neighbour, and a
+/// gap beside it, the bowls of a B fall away from their neighbor, and a
 /// diagonal leaves a wedge of room where a stem leaves none.
 fn kern(left: char, right: char) -> f32 {
     match (left, right) {
@@ -486,7 +486,7 @@ fn layout(logo: Logo) -> Layout {
                 stretch,
             };
             // CANDY is the other half of the name: the same weight and width
-            // as BUTTER, spaced out, and centred under it.
+            // as BUTTER, spaced out, and centered under it.
             let mut candy = under("CANDY", 0.13, 0.32, 0.008, 1.07);
             candy.x = (butter.x + right - candy.width()) * 0.5;
             // The net weight a stick of butter carries, as the fine print it
@@ -641,7 +641,7 @@ impl WrapEnd {
         u.copysign(slope)
     }
 
-    /// The colour of the paper at a point of the end, drawn at `scale`
+    /// The color of the paper at a point of the end, drawn at `scale`
     /// pixels to the unit.
     fn paper(&self, dx: f32, dy: f32, scale: f32) -> [f32; 3] {
         let out = dx - self.twist;
@@ -698,8 +698,8 @@ impl WrapEnd {
     }
 }
 
-/// Rasterise the logo into a `w x h` straight-alpha RGBA image, as large as
-/// fits and centred: the tilted B turned, the others upright.
+/// Rasterize the logo into a `w x h` straight-alpha RGBA image, as large as
+/// fits and centered: the tilted B turned, the others upright.
 pub fn rasterize(logo: Logo, w: u32, h: u32) -> Vec<u8> {
     let mut l = layout(logo);
     let angle = tilt(logo);
@@ -726,7 +726,7 @@ pub fn rasterize(logo: Logo, w: u32, h: u32) -> Vec<u8> {
             let cap = (run.cap * scale).round().max(1.0);
             run.top = (base - cap - mid) / scale + 0.5;
             run.cap = cap / scale;
-            // The letters scale with their height: keep the line centred.
+            // The letters scale with their height: keep the line centered.
             run.x += (width - run.width()) * 0.5;
         }
     }
@@ -823,7 +823,7 @@ pub fn rasterize(logo: Logo, w: u32, h: u32) -> Vec<u8> {
 
 /// The tile macOS expects behind an app icon sits on Apple's grid: an
 /// 824-unit square with 100 units of margin in a 1024 canvas. macOS 26 and
-/// later show an icon of any other shape shrunk on to a grey plate.
+/// later show an icon of any other shape shrunk on to a gray plate.
 const TILE_MARGIN: f32 = 100.0 / 1024.0;
 /// How far along each side the tile's corners curve, as a share of its
 /// width. They are the superellipse of the letters' bowls, whose curvature
@@ -848,7 +848,7 @@ struct Tile {
     margin: f32,
     width: f32,
     /// The B's square: its width, and how far it is from the canvas's top
-    /// and left. It is centred to the pixel.
+    /// and left. It is centered to the pixel.
     mark: u32,
     mark_at: u32,
 }
@@ -1009,7 +1009,7 @@ mod tests {
             "{lines:?}"
         );
 
-        // The top half of the second line is CANDY alone, centred under the
+        // The top half of the second line is CANDY alone, centered under the
         // name: the fine print beside it is not a third as tall.
         let top_half = &rows[second.0 as usize..((second.0 + second.1) / 2) as usize];
         let first = top_half.iter().flatten().map(|r| r.0).min().unwrap();
@@ -1038,7 +1038,7 @@ mod tests {
             let (w, rows) = ink_rows(logo, h);
             let x0 = rows.iter().flatten().map(|r| r.0).min().unwrap();
             let x1 = rows.iter().flatten().map(|r| r.1).max().unwrap();
-            // The print is centred: the same margin either side, with nothing
+            // The print is centered: the same margin either side, with nothing
             // set beside the name to push it off.
             let (left, right) = (x0 as i32, (w - 1 - x1) as i32);
             assert!((left - right).abs() <= 4, "{logo:?}: margins {left} and {right}");

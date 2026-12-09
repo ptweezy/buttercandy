@@ -2,40 +2,40 @@
 //
 // The live waveform runs across the middle. Every drum hit freezes it: the
 // trace of that instant peels off as a bare bright line, curls round into a
-// ring, opens out into a twisted two-faced ribbon and flies outwards past the
+// ring, opens out into a twisted two-faced ribbon and flies outward past the
 // camera. What is left behind is a tunnel of ribbon-rings, each one the
 // actual waveform of one hit, so the wake is a score of the last few bars:
-// the spacing of the rings is the rhythm, and their build and their colour
+// the spacing of the rings is the rhythm, and their build and their color
 // are the drum that was hit.
 //
 // What the music does: the five voices of preset_header.wgsl. A ribbon keeps
-// the colour of the voice that froze it for as long as it lives. Not every
+// the color of the voice that froze it for as long as it lives. Not every
 // hit gets a ribbon (a ring is only so many slots, and a slow tunnel keeps
 // its ribbons apart), so each drum also has an answer that needs none.
 //
-//   voice  what it does                       where                   colour
+//   voice  what it does                       where                   color
 //   -----  ---------------------------------  ----------------------  ---------------
 //   KICK   A heavy push (kickSum): every      The whole tunnel, from  voiceCol(KICK)
-//          ring is shoved outwards and let    the centre. Its ribbon
+//          ring is shoved outward and let     the center. Its ribbon
 //          back, and the kick's own ribbons   peels off the trace
-//          swell and glow. Its ribbon is the  DOWNWARDS.
+//          swell and glow. Its ribbon is the  DOWNWARD.
 //          fat one: its spine is the bass of
 //          the waveform, and it rolls like a
 //          helix.
 //   SNARE  A crack (snareSum): a straight     Across the whole        voiceCol(SNARE)
 //          line flashes across the picture    picture, where the
 //          and is gone, and the snare's own   trace lies. Its ribbon
-//          ribbons flash with it. Its ribbon  peels off UPWARDS.
+//          ribbons flash with it. Its ribbon  peels off UPWARD.
 //          is the slim, straight one.
 //   HATS   A tick (hatEnv): beads of light    The finest things in    voiceCol(HATS)
 //          along the hats' ribbons sparkle,   the picture, brightest
 //          a different handful each hit, and  on the outer rings.
 //          so do the sparks a new one throws  Its ribbon peels off
-//          outwards as it peels. Its ribbon   UPWARDS.
+//          outward as it peels. Its ribbon    UPWARD.
 //          is thin lace.
 //   BASS   A swell (uBassLine): the           The outermost rings in  voiceCol(BASS)
 //          outermost rings grow wider and     sight, whichever drum
-//          their faces fill with colour.      froze them.
+//          their faces fill with color.       froze them.
 //   TUNE   The live trace itself. It rides    The middle, across the  voiceCol(TUNE)
 //          up and down with the pitch         picture, higher or
 //          (uPitch) and stands taller the     lower with the pitch.
@@ -46,14 +46,14 @@
 //          a note starting plucks them
 //          hotter and thicker (noteSum).
 //
-// Scenery: in pal() colours, slow, never flashing.
+// Scenery: in pal() colors, slow, never flashing.
 //   no tune   the trace is still the waveform, but dim, only faintly the
-//             chord's colour (uHarmony), and back in the middle. (At all
+//             chord's color (uHarmony), and back in the middle. (At all
 //             times most of the waveform's low end is left out of it, so
 //             that a kick or a bass note does not swing the tune's line.)
 //   no drums  once no drum at all has played for a while (intro, breakdown,
 //             idle) a slow clock lets a ribbon go, alternately down and up,
-//             so the wake never dies. These are dim, in the chord's colour;
+//             so the wake never dies. These are dim, in the chord's color;
 //             on tonal material they are the regular, flower-like ones.
 //   loudness  the tunnel's clock is uPhase: rings fly out fast in a drop and
 //             hang, tightly packed, in a breakdown. uEnergy lights the walls
@@ -81,8 +81,8 @@
 //             spine a quarter-turn on. Kicks own slots 0-5, hats 6-11,
 //             snares 12-15, each a ring buffer.
 //   row 8     per slot: the phase it was born at, whether the clock let it
-//             go, and the chord's colour then (which only the clock's
-//             ribbons wear: a drum's ribbon is its voice's colour); the
+//             go, and the chord's color then (which only the clock's
+//             ribbons wear: a drum's ribbon is its voice's color); the
 //             three ring pointers; the clock; and the draw list (the live
 //             slots sorted by age, so no pixel has to sort anything).
 // Feedback proper is only the soft afterglow under the ribbons.
@@ -103,7 +103,7 @@ const QUIET: f32 = 0.9;               // seconds without a drum before the clock
 // (KZ, D1, LIFE and TICK are at full flight speed: see flight() below.)
 const SLOW: f32 = 0.33;               // flight speed at no reactivity, as a share of full
 const ROOM: f32 = 1.35;               // how much further apart a slow tunnel keeps its ribbons
-const PUSH: f32 = 0.07;               // how far a full kick shoves the rings outwards, as a share of their radius
+const PUSH: f32 = 0.07;               // how far a full kick shoves the rings outward, as a share of their radius
 const LOWK: f32 = 0.35;               // how much of the waveform below ~230 Hz the live trace keeps
 const SPAN: f32 = 0.6;                // how far the tune's pitch carries the live trace, bottom to top
 
@@ -245,7 +245,7 @@ fn tuneIn() -> f32 { return sstep(0.04, 0.4, uTune) * (1.0 - uIdle); }
 // Where the live trace sits: up and down with the pitch of the tune, and
 // back to the middle when there is none.
 fn lift() -> f32 { return SPAN * (uPitch - 0.5) * max(sstep(0.04, 0.4, uTune), uIdle); }
-// The scenery's colour: the chord, as a place in the palette.
+// The scenery's color: the chord, as a place in the palette.
 fn hueNow() -> f32 { return fract(uHarmony * 3.0 + uTime * 0.012); }
 
 // ---- slots ---------------------------------------------------------------------
@@ -405,7 +405,7 @@ fn segDist(p: vec2f, a: vec2f, b: vec2f) -> f32 {
 // One ribbon, laid over `col`: the band between a trace (height Yt, slope mt)
 // and its mirror image (Ym, mm). It turns over wherever the two cross, and
 // shows its other face there. Y is this pixel's height in the same frame.
-// cA and cB colour its two edge lines, fA and fB its two faces. `vis` fades
+// cA and cB color its two edge lines, fA and fB its two faces. `vis` fades
 // the whole ribbon, `open` only its body and far edge, and `hot` is the
 // brightness of the trace itself.
 fn ribbonLook(col: vec3f, Y: f32, Yt: f32, mt: f32, Ym: f32, mm: f32, px: f32, r: f32,
@@ -470,12 +470,12 @@ fn scene(uv: vec2f) -> vec3f {
   // The tunnel bends away to one side, slowly swinging round.
   let bend = 0.20 * vec2f(cos(uTime * 0.17), sin(uTime * 0.17));
 
-  // ---- afterglow: the last frame, streaming outwards faster than the rings.
+  // ---- afterglow: the last frame, streaming outward faster than the rings.
   // Each pixel reaches back a slightly different distance each frame, which
   // smears the trails smooth instead of leaving a comb of echoes ------------
   var col = vec3f(0.0);
   let rq = rot(tw * dph) * p;
-  // (interleaved gradient noise: evenly spread over neighbouring pixels,
+  // (interleaved gradient noise: evenly spread over neighboring pixels,
   // stepped on each frame, so the smear stays fine-grained)
   let jit = fract(52.9829189 * fract(dot(pix, vec2f(0.06711056, 0.00583715))) + uTime * 37.1);
   for (var i = 0; i < 3; i++) {
@@ -486,7 +486,7 @@ fn scene(uv: vec2f) -> vec3f {
     // slower the flight: the same glow, laid down over more frames.)
     col += c * min(1.0, 0.18 * spd / L) * pow(1.0 + L * L, -FR);
   }
-  // The glow fades with distance travelled, and faster when the mix is thin
+  // The glow fades with distance traveled, and faster when the mix is thin
   // (per frame of flight, so a streak is as long however slowly it is laid).
   col *= exp(-dph / 0.2) * pow(0.97 * (0.4 + 0.5 * uEnergy), FR * spd) / 3.0;
 
@@ -518,7 +518,7 @@ fn scene(uv: vec2f) -> vec3f {
     let hard = sl.soft < 0.5;          // frozen by a drum, not let go by the clock
 
     // The ribbon is an arc of a circle: flat at birth (g = 0), a closed
-    // ring centred on the tunnel once g reaches 1, growing all the while.
+    // ring centered on the tunnel once g reaches 1, growing all the while.
     let g = sstep(0.0, D1, d);
     let hl = mix(ar, HLF, g) * exp(KZ * d);   // half-length along the arc
     let Rr = hl / PI;                         // radius once it has closed
@@ -526,7 +526,7 @@ fn scene(uv: vec2f) -> vec3f {
     let th = tw * d;
     let cs = cos(th);
     let sn = sin(th);
-    // KICK: every ring is shoved outwards from the centre, heavily. (A
+    // KICK: every ring is shoved outward from the center, heavily. (A
     // ribbon still lying on the trace is not: it leaves from where the
     // trace is, which is where the tune's pitch has put it.)
     let ps = p / (1.0 + PUSH * kick * g) - vec2f(0.0, yP * (1.0 - g));
@@ -537,7 +537,7 @@ fn scene(uv: vec2f) -> vec3f {
       pr.y = -pr.y;
       flip = -1.0;
     }
-    // Y: distance inwards from the arc; X: distance along it. Both stay
+    // Y: distance inward from the arc; X: distance along it. Both stay
     // well behaved as the curvature goes to zero.
     let pp = vec2f(pr.x, pr.y + g * Rr);
     let t = 1.0 - kap * pp.y;
@@ -623,7 +623,7 @@ fn scene(uv: vec2f) -> vec3f {
     let hot = mix(2.0, 1.3, sstep(0.2, 0.8, g));
     let lit = mix(1.0, 0.5, sstep(0.3, 2.0, Rr));
 
-    // Its colour: the voice that froze it, for as long as it lives. One the
+    // Its color: the voice that froze it, for as long as it lives. One the
     // clock let go is scenery: the chord's place in the palette, and dimmer.
     var cA = vec3f(0.0);
     var cB = vec3f(0.0);
@@ -642,7 +642,7 @@ fn scene(uv: vec2f) -> vec3f {
       cA = pal(hue) * lit * dim * mix(1.2 / hot, 1.0, uIdle);   // nor does it leave white-hot
       cB = pal(hue + 0.5) * lit * dim;
     }
-    // BASS: ... and their faces fill with its colour.
+    // BASS: ... and their faces fill with its color.
     let fill = mass * voiced;
     let fA = mix(cA, bassC * 1.9 * lit, fill);
     let fB = mix(cB, bassC * 0.9 * lit, fill);
@@ -661,13 +661,13 @@ fn scene(uv: vec2f) -> vec3f {
         }
         glint += 6.0 * min(tick, 1.0) * sstep(0.45, 0.1, abs(fract(gc) - 0.5)) * mix(0.5, 1.0, outer);
       }
-      // (A bead that is lit is the hat's own colour, whatever fills the face.)
+      // (A bead that is lit is the hat's own color, whatever fills the face.)
       col = ribbonLook(col, Yl, Yt, mt, Ym, mm, px, r, cA * glint, cB,
                        mix(cA * glint, fA, 1.0 / glint), fB, vis, open, hot, nth);
     }
 
     if (hat) {
-      // ... and sparks, thrown outwards off the trace as it peels away,
+      // ... and sparks, thrown outward off the trace as it peels away,
       // that catch the light again on each hat that follows.
       let ci = floor(u * 40.0);
       let hs = hash22(vec2f(ci, f32(slot) * 7.0 + floor(sl.hue * 61.0)));
@@ -691,8 +691,8 @@ fn scene(uv: vec2f) -> vec3f {
   }
 
   // ---- TUNE: the live trace, over the ribbons. It sits where the pitch of
-  // the tune puts it, in the tune's colour; with no tune playing it is
-  // scenery, dim and all but colourless ------------------------------------
+  // the tune puts it, in the tune's color; with no tune playing it is
+  // scenery, dim and all but colorless ------------------------------------
   let band = min(0.62, 1.4 * Ah + 0.04);
   if (abs(p.y - yP) < band) {
     // Distance to the curve through three points a pixel or so apart: even
@@ -732,7 +732,7 @@ fn scene(uv: vec2f) -> vec3f {
       let glow = max(tn * min(chromaAt(uv.x) * (1.4 + pluck) + 0.25 * pluck, 1.0), 0.75 * uIdle);
       let r = r0 * (1.0 + 0.4 * glow * tn);
       // (With music playing but no tune, the scenery's trace is dim and
-      // only faintly the chord's colour, so that it is not taken for a voice.)
+      // only faintly the chord's color, so that it is not taken for a voice.)
       let chord = pal(hueNow() + 0.12 * (uv.x - 0.5));
       let scenery = mix(vec3f(dot(chord, vec3f(0.3, 0.5, 0.2))), chord, mix(0.3, 1.0, uIdle))
                   * mix(0.35, 1.0, uIdle);

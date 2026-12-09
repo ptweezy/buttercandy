@@ -1,4 +1,4 @@
-//! A shelf-packed texture atlas holding rasterised glyphs and icons.
+//! A shelf-packed texture atlas holding rasterized glyphs and icons.
 
 pub const ATLAS_SIZE: u32 = 2048;
 
@@ -12,7 +12,7 @@ pub struct Sprite {
     pub left: f32,
     /// Distance from the baseline up to the bitmap's top edge.
     pub top: f32,
-    /// Full-colour bitmap (emoji) rather than a coverage mask.
+    /// Full-color bitmap (emoji) rather than a coverage mask.
     pub color: bool,
 }
 

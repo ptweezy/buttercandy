@@ -9,7 +9,7 @@
 // onto the next, a little smaller and a little further round, down to the
 // point `a` leaves fixed. Seen from that point `a` is multiplication by one
 // complex number, lambda, so the picture is drawn in that coordinate with
-// the fixed point at the centre: it falls into the centre for ever, and one
+// the fixed point at the center: it falls into the center for ever, and one
 // step of lambda later it is the same picture.
 //
 // Which pearl a point is on is found by folding: the point is taken by maps
@@ -34,51 +34,51 @@
 // The five voices (see preset_header.wgsl and fractal.wgsl). Depth is pitch,
 // and here depth is the size of a pearl on screen, the biggest at depth 0:
 //
-//   voice  what it does                         where                colour
+//   voice  what it does                         where                color
 //   -----  -----------------------------------  -------------------  ------
 //   KICK   a wave of light runs out along the   the necklace, one    KICK
-//          necklace from the centre: each of    pearl after another
-//          its pearls glows whole as it passes  from the centre,
+//          necklace from the center: each of    pearl after another
+//          its pearls glows whole as it passes  from the center,
 //          (the kick's age is how far it has    and the far end of
 //          come), the far end flares, and the   the fall at the
-//          fall is pushed on a little           centre
+//          fall is pushed on a little           center
 //   SNARE  the strings show (snareEnv): for an  the pearls of        SNARE
 //          instant the thread each pearl is     middle size, in a
 //          strung on is lit, from the point     swath across the
-//          where it touches one neighbour to    picture, a new one
+//          where it touches one neighbor to     picture, a new one
 //          the point where it touches the next  each hit
 //   HATS   a tick (hatEnv): a scatter of the    the smallest         HATS
-//          smallest pearls glints, a new        pearls, towards the
+//          smallest pearls glints, a new        pearls, toward the
 //          scatter each tick                    edge
 //   BASS   a light swells in the heart of the   the biggest pearls   BASS
 //          biggest pearls, as wide as
 //          uBassLine
 //   TUNE   the pearls of one size sing, smaller a band of sizes;     TUNE
-//          ones as the pitch rises (tuneBand),  towards the middle
+//          ones as the pitch rises (tuneBand),  toward the middle
 //          and a new note plucks them brighter
 //
-// The necklace is the one string that winds into the centre: its pearls are
+// The necklace is the one string that winds into the center: its pearls are
 // the biggest there are for how far out they lie, at every scale, so the
-// kick's wave has pearls to light all the way from the centre.
+// kick's wave has pearls to light all the way from the center.
 //
-// The snare's threads are the group's own. A pearl touches its neighbours at
+// The snare's threads are the group's own. A pearl touches its neighbors at
 // the points some copy of `b` leaves fixed, and inside the pearl (which has
 // a geometry of its own, the hyperbolic plane's) the straight line from one
 // such point to another is carried onto itself by the group: where the fold
 // lands, it is the line straight up from the middle of the region. Every
 // pearl is on endlessly many strings and has such a line for each. The one
 // that is lit is the one that goes nearly straight across the pearl, from
-// the neighbour on one side to the neighbour on the other: the string the
+// the neighbor on one side to the neighbor on the other: the string the
 // eye sees the pearl as strung on.
 //
-// Scenery, in pal() colours and dimmer than anything a voice lights:
+// Scenery, in pal() colors and dimmer than anything a voice lights:
 //
 // - Nacre: a soft lamp, a wide dull highlight with a small bright one in it,
-//   a second colour that comes up towards the rim, and a shadow where two
-//   pearls touch. A string has a colour of its own (the size of its pearls
-//   against their distance from the centre, which the fall does not change),
-//   and waves of colour run down every string and fall with the pearls: a
-//   pearl keeps its colour from the centre to the edge of the picture.
+//   a second color that comes up toward the rim, and a shadow where two
+//   pearls touch. A string has a color of its own (the size of its pearls
+//   against their distance from the center, which the fall does not change),
+//   and waves of color run down every string and fall with the pearls: a
+//   pearl keeps its color from the center to the edge of the picture.
 // - A faint glow in the dark close along the strings, and a dust of pearls
 //   too small to draw.
 // - Fullness (uEnergy): how bright the smallest pearls and the dust are. A
@@ -86,7 +86,7 @@
 //   between them.
 // - Harmony (uHarmony): turns the palette, and (in the driver, slowly)
 //   moves mu, which winds the strings a little tighter or looser.
-// - Idle: no events and the voices' colours are put away; the fall goes on.
+// - Idle: no events and the voices' colors are put away; the fall goes on.
 //
 // Reactivity (uReact): the envelopes carry it. Besides them the fall and the
 // kick's wave are slower below 1, the kick's push is smaller, and the bass's
@@ -101,7 +101,7 @@ const LOD: f32 = 0.35;
 const STEPS: i32 = 24;
 
 // The group, from the driver: mu, the two fixed points of `a` (the one at
-// the centre of the picture, and the other), and a short basis of the
+// the center of the picture, and the other), and a short basis of the
 // lattice of log(lambda) and 2 pi i, with its inverse.
 var<private> gMu: vec2f;
 var<private> gSink: vec2f;
@@ -252,7 +252,7 @@ fn scene(uv: vec2f) -> vec3f {
   var col = vec3f(0.0);
   if (below || above) {
     // On a pearl: the half plane the point landed in, seen from the screen,
-    // is a round disc. Its centre comes from the map, its radius from how
+    // is a round disc. Its center comes from the map, its radius from how
     // far the point is from the line and how much the map stretches there.
     var p = sp.p;
     var q = sp.q;
@@ -282,8 +282,8 @@ fn scene(uv: vec2f) -> vec3f {
     let n = vec3f(d, up);
 
     // What the fall does not change about a pearl: its size against its
-    // distance from the centre, where it is round the spiral, and how far
-    // down the fall it is, counted in waves of colour (the driver says how
+    // distance from the center, where it is round the spiral, and how far
+    // down the fall it is, counted in waves of color (the driver says how
     // far through a wave the view is).
     let far = max(length(zs), 1e-20);
     let girth = log(rs / far);
@@ -295,7 +295,7 @@ fn scene(uv: vec2f) -> vec3f {
     );
 
     // Nacre: a soft lamp, a wide dull highlight with a small bright one in
-    // it, and a second colour that comes up towards the rim and turns as it
+    // it, and a second color that comes up toward the rim and turns as it
     // goes round.
     let lamp = normalize(vec3f(-0.45, 0.62, 0.64));
     let wrap = 0.5 + 0.5 * dot(n, lamp);
@@ -306,7 +306,7 @@ fn scene(uv: vec2f) -> vec3f {
     let side = dot(d, normalize(lamp.xy));
     let under = max(-side, 0.0) * max(-side, 0.0) * limb * sstep(1.0, 0.8, limb);
     let detail = sstep(3.0 * px, 14.0 * px, rs);
-    // Where it touches a neighbour, deep in the corner of its region.
+    // Where it touches a neighbor, deep in the corner of its region.
     let touch = select(0.0, sstep(2.4, 8.0, -wt.y), sp.settled) * detail;
 
     let hue = uHarmony + 0.10 * girth + 0.06 * sin(TAU * along);
@@ -336,7 +336,7 @@ fn scene(uv: vec2f) -> vec3f {
     let lit = low * 0.42 / clamp(dot(low, vec3f(0.21, 0.72, 0.07)), 0.25, 1.0);
     ball = ball * (1.0 - 0.3 * swell) + lit * swell * (0.55 + 0.95 * up);
 
-    // KICK: a wave of light out along the necklace from the centre; each of
+    // KICK: a wave of light out along the necklace from the center; each of
     // its pearls glows whole as the wave passes. The necklace is the string
     // whose pearls are biggest for how far out they are.
     let chain = sstep(-2.5, -1.9, girth) * sstep(1.5 * px, 5.0 * px, rs);
@@ -346,10 +346,10 @@ fn scene(uv: vec2f) -> vec3f {
     let sing = tuneBand(depth, 0.08) * sstep(1.7, 0.9, far);
     ball += voiceCol(TUNE) * sing * (0.45 + 2.6 * glow);
 
-    // SNARE: the thread the pearl is strung on shows, from one neighbour to
+    // SNARE: the thread the pearl is strung on shows, from one neighbor to
     // the next. Every pearl is on many strings, and the fold finds a thread
     // for each; the one drawn runs nearly straight across the pearl, between
-    // the two neighbours on opposite sides of it. `strung` is how far apart
+    // the two neighbors on opposite sides of it. `strung` is how far apart
     // the thread's two ends are, as a share of the width of the pearl.
     let swath = snareSwath(ps, 0.3);
     if (swath > 0.002 && sp.settled) {

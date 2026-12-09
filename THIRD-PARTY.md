@@ -3,7 +3,7 @@
 buttercandy is Copyright (C) 2026 Parker Loflin and licensed under the GNU
 Affero General Public License, version 3 (see [LICENSE](LICENSE)). It also
 contains a few short pieces adapted from other people's published work,
-follows some published methods, and is built on libraries with licences of
+follows some published methods, and is built on libraries with licenses of
 their own.
 
 ## Adapted code
@@ -53,7 +53,7 @@ SOFTWARE.
 
 ## Methods
 
-The fractal presets and the analyser copy no one's code, but they rest on
+The fractal presets and the analyzer copy no one's code, but they rest on
 methods that other people worked out and published:
 
 - **Deep zooms of the Mandelbrot set** (`src/gfx/jawbreaker.rs` and
@@ -135,7 +135,7 @@ methods that other people worked out and published:
   H. Duifhuis, L. F. Willems and R. J. Sluyter, "Measurement of pitch in
   speech: an implementation of Goldstein's theory of pitch perception",
   Journal of the Acoustical Society of America 71 (1982), 1568-1580. How much
-  of an overtone the bass may claim is bounded by its neighbours, after the
+  of an overtone the bass may claim is bounded by its neighbors, after the
   spectral smoothness of A. P. Klapuri, "Multiple fundamental frequency
   estimation based on harmonicity and spectral smoothness", IEEE
   Transactions on Speech and Audio Processing 11 (2003), 804-816.
@@ -143,7 +143,7 @@ methods that other people worked out and published:
 ## Libraries
 
 buttercandy links Rust crates published under the MIT, Apache-2.0, Zlib, BSD,
-ISC, Unicode and similar permissive licences, and the Symphonia audio
+ISC, Unicode and similar permissive licenses, and the Symphonia audio
 decoders under the Mozilla Public License 2.0. The Linux builds also carry
 Mozilla's list of root certificates, for the updater's HTTPS, from the
 webpki-roots crate under the Community Data License Agreement, Permissive,
@@ -154,5 +154,5 @@ this repository; `Cargo.lock` lists the exact versions, and
 cargo tree --format "{p} {l}"
 ```
 
-prints each one with its licence. Symphonia's source is at
+prints each one with its license. Symphonia's source is at
 <https://github.com/pdeljanov/Symphonia>.

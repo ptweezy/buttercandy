@@ -43,6 +43,12 @@ ureq = { version = "3.5", default-features = false, features = ["native-tls-no-d
 [target.'cfg(not(any(windows, target_os = "macos")))'.dependencies]
 ureq = { version = "3.5", default-features = false, features = ["rustls", "platform-verifier"] }
 
+# Asks which macOS this is (`available!`), for the features that need a
+# newer one than buttercandy itself does: src/support.rs. wgpu, winit and
+# cpal already build on it.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+
 # On Linux it is the sound server (PulseAudio, or PipeWire speaking its
 # protocol) that knows about monitor sources, which is how system audio is
 # captured there. This client is pure Rust: nothing extra to install.
@@ -50,7 +56,7 @@ ureq = { version = "3.5", default-features = false, features = ["rustls", "platf
 cpal = { version = "0.18", features = ["pulseaudio"] }
 
 # Keep our own code quick to rebuild, but never run the decoders, DSP or text
-# shaping unoptimised: a debug build should still hold 60 fps.
+# shaping unoptimized: a debug build should still hold 60 fps.
 [profile.dev]
 opt-level = 1
 

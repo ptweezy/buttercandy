@@ -8,17 +8,17 @@
 // circle of fifths, and then the tunnel repeats.
 //
 // The five voices (see preset_header.wgsl). Each lights the line-work in its
-// own colour, voiceCol(VOICE), and only while it sounds:
+// own color, voiceCol(VOICE), and only while it sounds:
 //
-//   voice  what it does                         where                colour
+//   voice  what it does                         where                color
 //   -----  -----------------------------------  -------------------  ------
 //   KICK   pushes the whole figure outward      the whole picture,   KICK
-//          (kickSum) and sends a ring out       from the centre
+//          (kickSum) and sends a ring out       from the center
 //          through the lines, thickening and
 //          lighting each as it passes; fires
 //          the light at the tunnel's far end
 //   SNARE  a crack (snareEnv): one straight     across one diameter  SNARE
-//          line through the centre, and the     of twelve, a new
+//          line through the center, and the     of twelve, a new
 //          lines it crosses flash               one each hit
 //   HATS   a tick (hatEnv): a scatter of        round the edge       HATS
 //          pin-point glints, and the finest
@@ -41,7 +41,7 @@
 // and a bass note have a pitch class too, so the beads only answer while
 // there is a tune (uTune).
 //
-// Scenery, in pal() colours, slow, and dimmer than anything a voice lights:
+// Scenery, in pal() colors, slow, and dimmer than anything a voice lights:
 //
 // - The line-work itself, the rims, the unlit beads, the fringes where the
 //   waves ringing off the two coarsest levels interfere, and a small light
@@ -52,10 +52,10 @@
 // - Brightness (uCentroid): tension. A riser pulls the view back out of the
 //   tunnel, winds the dials against each other, thins the lines and lifts
 //   the finest levels to full strength; the drop lets it all go at once.
-// - Idle: no events, and the voices' colours are put away. The ambient
+// - Idle: no events, and the voices' colors are put away. The ambient
 //   harmony drifts round the circle, so the view falls steadily through all
 //   twelve dials, and its notes light their beads and beams on every rim in
-//   the palette's own colours.
+//   the palette's own colors.
 //
 // Reactivity (uReact): the envelopes carry it. Besides them, the ring is
 // dimmer and travels slower below 1, the bass's swell is lighter, and the
@@ -72,14 +72,14 @@
 // into it for a moment after the voice has gone.
 
 // Dials in one trip round the circle of fifths, and the size ratio between
-// neighbouring dials.
+// neighboring dials.
 const DIALS: f32 = 12.0;
 const RATIO: f32 = 1.9;
 // Fold levels inside a dial, and how much finer each is than the last.
 const LEVELS: i32 = 7;
 const LSCALE: f32 = 1.6;
 
-// Mirrors in dial k. Neighbours always differ.
+// Mirrors in dial k. Neighbors always differ.
 fn dialOrder(k: f32) -> f32 {
   var T = array<f32, 12>(5.0, 6.0, 8.0, 5.0, 7.0, 4.0, 6.0, 8.0, 5.0, 7.0, 6.0, 4.0);
   return T[clamp(i32(k), 0, 11)];
@@ -118,7 +118,7 @@ fn scene(uv: vec2f) -> vec3f {
   // Tension: how far the sound has climbed above an ordinary mix.
   let tension = sstep(0.46, 0.68, uCentroid) * live;
 
-  // KICK: a push down the tunnel, and a ring that runs out from the centre
+  // KICK: a push down the tunnel, and a ring that runs out from the center
   // to the edge, fading as it goes.
   let push = kickSum();
   var ring = 0.0;
@@ -172,7 +172,7 @@ fn scene(uv: vec2f) -> vec3f {
   let wedge = TAU / order;
   let hw = 0.5 * wedge;
 
-  // The dials turn slowly, neighbours in opposite directions, and a riser
+  // The dials turn slowly, neighbors in opposite directions, and a riser
   // winds them against each other.
   let dir = 1.0 - 2.0 * fmod(zm, 2.0);
   let turn = dir * (uTime * 0.025 + 1.2 * riser * tension) + zm * TAU * 5.0 / DIALS;
@@ -206,7 +206,7 @@ fn scene(uv: vec2f) -> vec3f {
   let body = 0.3 + 0.25 * full;
 
   // How far each voice takes over the lines it lights. With nothing playing
-  // the voices' colours are put away.
+  // the voices' colors are put away.
   let kick = min(2.5 * ring, 1.0);
   let low = bass * live;
   let tune = min(1.8 * sing * lobe, 1.0) * live;
@@ -259,9 +259,9 @@ fn scene(uv: vec2f) -> vec3f {
     scale *= LSCALE;
   }
 
-  // Scenery: the line-work in the palette's colours. Where a voice lights
+  // Scenery: the line-work in the palette's colors. Where a voice lights
   // the lines it takes them over. With nothing playing the notes of the
-  // ambient harmony throw their beams in the scenery's own colours.
+  // ambient harmony throw their beams in the scenery's own colors.
   var col = scenery * mix(0.36, 0.7 + 0.9 * beam, uIdle) + voiceCol(BASS) * bones * low * 1.4 * heft;
   col = col * (1.0 - 0.85 * max(kick, tune)) + voiceCol(TUNE) * lines * tune * 2.2;
   col += voiceCol(KICK) * wake * kick * (1.2 + 2.0 * ring);

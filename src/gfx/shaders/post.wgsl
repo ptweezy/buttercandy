@@ -4,7 +4,7 @@
 struct Post {
   a: vec4f, // transition mix, bloom threshold, bloom knee, bloom amount
   b: vec4f, // beat, time, aberration, grain
-  c: vec4f, // vignette, exposure, bloom normalisation, unused
+  c: vec4f, // vignette, exposure, bloom normalization, unused
   d: vec4f, // output size in pixels, unused
 }
 
@@ -66,14 +66,14 @@ fn aces(x: vec3f) -> vec3f {
   return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), vec3f(0.0), vec3f(1.0));
 }
 
-// Scene + bloom, lens effects, tonemap and gamma. Writes display-referred colour.
+// Scene + bloom, lens effects, tonemap and gamma. Writes display-referred color.
 @fragment
 fn fs_composite(in: VsOut) -> @location(0) vec4f {
   let uv = in.uv;
   let d = uv - 0.5;
   let beat = P.b.x;
 
-  // Chromatic aberration that grows towards the corners and kicks on beats.
+  // Chromatic aberration that grows toward the corners and kicks on beats.
   let ca = P.b.z * (1.0 + 2.0 * beat) * dot(d, d);
   var col = vec3f(scene_at(uv + d * ca).r, scene_at(uv).g, scene_at(uv - d * ca).b);
 

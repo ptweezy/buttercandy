@@ -188,11 +188,11 @@ fn sugarplum_bounds_hold() {
     let total: f64 = rule.len[..levels].iter().sum();
     assert!((total - scalar(src, "STOT")).abs() < 1e-3, "STOT should be {total:.4}");
 
-    // Centres to try, as multiples of a level's branch length, should the
+    // Centers to try, as multiples of a level's branch length, should the
     // tables need making again.
     let tries: Vec<f64> = (0..=80).map(|i| i as f64 * 0.05).collect();
-    // The radius each level needs: with its centre where the shader has it,
-    // and with it at each of the centres to try.
+    // The radius each level needs: with its center where the shader has it,
+    // and with it at each of the centers to try.
     let mut needed = vec![0.0f64; levels];
     let mut needed_at = vec![vec![0.0f64; tries.len()]; levels];
 
@@ -239,7 +239,7 @@ fn sugarplum_bounds_hold() {
         }
     }
 
-    // The tables as they should be: the best centre for each level, and its
+    // The tables as they should be: the best center for each level, and its
     // radius with 6% to spare for poses not tried here.
     let (mut best_ctr, mut best_rad) = (vec![0.0; 10], vec![0.0; 10]);
     for n in 0..levels {

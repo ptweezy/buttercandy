@@ -21,6 +21,7 @@ use crate::library;
 use crate::palette::{self, PALETTES};
 use crate::settings::{self, Settings};
 use crate::stage::Stage;
+use crate::support::Support;
 use crate::ui::Input;
 use crate::ui::logo;
 use crate::ui::view::{Action, Model, Popover, TrackRow};
@@ -82,6 +83,8 @@ struct Running {
     updater: Option<update::Updater>,
     /// The version line in the settings, and what the updater has done.
     version_note: String,
+    /// What this system can do; the interface dims what it cannot.
+    support: Support,
 }
 
 struct App {
@@ -245,6 +248,7 @@ impl Running {
             persist,
             updater,
             version_note: format!("Version {}", env!("CARGO_PKG_VERSION")),
+            support: Support::detect(),
         };
         if opts.fullscreen {
             r.window.set_fullscreen(Some(Fullscreen::Borderless(None)));
@@ -901,6 +905,7 @@ impl Running {
             dropping: self.dropping,
             updates: self.updater.is_some(),
             version_note: &self.version_note,
+            support: self.support,
         };
         let actions = self.stage.view.build(&mut self.stage.ui, &model);
         // One-shot input has been consumed.
@@ -953,7 +958,7 @@ impl Running {
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
                 self.surface.configure(&self.gpu.device, &self.config);
             }
-            // Minimised or occluded: nothing to draw this time.
+            // Minimized or occluded: nothing to draw this time.
             _ => std::thread::sleep(Duration::from_millis(8)),
         }
 

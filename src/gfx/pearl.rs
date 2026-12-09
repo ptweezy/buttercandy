@@ -13,7 +13,7 @@
 //! - the two fixed points of `a`. Seen from them `a` is plain multiplication
 //!   by one complex number, lambda: a turn and a shrink. The picture is
 //!   drawn in that coordinate, so that it falls for ever into the fixed
-//!   point at its centre and one step of lambda later is the same picture;
+//!   point at its center and one step of lambda later is the same picture;
 //! - a short basis of the lattice that log(lambda) and 2*pi*i span. The
 //!   shader takes a point to its best copy under all the powers of `a` at
 //!   once by rounding in that basis;
@@ -57,14 +57,14 @@ fn sqrt(a: C) -> C {
     (re, if a.1 < 0.0 { -im } else { im })
 }
 
-/// The centre of the loop mu goes round, the half-axes of the loop (along
+/// The center of the loop mu goes round, the half-axes of the loop (along
 /// the edge of the slice, and away from it), and the direction along the
 /// edge there. The edge is scalloped: the loop lies off the stretch of it
 /// between the cusps where a^10 b^-1 and a^11 b^-1 turn parabolic, so the
 /// necklace has ten or eleven pearls to a turn. Move it, and the tests have
 /// to pass again: the shader's rounding is only sure of the best power of
 /// `a` where the lattice is as square as it is here.
-const CENTRE: C = (0.0355, 1.9238);
+const CENTER: C = (0.0355, 1.9238);
 const ALONG: f64 = 0.007;
 const ACROSS: f64 = 0.003;
 const EDGE: C = (0.61, -0.79);
@@ -73,8 +73,8 @@ const EDGE: C = (0.61, -0.79);
 /// mirror images of the picture.
 fn mu_at(h: f64, hand: f64) -> C {
     let (s, c) = (TAU * h).sin_cos();
-    let x = CENTRE.0 + ALONG * c * EDGE.0 - ACROSS * s * EDGE.1;
-    let y = CENTRE.1 + ALONG * c * EDGE.1 + ACROSS * s * EDGE.0;
+    let x = CENTER.0 + ALONG * c * EDGE.0 - ACROSS * s * EDGE.1;
+    let y = CENTER.1 + ALONG * c * EDGE.1 + ACROSS * s * EDGE.0;
     (hand * x, y)
 }
 
@@ -82,7 +82,7 @@ fn mu_at(h: f64, hand: f64) -> C {
 #[derive(Clone, Copy, Debug)]
 struct Group {
     mu: C,
-    /// The fixed points of `a`: the one it draws everything towards, and
+    /// The fixed points of `a`: the one it draws everything toward, and
     /// the one it draws everything away from.
     sink: C,
     source: C,
@@ -145,7 +145,7 @@ pub struct Necklace {
     turn: f64,
     /// How many times the fall has wrapped, counted round `WAVE`.
     wraps: u32,
-    /// The analyser's clock when last seen.
+    /// The analyzer's clock when last seen.
     phase: f32,
     started: bool,
 }
@@ -214,14 +214,14 @@ const HELD: f64 = 10.0;
 const FOLLOW: f64 = 0.015;
 const FALL: f64 = 0.05;
 
-/// The pearls' colours come in waves down the strings, and fall with the
+/// The pearls' colors come in waves down the strings, and fall with the
 /// pearls: a wave is this many steps of lambda long. The shader is told how
-/// far through a wave the fall is, so a wrap does not move the colours.
+/// far through a wave the fall is, so a wrap does not move the colors.
 const WAVE: u32 = 7;
 
 /// How fast the view turns for each e-fold it falls, as a share of the turn
 /// that would hold the necklace still on the screen while its pearls ran out
-/// along it. At 0 the pearls run straight out from the centre and the
+/// along it. At 0 the pearls run straight out from the center and the
 /// necklace wheels round.
 const RIDE: f64 = 0.5;
 
@@ -300,15 +300,15 @@ mod tests {
 
     impl Group {
         /// The circle on which the k-th power of `a` neither stretches nor
-        /// shrinks (its isometric circle), as (centre, radius). Inside it the
+        /// shrinks (its isometric circle), as (center, radius). Inside it the
         /// power stretches, and the shader's fold applies it.
         fn stretch_circle(&self, k: i32) -> (C, f64) {
             let l = (self.step.0 * k as f64).exp();
             let (s, c) = (self.step.1 * k as f64).sin_cos();
             let lam = (l * c, l * s);
             let less = (lam.0 - 1.0, lam.1);
-            let centre = div(sub(mul(self.sink, lam), self.source), less);
-            (centre, l.sqrt() * abs(sub(self.sink, self.source)) / abs(less))
+            let center = div(sub(mul(self.sink, lam), self.source), less);
+            (center, l.sqrt() * abs(sub(self.sink, self.source)) / abs(less))
         }
 
         /// How far the stretch circles of all the powers of `a` keep from the
@@ -442,7 +442,7 @@ mod tests {
 
     /// pearl.wgsl's `spread`, `settle` and `fold` and the disc `scene` makes
     /// of them, in the shader's own 32-bit floats and from the numbers the
-    /// driver sends: the pearl the screen point `ps` is on, as (centre,
+    /// driver sends: the pearl the screen point `ps` is on, as (center,
     /// radius) on the screen, or `None` on the dark. Change them together.
     fn shader_pearl(params: &[[f32; 4]; PARAMS], ps: F, px: f32) -> Option<(F, f32)> {
         let mu = [params[0][0], params[0][1]];
@@ -549,7 +549,7 @@ mod tests {
     }
 
     /// Every disc inside the strip that a word of the group, up to `length`
-    /// letters, carries the lower half plane to, as (centre, radius): the
+    /// letters, carries the lower half plane to, as (center, radius): the
     /// pearls, found the slow and certain way.
     fn pearls_by_words(mu: C, length: usize) -> Vec<(C, f64)> {
         let (o, l) = ((0.0, 0.0), (1.0, 0.0));
@@ -574,7 +574,7 @@ mod tests {
                     let size = n.iter().map(|&x| abs(x)).fold(0.0, f64::max);
                     n = n.map(|x| (x.0 / size, x.1 / size));
                     longer.push((i, n));
-                    // Where it takes the real line: a circle, centred on the
+                    // Where it takes the real line: a circle, centered on the
                     // image of the mirror image of the point it sends to
                     // infinity.
                     if abs(n[2]) < 1e-12 {
@@ -589,15 +589,15 @@ mod tests {
                         let den = mul(n[2], z);
                         div((num.0 + n[1].0, num.1 + n[1].1), (den.0 + n[3].0, den.1 + n[3].1))
                     };
-                    let centre = at((pole.0, -pole.1));
-                    let radius = abs(sub(centre, at((0.3, 0.0))));
-                    if centre.1 > 0.0 && centre.1 < mu.1 && radius < 1.0 {
-                        let centre = (centre.0.rem_euclid(2.0), centre.1);
+                    let center = at((pole.0, -pole.1));
+                    let radius = abs(sub(center, at((0.3, 0.0))));
+                    if center.1 > 0.0 && center.1 < mu.1 && radius < 1.0 {
+                        let center = (center.0.rem_euclid(2.0), center.1);
                         if !found
                             .iter()
-                            .any(|&(c, r)| abs(sub(c, centre)) < 1e-7 && (r - radius).abs() < 1e-7)
+                            .any(|&(c, r)| abs(sub(c, center)) < 1e-7 && (r - radius).abs() < 1e-7)
                         {
-                            found.push((centre, radius));
+                            found.push((center, radius));
                         }
                     }
                 }
@@ -607,13 +607,13 @@ mod tests {
         found
     }
 
-    /// The circle through three points, as (centre, radius).
+    /// The circle through three points, as (center, radius).
     fn circle_through(a: C, b: C, c: C) -> (C, f64) {
         let (ab, ac) = (sub(b, a), sub(c, a));
         let d = 2.0 * (ab.0 * ac.1 - ab.1 * ac.0);
         let (lb, lc) = (ab.0 * ab.0 + ab.1 * ab.1, ac.0 * ac.0 + ac.1 * ac.1);
-        let centre = (a.0 + (ac.1 * lb - ab.1 * lc) / d, a.1 + (ab.0 * lc - ac.0 * lb) / d);
-        (centre, abs(sub(centre, a)))
+        let center = (a.0 + (ac.1 * lb - ab.1 * lc) / d, a.1 + (ab.0 * lc - ac.0 * lb) / d);
+        (center, abs(sub(center, a)))
     }
 
     #[test]
@@ -642,8 +642,8 @@ mod tests {
                 mul((seen.0 * scale, seen.1 * scale), (ct, st))
             };
             let mut tried = 0;
-            for (i, &(centre, radius)) in pearls.iter().take(400).enumerate() {
-                let on = |th: f64, out: f64| (centre.0 + out * th.cos(), centre.1 + out * th.sin());
+            for (i, &(center, radius)) in pearls.iter().take(400).enumerate() {
+                let on = |th: f64, out: f64| (center.0 + out * th.cos(), center.1 + out * th.sin());
                 // The pearl as the screen shows it: a circle still.
                 let (mid, size) =
                     circle_through(shown(on(0.0, radius)), shown(on(2.1, radius)), shown(on(4.2, radius)));
@@ -654,7 +654,7 @@ mod tests {
                 for j in 0..4 {
                     let ps = shown(on(1.7 * i as f64 + 2.3 * j as f64, radius * (0.2 + 0.2 * j as f64)));
                     let found = shader_pearl(&params, [ps.0 as f32, ps.1 as f32], 1e-9);
-                    let (zs, rs) = found.unwrap_or_else(|| panic!("pearl {i} at {centre:?} was missed"));
+                    let (zs, rs) = found.unwrap_or_else(|| panic!("pearl {i} at {center:?} was missed"));
                     // To a hundredth of a pixel of a big screen, or a
                     // five-hundredth of the pearl.
                     let slack = 1e-5 + 2e-3 * size;
@@ -766,10 +766,10 @@ mod tests {
     }
 
     #[test]
-    fn the_colours_keep_their_place_over_a_wrap() {
+    fn the_colors_keep_their_place_over_a_wrap() {
         let mut n = Necklace::new();
         let shrink = -n.group.step.0;
-        // How far through a wave of colour the fall is: it goes on evenly
+        // How far through a wave of color the fall is: it goes on evenly
         // through every wrap, and comes round after WAVE of them.
         let mut last = n.params()[4][2] as f64;
         let mut round = 0;

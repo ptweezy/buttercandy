@@ -34,7 +34,7 @@ pub struct Settings {
     /// slow for (see [`max_target_fps`]).
     pub target_fps: u32,
     pub show_fps: bool,
-    /// Show the voices key: one lamp per thing the analyser listens for.
+    /// Show the voices key: one lamp per thing the analyzer listens for.
     pub show_key: bool,
     /// Look for new releases now and then, and install them (src/update/).
     pub auto_update: bool,
@@ -117,7 +117,7 @@ impl Settings {
                     log::warn!("could not save settings to {}: {e}", path.display());
                 }
             }
-            Err(e) => log::warn!("could not serialise settings: {e}"),
+            Err(e) => log::warn!("could not serialize settings: {e}"),
         }
     }
 }

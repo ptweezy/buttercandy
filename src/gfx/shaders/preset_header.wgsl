@@ -2,7 +2,7 @@
 //
 //     fn scene(uv: vec2f) -> vec3f
 //
-// returning linear HDR colour (values above 1 bloom). `uv` is (0,0) top-left.
+// returning linear HDR color (values above 1 bloom). `uv` is (0,0) top-left.
 //
 // A preset that has to remember more than its own picture (marked `stateful`
 // in src/gfx/presets.rs) defines these two instead:
@@ -18,7 +18,7 @@
 //
 // Everything named u* below is set before scene() runs and can be read from
 // any function. The textures (spectrum, waveform, chroma, history) are 8-bit:
-// good for colour and brightness, too coarse to drive geometry or anything
+// good for color and brightness, too coarse to drive geometry or anything
 // that gets differentiated. Use the u* floats for shape.
 
 struct Globals {
@@ -67,7 +67,7 @@ var<private> uLevel: f32;
 var<private> uBeat: f32;
 var<private> uBeats: f32;
 // Seconds since each of the last four beats, newest first (10 = long ago or
-// never). An event launched on a beat knows how far it has travelled, and
+// never). An event launched on a beat knows how far it has traveled, and
 // the three before it are still there to fade out instead of popping:
 //   for (var k = 0; k < 4; k++) { ripple(uBeatAges[k], uBeats - f32(k)); }
 // The second argument is that beat's number: hash it for a per-event seed.
@@ -98,7 +98,7 @@ var<private> uEnergy: f32;
 // chords of one key span only about 0.15. Multiply it by a whole number
 // (which keeps it cyclic) for a bigger swing.
 var<private> uHarmony: f32;
-// How clearly the sound has a tonal centre: 0 noise or silence, towards 1 a
+// How clearly the sound has a tonal center: 0 noise or silence, toward 1 a
 // single clear note. A major triad is about 0.6.
 var<private> uTonal: f32;
 // 1 while nothing is playing and the ambient idle animation is feeding the
@@ -131,7 +131,7 @@ const PI: f32 = 3.14159265359;
 const TAU: f32 = 6.28318530718;
 const HIST_ROWS: f32 = 256.0;
 
-// The active colour palette, cyclic in t.
+// The active color palette, cyclic in t.
 fn pal(t: f32) -> vec3f {
   return textureSampleLevel(tPal, sPal, vec2f(t, 0.25), 0.0).rgb;
 }
@@ -145,12 +145,12 @@ fn pal(t: f32) -> vec3f {
 // the kicks are taken out) and the TUNE (melody and chords: the pitched part
 // of the mids).
 //
-// Every preset answers each voice in the same recognisable way, so that a
+// Every preset answers each voice in the same recognizable way, so that a
 // viewer can tell what the picture is reacting to, and learns it once for all
 // of them. Three cues, always together:
 //
-//   colour   each voice owns one colour of the palette, voiceCol(VOICE).
-//            Whatever a voice sets off is drawn in its colour, and nothing
+//   color    each voice owns one color of the palette, voiceCol(VOICE).
+//            Whatever a voice sets off is drawn in its color, and nothing
 //            else is drawn in a way that could be mistaken for it. pal() is
 //            for the scenery: whatever is there regardless of who is playing.
 //   motion   KICK   a slow, heavy push outward, then a slow release.
@@ -160,7 +160,7 @@ fn pal(t: f32) -> vec3f {
 //            TUNE   a glide: height follows the pitch, never a jolt.
 //            The envelopes below are these motions; use them rather than
 //            inventing others.
-//   place    KICK   the biggest thing in the picture, from the centre or
+//   place    KICK   the biggest thing in the picture, from the center or
 //                   from below.
 //            SNARE  cuts across the picture, at the scale of a limb.
 //            HATS   the finest detail, in the upper part or round the edge.
@@ -168,14 +168,14 @@ fn pal(t: f32) -> vec3f {
 //            TUNE   the middle, moving up and down with the pitch.
 //
 // A voice that is not playing leaves no trace: with only a kick drum
-// sounding, nothing in the snare's colour moves.
+// sounding, nothing in the snare's color moves.
 const KICK: i32 = 0;
 const SNARE: i32 = 1;
 const HATS: i32 = 2;
 const BASS: i32 = 3;
 const TUNE: i32 = 4;
 
-// The colour a voice owns in the active palette.
+// The color a voice owns in the active palette.
 fn voiceCol(v: i32) -> vec3f {
   return textureSampleLevel(tPal, sPal, vec2f((f32(v) + 0.5) / 5.0, 0.75), 0.0).rgb;
 }
@@ -280,8 +280,8 @@ fn chroma(i: i32) -> f32 {
 }
 
 // Chroma at a continuous position around the pitch-class circle, blending
-// smoothly between neighbouring notes. x is cyclic in 0..1 and pitch class i
-// is centred on (i + 0.5) / 12.
+// smoothly between neighboring notes. x is cyclic in 0..1 and pitch class i
+// is centered on (i + 0.5) / 12.
 fn chromaAt(x: f32) -> f32 {
   let p = fract(x) * 12.0 - 0.5;
   let i = i32(floor(p));
@@ -322,7 +322,7 @@ fn rot(a: f32) -> mat2x2f {
   return mat2x2f(c, -s, s, c);
 }
 
-// Rotate a colour's hue by `a` radians.
+// Rotate a color's hue by `a` radians.
 fn hueRot(c: vec3f, a: f32) -> vec3f {
   let k = vec3f(0.57735);
   let ca = cos(a);
@@ -364,7 +364,7 @@ fn fbm(p0: vec2f) -> f32 {
   return sum;
 }
 
-// uv -> aspect-correct coordinates: y up, -1..1 vertically, origin centred.
+// uv -> aspect-correct coordinates: y up, -1..1 vertically, origin centered.
 fn aspect(uv: vec2f) -> vec2f {
   return vec2f((uv.x - 0.5) * 2.0 * uRes.x / uRes.y, (0.5 - uv.y) * 2.0);
 }

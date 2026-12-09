@@ -5,12 +5,12 @@
 // the road and the water mirror everything above them.
 //
 // The land is the scenery: a record of the last few seconds, in pal()
-// colours, that nothing flashes. What is playing NOW is told by the five
-// voices, each in its own colour, place and kind of motion:
+// colors, that nothing flashes. What is playing NOW is told by the five
+// voices, each in its own color, place and kind of motion:
 //
-//   voice  what it does                         where                   colour
+//   voice  what it does                         where                   color
 //   -----  -----------------------------------  ----------------------  ----------------
-//   KICK   IS the sun. Each kick pushes it      the centre of the       voiceCol(KICK)
+//   KICK   IS the sun. Each kick pushes it      the center of the       voiceCol(KICK)
 //          (kickEnv): the disc swells and       picture, the biggest
 //          brightens, its glow and corona push  thing in it (and its
 //          out, a heavy ring rolls off the      mirror image in the
@@ -32,7 +32,7 @@
 //   BASS   a swell (uBassLine): the road's      the bottom of the       voiceCol(BASS)
 //          lines and the grid of the land       frame: the road and the
 //          beside the road take the bass's      land beside it
-//          colour, glow and fatten, its light
+//          color, glow and fatten, its light
 //          fills the glass and the wet ground,
 //          the peaks beside the road stand
 //          taller and the water ripples harder.
@@ -43,7 +43,7 @@
 //          (noteEnv); how much tune there is
 //          (uTune) is how bright they are.
 //
-// Scenery, in pal() colours, slow, never flashing:
+// Scenery, in pal() colors, slow, never flashing:
 //   spectrum       the land. Each row across the road is one sixtieth of a
 //                  second of sound; it takes 2.7 s to reach you (up to 4 s
 //                  with the reactivity down), so a drop is a mountain range
@@ -51,15 +51,15 @@
 //                  treble the lower fields beyond. Silence is lake. The grid
 //                  glows with what sounded when that piece of land was made.
 //                  Beside the road, where the bass lives, land that the
-//                  palette would paint in the bass's colour goes pale, and
+//                  palette would paint in the bass's color goes pale, and
 //                  the road's lines are white until the bass lights them.
-//   harmony        turns every scenery colour, gliding with the chords.
+//   harmony        turns every scenery color, gliding with the chords.
 //   a riser        (bright and full) stretches the stars into streaks away
 //                  from the vanishing point.
 //   eclipse        with no kick: the moon, slow pearl streamers round it,
 //                  more stars.
 //   silence        the eclipse, a slow swell for land, and the aurora
-//                  drifting in the palette's own colours; its hem and the
+//                  drifting in the palette's own colors; its hem and the
 //                  land breathe with uPitch and uBassLine.
 //   reactivity     (uReact) turned down, the land rolls in more slowly and
 //                  stands lower, the grid glows less with the sound, and
@@ -100,7 +100,7 @@ var<private> gBassCol: vec3f;
 var<private> gTuneCol: vec3f;
 var<private> gK: f32;      // KICK: the push of the last kicks
 var<private> gBass: f32;   // BASS: the size of its swell
-var<private> gBassV: f32;  // BASS: 1 while there is a bass line to colour things
+var<private> gBassV: f32;  // BASS: 1 while there is a bass line to color things
 var<private> gSwell: f32;  // BASS: how far the land beside the road stands taller
 var<private> gTune: f32;   // TUNE: how brightly the aurora shows
 var<private> gNote: f32;   // TUNE: the pluck of the last notes
@@ -123,7 +123,7 @@ var<private> gSunDir: vec3f;
 
 // The history texture through a bicubic B-spline (four bilinear taps), so the
 // 8-bit rows and columns become a surface with continuous curvature. `s` is in
-// texels, whole numbers at texel centres.
+// texels, whole numbers at texel centers.
 fn hsmooth(s: vec2f) -> f32 {
   let i = floor(s);
   let f = s - i;
@@ -200,7 +200,7 @@ fn march(ox: f32, oy: f32, vx: f32, vy: f32, z0: f32, z1: f32, n: i32, q: f32) -
     let y = oy + vy * z;
     let over = y - (st.z - WATER);
     // The tallest the land can be rises steeply beside the road and hardly
-    // at all elsewhere; heading inwards, stop at the far side of the road.
+    // at all elsewhere; heading inward, stop at the far side of the road.
     let ax = abs(x);
     let rise = select(0.6, 1.75, ax < ROAD + ENV_W);
     var dz = over * 0.9 / max(rise * avx - vy + 0.3, 0.05);
@@ -280,7 +280,7 @@ fn lineCov(d: f32, w: f32, hw: f32) -> f32 {
 // The light of the grid: every piece of land glows with what sounded when it
 // was made (`v`). `net` is (along, across, contour). Where the land is the
 // bass's (`low`: beside the road, near the camera) the lines take the bass's
-// colour while there is a bass line, and glow with its swell.
+// color while there is a bass line, and glow with its swell.
 fn gridLight(tri: f32, h: f32, v: f32, zt: f32, net: vec3f, low: f32) -> vec3f {
   // (The lines along the road glow a little less than those across it when
   // the reactivity is down.)
@@ -288,7 +288,7 @@ fn gridLight(tri: f32, h: f32, v: f32, zt: f32, net: vec3f, low: f32) -> vec3f {
   let lit = max(max(net.x * (0.2 + gAlong * glow), net.y * (0.2 + glow)), net.z * 0.4 * (0.2 + glow));
   let hue = 0.55 + gHue + 0.2 * tri + 0.06 * h + 0.05 * sin(zt * 0.21 - uPhase * 0.7);
   // The scenery steps aside: where the bass lives, land that the palette
-  // would paint in the bass's own colour goes pale instead, so that colour
+  // would paint in the bass's own color goes pale instead, so that color
   // there always means the bass.
   var own = pal(hue);
   own = mix(own, vec3f(0.6), 0.8 * low * sstep(0.45, 0.15, distance(own, gBassCol)));
@@ -311,7 +311,7 @@ fn sunGlow(p: vec2f) -> vec3f {
   return gSunCol * (0.03 + gDay * (0.14 + 0.3 * gK) + 0.3 * gDrop) * exp(-max(d, 0.0) * 5.0);
 }
 
-// The colour distant things fade into.
+// The color distant things fade into.
 fn hazeAt(p: vec2f) -> vec3f {
   let q = vec2f(p.x, max(p.y, HORIZON));
   return skyGrad(q.y - HORIZON) + sunGlow(q) * 0.5;
@@ -329,7 +329,7 @@ fn aurora(p: vec2f) -> vec3f {
   let yy = y - hb;
   let prof = sstep(-0.07, 0.0, yy) * exp(-max(yy, 0.0) * (5.5 - 2.5 * note));
   let rays = 0.5 + 0.5 * vnoise(vec2f(wx * 55.0, y * 1.5 + t * 8.0));
-  // With nothing playing the curtains drift in the palette's own colours.
+  // With nothing playing the curtains drift in the palette's own colors.
   let tint = mix(gTuneCol, pal(xn + gHue + 0.3 + yy * 0.25), uIdle);
   return tint * (note * sqrt(note) * prof * rays * gTune * (1.0 + 0.8 * gNote));
 }
@@ -407,7 +407,7 @@ fn moonAt(p: vec2f) -> f32 {
   return sstep(gPx, -gPx, length(p - gMoon) - gSunR * 1.02) * sstep(0.0, 0.5, gEcl);
 }
 
-// KICK. The sun's disc, as (colour, cover): stripes that sink. Every kick
+// KICK. The sun's disc, as (color, cover): stripes that sink. Every kick
 // pushes its light up.
 fn sunDisc(p: vec2f) -> vec4f {
   let c = p - gSun;
@@ -450,14 +450,14 @@ fn skyBack(p: vec2f, refl: bool, cv: vec2f) -> vec3f {
   col = col * (1.0 - 0.6 * moon) + (far + sunGlow(p)) * (1.0 - moon);
 
   // Corona. In eclipse, slow streamers round the moon, in the scenery's
-  // colours. With the sun out it is the kick's, and each kick pushes it out.
+  // colors. With the sun out it is the kick's, and each kick pushes it out.
   let ang = atan2(c.x, c.y);
   let fa = abs(ang) / PI;
   let rr = max(d, 0.0);
   let streak = 0.6 * vnoise(vec2f(ang * 14.0, uTime * 0.25)) + 0.4 * vnoise(vec2f(ang * 47.0 + 5.0, uTime * 0.4 - rr * 3.0));
   let len = 0.025 + 0.07 * gEcl * streak + 0.07 * gDay * gK;
   let rim = exp(-rr / len) * (0.5 + 0.8 * streak) * mix(0.12 + 0.5 * gK, 0.4, gEcl);
-  // (Pearl, with a tint of the palette: a kick's colour here, with no kick
+  // (Pearl, with a tint of the palette: a kick's color here, with no kick
   // playing, would say there was one.)
   let rimCol = mix(gKickCol, mix(pal(0.08 + gHue + 0.2 * fa), vec3f(1.0), 0.6), gEcl);
   col += rimCol * rim * cv.y;
@@ -492,7 +492,7 @@ fn surface(P: vec3f, vx: f32, vy: f32) -> vec3f {
   let fx = field(P.x + e, P.z).x;
   let fz = field(P.x, P.z + e).x;
   let n = normalize(vec3f(f0.x - fx, e, f0.x - fz));
-  // Height as the land's colour knows it: of what it would be flat out.
+  // Height as the land's color knows it: of what it would be flat out.
   let h = (f0.x + WATER) * (H_SCALE / gTall);
   let st = site(P.x, P.z);
   let thin = inverseSqrt(vec2f(1.0) + vec2f(f0.x - fx, f0.x - fz) * vec2f(f0.x - fx, f0.x - fz) / (e * e));
@@ -563,7 +563,7 @@ fn scene(uv: vec2f) -> vec3f {
   gBassCol = voiceCol(BASS);
   gTuneCol = voiceCol(TUNE);
   gK = kickSum();
-  // BASS. Its colour is there while it plays (and not while idle, when
+  // BASS. Its color is there while it plays (and not while idle, when
   // nothing does); its swell is what breathes. Under a fifth, what is left
   // in the low end is mostly the tails of the kicks.
   gBassV = sstep(0.2, 0.45, uBassLine) * (1.0 - uIdle);
@@ -684,8 +684,8 @@ fn scene(uv: vec2f) -> vec3f {
       let rb = vec2f(mix(1.0, 0.9 + 0.3 * n1 + 0.5 * n2, rough), 0.3 * n2 * rough);
       bends[j] = mix(bends[j], rb, road);
     }
-    // BASS. The road's lines take the bass's colour, glow and fatten with it.
-    // (Unlit, they are plain white paint: no colour of their own to mistake
+    // BASS. The road's lines take the bass's color, glow and fatten with it.
+    // (Unlit, they are plain white paint: no color of their own to mistake
     // for it.)
     let sh = mix(vec3f(0.28), gBassCol * (0.7 + 1.3 * gBass), gBassV);
     let fat = 1.0 + 0.8 * gBass;

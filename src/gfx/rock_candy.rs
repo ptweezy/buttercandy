@@ -207,14 +207,14 @@ impl Rule {
     }
 
     /// The box that holds every crystal, in the first crystal's frame: its
-    /// centre and half its size. Crystals are followed down `depth` passes,
+    /// center and half its size. Crystals are followed down `depth` passes,
     /// each as the box round it, and the box is widened by the most that
     /// anything smaller could add.
     fn hold(&self, depth: usize) -> (V3, V3) {
         let back = transposed(&self.turn);
         let (mut lo, mut hi) = (scale(self.hb, -1.0), self.hb);
         let unit: M3 = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
-        // A crystal: its centre, its axes, and its size beside the first.
+        // A crystal: its center, its axes, and its size beside the first.
         let mut crystals = vec![([0.0; 3], unit, 1.0)];
         for _ in 0..depth {
             let mut next = Vec::with_capacity(crystals.len() * 4);
@@ -248,7 +248,7 @@ impl Rule {
             }
             crystals = next;
         }
-        // Nothing lies further from the first crystal's centre than this, so
+        // Nothing lies further from the first crystal's center than this, so
         // nothing lies further from a crystal `depth` passes down than this
         // made that much smaller.
         let reach = length(self.hb).max(length(self.off) / (self.sc - 1.0));

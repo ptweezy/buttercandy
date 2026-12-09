@@ -3,8 +3,10 @@
 #
 #   release_notes.sh VERSION WINDOWS_SIGNED MACOS_SIGNED [OFFERED] > release-notes.md
 #
-# If HISTORY.md has a "## VERSION" section it leads the notes. The download
-# table follows, with a line for each system whose build is not signed.
+# If HISTORY.md has a "## VERSION" section it leads the notes. The downloads
+# follow as a list, not a table: GitHub's card for a release draws a table
+# whole, so one near the top runs off the card. Then comes a line for each
+# system whose build is not signed.
 # OFFERED is true when the release carries a signed update manifest, which
 # installed copies update themselves from.
 # GitHub keeps the line breaks of a release body, so each paragraph below is
@@ -35,18 +37,16 @@ fi
 cat <<'EOF'
 ## Downloads
 
-| System | File |
-| --- | --- |
-| Windows, x64 | `buttercandy-windows-amd64.exe` |
-| Windows, ARM64 | `buttercandy-windows-arm64.exe` |
-| macOS 14.2 or newer, Apple silicon and Intel | `buttercandy-macos-universal.dmg` |
-| Linux, x64 | `buttercandy-linux-amd64.tar.gz` |
-| Linux, ARM64 | `buttercandy-linux-arm64.tar.gz` |
+- Windows, x64: `buttercandy-windows-amd64.exe`
+- Windows, ARM64: `buttercandy-windows-arm64.exe`
+- macOS 11 or newer, Apple silicon and Intel: `buttercandy-macos-universal.dmg`
+- Linux, x64: `buttercandy-linux-amd64.tar.gz`
+- Linux, ARM64: `buttercandy-linux-arm64.tar.gz`
 
 `SHA256SUMS` holds the checksum of each file.
 
 - **Windows:** run the `.exe` for your system; there is nothing to install.
-- **macOS:** open the disk image and drag buttercandy to Applications.
+- **macOS:** open the disk image and drag buttercandy to Applications. Capturing system audio needs macOS 14.6 or newer; before that, files, the demo track and the microphone all work.
 - **Linux:** unpack, then run `./buttercandy --install-desktop` once to add it to the applications menu. It needs a Vulkan driver and glibc 2.39 or newer (Ubuntu 24.04, Fedora 40, Debian 13).
 - **Homebrew (macOS):** `brew install --cask ptweezy/tap/buttercandy`.
 EOF

@@ -5,14 +5,14 @@
 // 32-bit floats cannot follow on their own. So this shader does not iterate
 // each pixel's point of the plane. Its driver (src/gfx/jawbreaker.rs) picks
 // a miniature copy of the set to fall to and works out the orbit of that
-// copy's centre in 64 bits; the shader iterates only the *difference*
+// copy's center in 64 bits; the shader iterates only the *difference*
 // between the pixel's orbit and that one, which stays accurate however small
 // it gets. The driver also says where to start: the first steps move every
 // pixel of the view almost alike, so they are a cubic in the pixel's
 // position and are skipped. When the copy has grown into a small jewel at
-// the centre, the picture dissolves from it to the whole set drawn in its
+// the center, the picture dissolves from it to the whole set drawn in its
 // place (they are the same shape), and the fall goes on from the top
-// towards the next copy.
+// toward the next copy.
 //
 // What is drawn is the distance to the set. Layers sit at equal steps of its
 // logarithm, so each is as thick as it is far from the set, at every depth:
@@ -34,10 +34,10 @@
 // and here depth is nearness to the set: a screen away at depth 0, a pixel
 // away at depth 1.
 //
-//   voice  what it does                         where                colour
+//   voice  what it does                         where                color
 //   -----  -----------------------------------  -------------------  ------
 //   KICK   a ring (kickRing) runs out from the  the whole picture,   KICK
-//          centre, lighting the relief it       from the centre
+//          center, lighting the relief it       from the center
 //          passes, and the fall is pushed on a
 //          little (in the driver)
 //   SNARE  the sweet cracks (snareEnv):         a swath across the   SNARE
@@ -45,7 +45,7 @@
 //          layers, running in from the edge     twelve, a new one
 //          and forking as they near the set     each hit; in the
 //          like lightning, then are gone        middle layers
-//   HATS   a tick (hatEnv): the filaments       the glaze, towards   HATS
+//   HATS   a tick (hatEnv): the filaments       the glaze, toward    HATS
 //          glint at a scatter of points, a new  the edge
 //          scatter each tick
 //   BASS   swells with uBassLine: a glow hugs   the body of the set  BASS
@@ -61,16 +61,16 @@
 // the ones drawn are those whose angle is a whole number of halvings, so two
 // become four become eight on the way in.
 //
-// Scenery, in pal() colours and dimmer than anything a voice lights:
+// Scenery, in pal() colors and dimmer than anything a voice lights:
 //
 // - The terraces, alternately light and dark, a step round the palette each,
-//   lit from the upper left; the glaze, whose colour is how long its pixels
+//   lit from the upper left; the glaze, whose color is how long its pixels
 //   took to leave, so that the fall passes through the palette; the dark
 //   body.
 // - Fullness (uEnergy): how deeply the terraces are carved. A breakdown is
 //   nearly flat; a full mix is cut deep and glossy.
 // - Harmony (uHarmony): turns the palette.
-// - Idle: no events and the voices' colours are put away; the fall goes on
+// - Idle: no events and the voices' colors are put away; the fall goes on
 //   at its slowest.
 //
 // Reactivity (uReact): the envelopes carry it. Besides them the fall, the
@@ -91,7 +91,7 @@ const SHELLS: f32 = 2.1;
 
 // One view of the plane, as the driver hands it over: seventeen numbers.
 struct View {
-  // The nucleus, in screen units from the centre of the picture, turned
+  // The nucleus, in screen units from the center of the picture, turned
   // into the plane's own directions; plane units to a screen unit; the turn.
   off: vec2f,
   s: f32,
@@ -149,8 +149,8 @@ struct Orbit {
 // The time that saves goes to the pixels that are out of steps and not in
 // the set's body: strewn through the glaze, most of them leave within a few
 // hundred steps more, and those they are given. They are not given more,
-// because a GPU runs neighbouring pixels in step, and each one still going
-// holds its neighbours up.
+// because a GPU runs neighboring pixels in step, and each one still going
+// holds its neighbors up.
 fn iterate(v: View, ps: vec2f) -> Orbit {
   let u = v.off + rot(v.th) * ps;
   // Its start, and the slope of that, from the driver's series.
@@ -221,7 +221,7 @@ fn iterate(v: View, ps: vec2f) -> Orbit {
 }
 
 // What is known of a pixel, four numbers, each of which can be blended with
-// its neighbours' (so that what is kept can be moved by a fraction of a
+// its neighbors' (so that what is kept can be moved by a fraction of a
 // pixel as the view falls):
 //
 //   x  the log of its distance from the set, in screen units (0 at the size
@@ -336,8 +336,8 @@ fn state(uv: vec2f) -> vec4f {
 
   // Above sixty frames a second only some of the picture is worked out
   // afresh each frame, a new scatter of small tiles every time (tiles,
-  // because a GPU runs neighbouring pixels in step, and one busy pixel would
-  // hold its idle neighbours up): each tile about once in a fortieth of a
+  // because a GPU runs neighboring pixels in step, and one busy pixel would
+  // hold its idle neighbors up): each tile about once in a fortieth of a
   // second, whatever the frame rate. The rest keep what they had.
   let share = clamp(0.7 * FR, 0.15, 0.7);
   let turn = hash21(floor(uv * uRes / 8.0) + vec2f(fract(uTime * 5.73) * 631.0, fract(uTime * 2.39) * 877.0));
@@ -355,7 +355,7 @@ fn state(uv: vec2f) -> vec4f {
   return pack(mix(now, old, keep));
 }
 
-// One terrace's colour, and how much of it faces the lamp and catches it.
+// One terrace's color, and how much of it faces the lamp and catches it.
 struct Tread {
   col: vec3f,
   lambert: f32,
@@ -417,7 +417,7 @@ fn paint(g: vec4f, away: vec2f, ls: f32, ps: vec2f, px: f32) -> vec3f {
   let gloss = mix(next.gloss, here.gloss, cover);
 
   // The glaze is brightest a pixel or so out, and darker in the thick of it.
-  // Its colour is how long the pixel took to leave, which climbs slowly all
+  // Its color is how long the pixel took to leave, which climbs slowly all
   // the way down, so the fall passes through the palette.
   let thick = sstep(-3.0, 0.7, lam - log(px));
   col = mix(pal(uHarmony + 0.75 + 0.1 * thick + g.z) * (0.07 + 0.34 * thick), col, fine);
@@ -496,7 +496,7 @@ fn show(uv: vec2f) -> vec3f {
   let away = normalize(vec2f(e - wst, up - dn) + vec2f(1e-7, 0.0));
 
   var col = paint(g, away, uDrive[1].x, ps, px);
-  // The dissolve to the next fall, where the copy at the centre is the
+  // The dissolve to the next fall, where the copy at the center is the
   // whole set. The whole set from this far off is quick to work out, so it
   // is worked out here and not kept.
   let next = uDrive[9].x;

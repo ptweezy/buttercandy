@@ -6,7 +6,7 @@
 //! 64 bits, the reference orbit, and a difference stays accurate however
 //! small it is (perturbation). This driver supplies:
 //!
-//! - the place to fall to: the centre (nucleus) of a miniature copy of the
+//! - the place to fall to: the center (nucleus) of a miniature copy of the
 //!   set, found by `find_leg`, small enough to be a hundred thousand million
 //!   times deep or more;
 //! - that nucleus's orbit, which is periodic, as the reference, two steps
@@ -22,7 +22,7 @@
 //! A miniature copy is, to a very good approximation, the whole set scaled
 //! and turned by one complex number (`size`). So when the copy is big enough
 //! to see, the picture dissolves from the copy to the whole set drawn in its
-//! place, and the fall goes on from the top towards the next copy: one fall
+//! place, and the fall goes on from the top toward the next copy: one fall
 //! without end, a new path each time.
 //!
 //! None of these methods is new: they are how deep-zoom renderers of the set
@@ -135,12 +135,12 @@ fn escape_time(c: Z, cap: u32) -> Option<u32> {
 }
 
 /// The lowest period of any nucleus in the square of half-width `half` round
-/// `centre`, if one shows itself within `cap` iterations. The four corners
+/// `center`, if one shows itself within `cap` iterations. The four corners
 /// are iterated together; the first time their images surround the origin,
 /// some point of the square has come back to it.
-fn box_period(centre: Z, half: f64, cap: u32) -> Option<u32> {
+fn box_period(center: Z, half: f64, cap: u32) -> Option<u32> {
     let corners =
-        [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].map(|(x, y)| centre + Z::new(x * half, y * half));
+        [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].map(|(x, y)| center + Z::new(x * half, y * half));
     let mut z = [Z::ZERO; 4];
     for period in 1..=cap {
         for i in 0..4 {
@@ -372,19 +372,19 @@ fn distance(c: Z, cap: usize) -> Option<f64> {
 /// that copy, and so on down, each much smaller than the last, until one is
 /// small enough.
 fn try_leg(rng: &mut Rng) -> Option<Leg> {
-    let mut centre = Z::new(-0.75, 0.0);
+    let mut center = Z::new(-0.75, 0.0);
     let mut half = 1.3;
     // How near the thick of things to go: the very slowest points are in the
     // densest tangles, the next few in the open ground beside them.
     let rank = 0.2 * rng.next() * rng.next();
     for step in 0..5 {
-        centre = slow(40, 400 * (step + 2), rank, || {
-            centre + Z::new((rng.next() * 2.0 - 1.0) * half, (rng.next() * 2.0 - 1.0) * half)
+        center = slow(40, 400 * (step + 2), rank, || {
+            center + Z::new((rng.next() * 2.0 - 1.0) * half, (rng.next() * 2.0 - 1.0) * half)
         })?;
         half *= 0.2;
     }
-    let mut period = box_period(centre, half, ORBIT as u32)?;
-    let mut at = nucleus(centre, period)?;
+    let mut period = box_period(center, half, ORBIT as u32)?;
+    let mut at = nucleus(center, period)?;
     for _ in 0..8 {
         let r = size(&orbit_of(at, period)).abs();
         if !r.is_finite() || r < SMALLEST {
@@ -464,19 +464,19 @@ fn first_leg() -> Leg {
 
 /// A screen unit (half the picture's height) is this many times the copy's
 /// size when the dissolve to the whole set begins, and this many when it is
-/// over: the copy is a small jewel at the centre throughout. Nearer than
+/// over: the copy is a small jewel at the center throughout. Nearer than
 /// that its pixels need thousands of iterations each.
 const DISSOLVE_FROM: f64 = 60.0;
 const DISSOLVE_TO: f64 = 16.0;
-/// The edge of the picture, in screen units from its centre, with room for a
+/// The edge of the picture, in screen units from its center, with room for a
 /// very wide window.
 const REACH: f64 = 2.8;
 
-/// A view of the plane: the point at the centre of the picture, the log of
+/// A view of the plane: the point at the center of the picture, the log of
 /// how many plane units a screen unit is, and the turn.
 #[derive(Clone, Copy)]
 struct View {
-    centre: Z,
+    center: Z,
     ln_s: f64,
     theta: f64,
 }
@@ -502,7 +502,7 @@ pub struct Dive {
     /// The view of the frame before, in this leg's terms.
     before: View,
     skip: usize,
-    /// The analyser's clock when last seen.
+    /// The analyzer's clock when last seen.
     phase: f32,
     table: Vec<f32>,
     dirty: bool,
@@ -515,7 +515,7 @@ pub struct Dive {
 impl Dive {
     pub fn new() -> Dive {
         let view = View {
-            centre: Z::new(-0.6, 0.0),
+            center: Z::new(-0.6, 0.0),
             ln_s: 1.5f64.ln(),
             theta: 0.0,
         };
@@ -563,7 +563,7 @@ impl Dive {
             ln_s = ln_s.max(DISSOLVE_FROM.ln() + size).min(self.view.ln_s);
         }
         self.view.ln_s = ln_s;
-        self.view.centre = self.centre_at(ln_s);
+        self.view.center = self.center_at(ln_s);
 
         if ln_s <= DISSOLVE_TO.ln() + size
             && let Some(next) = self.next.take()
@@ -610,12 +610,12 @@ impl Dive {
         self.dirty = true;
     }
 
-    /// The centre of the picture when a screen unit is `ln_s`: it slides
+    /// The center of the picture when a screen unit is `ln_s`: it slides
     /// from where the leg began to the nucleus, twice as fast as the view
-    /// shrinks, so the copy is centred long before it can be seen.
-    fn centre_at(&self, ln_s: f64) -> Z {
+    /// shrinks, so the copy is centered long before it can be seen.
+    fn center_at(&self, ln_s: f64) -> Z {
         let k = (2.0 * (ln_s - self.start.ln_s)).exp().min(1.0);
-        self.leg.nucleus + (self.start.centre - self.leg.nucleus).scale(k)
+        self.leg.nucleus + (self.start.center - self.leg.nucleus).scale(k)
     }
 
     /// How far the dissolve to the next leg has come, 0..1.
@@ -629,7 +629,7 @@ impl Dive {
     /// leg falls to is the whole set.
     fn handed_on(&self, v: View) -> View {
         View {
-            centre: (v.centre - self.leg.nucleus) / self.leg.size,
+            center: (v.center - self.leg.nucleus) / self.leg.size,
             ln_s: v.ln_s - self.leg.size.abs().ln(),
             theta: v.theta + self.leg.size.arg(),
         }
@@ -640,7 +640,7 @@ impl Dive {
     /// the last row of `params`.)
     fn pack_view(leg: &Leg, half: usize, v: View, skip: usize) -> [[f32; 4]; 4] {
         let s = v.ln_s.exp();
-        let off = (v.centre - leg.nucleus).scale(1.0 / s);
+        let off = (v.center - leg.nucleus).scale(1.0 / s);
         let (a, b, c) = (
             leg.series.a[skip].scale(s),
             leg.series.b[skip].scale(s * s),
@@ -667,9 +667,9 @@ impl Dive {
     fn pack(&mut self, push: f64) {
         let mut view = self.view;
         view.ln_s -= push;
-        view.centre = self.centre_at(view.ln_s);
+        view.center = self.center_at(view.ln_s);
         let s = view.ln_s.exp();
-        let reach = (view.centre - self.leg.nucleus).abs() / s + REACH;
+        let reach = (view.center - self.leg.nucleus).abs() / s + REACH;
         self.skip = self.leg.series.skip(self.skip, s, reach);
         let a = Self::pack_view(&self.leg, self.half, view, self.skip);
 
@@ -677,7 +677,7 @@ impl Dive {
         // q * turn(dth) * ps + t.
         let before = self.before;
         let q = (view.ln_s - before.ln_s).exp();
-        let t = turn(-before.theta, (view.centre - before.centre).scale((-before.ln_s).exp()));
+        let t = turn(-before.theta, (view.center - before.center).scale((-before.ln_s).exp()));
         let dth = view.theta - before.theta;
         self.before = view;
 
@@ -688,7 +688,7 @@ impl Dive {
         if let (Some(next), true) = (&self.next, dissolve > 0.0) {
             let v = self.handed_on(view);
             let s = v.ln_s.exp();
-            let reach = (v.centre - next.nucleus).abs() / s + REACH;
+            let reach = (v.center - next.nucleus).abs() / s + REACH;
             b = Self::pack_view(next, 1 - self.half, v, next.series.skip(0, s, reach));
             first[1] = next.first_step()[1];
         }
@@ -787,9 +787,9 @@ mod tests {
 
     #[test]
     fn finds_the_period_three_copy() {
-        let centre = Z::new(-1.76, 0.0);
-        assert_eq!(box_period(centre, 0.02, 100), Some(3));
-        let n = nucleus(centre, 3).unwrap();
+        let center = Z::new(-1.76, 0.0);
+        assert_eq!(box_period(center, 0.02, 100), Some(3));
+        let n = nucleus(center, 3).unwrap();
         assert!(
             (n.re + 1.754_877_666_246_693).abs() < 1e-13 && n.im.abs() < 1e-13,
             "{n:?}"
@@ -802,7 +802,7 @@ mod tests {
 
     #[test]
     fn a_copy_is_the_whole_set_scaled_by_its_size() {
-        // The whole set has a period-2 disc centred on -1, so a copy of
+        // The whole set has a period-2 disc centered on -1, so a copy of
         // period p has one of period 2p at nucleus - size, near enough.
         for (guess, half) in [(Z::new(-1.76, 0.0), 0.02), (Z::new(-0.1565, 1.0323), 0.01)] {
             let p = box_period(guess, half, 1000).unwrap();
@@ -1100,7 +1100,7 @@ mod tests {
         let (mut same, mut left, mut all) = (0, 0, 0);
         while ln_s > (DISSOLVE_TO * size).ln() {
             let v = View {
-                centre: leg.nucleus,
+                center: leg.nucleus,
                 ln_s,
                 theta: 0.0,
             };
@@ -1214,7 +1214,7 @@ mod tests {
         let mut dive = Dive::new();
         dive.fast_forward(depth);
         let v = dive.view;
-        let off = (v.centre - dive.leg.nucleus).scale((-v.ln_s).exp());
+        let off = (v.center - dive.leg.nucleus).scale((-v.ln_s).exp());
         let mut pts = Vec::new();
         for spread in [1.0, 0.08] {
             for k in 0..24 * 24 {
@@ -1350,7 +1350,7 @@ mod tests {
                     "starts at {}",
                     dive.view.ln_s
                 );
-                assert!(dive.view.centre.abs() < 2.0);
+                assert!(dive.view.center.abs() < 2.0);
             }
             // Never nearer the copy than where the dissolve ends.
             assert!(dive.view.ln_s > (DISSOLVE_TO * dive.leg.size.abs()).ln() - 0.06);
@@ -1365,14 +1365,14 @@ mod tests {
         // in that view handed on to the next leg.
         let dive = Dive::new();
         let v = View {
-            centre: dive.leg.nucleus + Z::new(3.0, -2.0).scale(dive.leg.size.abs()),
+            center: dive.leg.nucleus + Z::new(3.0, -2.0).scale(dive.leg.size.abs()),
             ln_s: (5.0 * dive.leg.size.abs()).ln(),
             theta: 0.7,
         };
         let w = dive.handed_on(v);
         let ps = Z::new(0.4, -0.3);
-        let here = v.centre + turn(v.theta, ps).scale(v.ln_s.exp());
-        let there = w.centre + turn(w.theta, ps).scale(w.ln_s.exp());
+        let here = v.center + turn(v.theta, ps).scale(v.ln_s.exp());
+        let there = w.center + turn(w.theta, ps).scale(w.ln_s.exp());
         let back = dive.leg.nucleus + there * dive.leg.size;
         assert!((here - back).abs() < 1e-6 * v.ln_s.exp(), "{here:?} vs {back:?}");
     }

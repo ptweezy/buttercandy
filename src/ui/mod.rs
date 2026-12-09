@@ -96,14 +96,14 @@ impl Rect {
 
 /// A glass material: how a pane drawn with [`Ui::glass`] looks. The shader
 /// (`ui.wgsl`) treats the pane as a slab lying on the picture, flat on top
-/// and rounding off towards its rim, and lights and refracts it accordingly.
+/// and rounding off toward its rim, and lights and refracts it accordingly.
 #[derive(Clone, Copy, Debug)]
 pub struct Glass {
-    /// Colour laid over what shows through; its alpha is how strongly.
+    /// Color laid over what shows through; its alpha is how strongly.
     pub tint: Color,
     /// The tint at the right-hand edge, for a gradient.
     pub tint_end: Color,
-    /// Colour of the light the polished edge catches; its alpha is how much.
+    /// Color of the light the polished edge catches; its alpha is how much.
     pub rim: Color,
     /// 0 is clear glass, 0.5 lightly sanded, 1 opal.
     pub frost: f32,
@@ -117,7 +117,7 @@ pub struct Glass {
     pub glow: f32,
     /// How dark a shadow it casts on the picture, 0..1.
     pub shadow: f32,
-    /// The tint is the colour of the piece itself (an accent button, a
+    /// The tint is the color of the piece itself (an accent button, a
     /// white knob) rather than a film over the picture, so the user's glass
     /// setting leaves it as strong as it is.
     pub solid: bool,
@@ -138,7 +138,7 @@ impl Glass {
         }
     }
 
-    /// Tint running from the current colour on the left to `to` on the right.
+    /// Tint running from the current color on the left to `to` on the right.
     pub const fn gradient(mut self, to: Color) -> Self {
         self.tint_end = to;
         self
@@ -312,7 +312,7 @@ impl Ui {
             self.atlas.full = true;
         }
         if self.atlas.full {
-            // Out of room (or new fonts): start over. Glyphs are re-rasterised as they are drawn.
+            // Out of room (or new fonts): start over. Glyphs are re-rasterized as they are drawn.
             self.atlas.clear();
             self.text.reset();
             self.icons.clear();
@@ -335,7 +335,7 @@ impl Ui {
 
     // ---- animation -------------------------------------------------------
 
-    /// A value that eases towards `target`; starts at `target` on first use.
+    /// A value that eases toward `target`; starts at `target` on first use.
     pub fn anim(&mut self, id: u64, target: f32, rate: f32) -> f32 {
         self.anim_from(id, target, target, rate)
     }
@@ -372,7 +372,7 @@ impl Ui {
             && !self.blockers.iter().any(|b| b.contains(m))
     }
 
-    /// Standard button behaviour for the area `r`.
+    /// Standard button behavior for the area `r`.
     pub fn interact(&mut self, id: u64, r: Rect) -> Hit {
         let free = self.active.is_none() || self.active == Some(id);
         let hover = free && self.hovered(r);
@@ -468,7 +468,7 @@ impl Ui {
         }
         // The user's setting moves every material along the same road, from
         // clear to clouded: the haze behind it, and how strongly a film
-        // covers the picture. A solid piece keeps its colour.
+        // covers the picture. A solid piece keeps its color.
         let v = self.frosting.clamp(0.0, 1.0);
         let haze = if v < 0.5 { 2.0 * v } else { 1.0 + (v - 0.5) * 2.6 };
         let frost = (glass.frost * haze).min(1.0);
@@ -505,7 +505,7 @@ impl Ui {
     // ---- logo ------------------------------------------------------------
 
     /// The buttercandy logo, filling `r` (use [`logo::aspect`] for its shape).
-    /// It is rasterised at exactly the pixel size it is drawn at.
+    /// It is rasterized at exactly the pixel size it is drawn at.
     pub fn logo(&mut self, logo: Logo, r: Rect) {
         let w = (r.w * self.scale).round().max(1.0) as u32;
         let h = (r.h * self.scale).round().max(1.0) as u32;
@@ -541,7 +541,7 @@ impl Ui {
 
     /// Light text and icons sit on glass with the picture moving behind
     /// them, so they carry a faint dark shadow to stay readable:
-    /// how far below to draw it, in pixels, and its colour.
+    /// how far below to draw it, in pixels, and its color.
     fn lift(&self, ink: Color) -> Option<(f32, Color)> {
         let light = 0.299 * ink[0] + 0.587 * ink[1] + 0.114 * ink[2] > 0.6;
         light.then(|| (self.scale.round().max(1.0), [0.0, 0.0, 0.0, 0.3 * ink[3] * self.alpha]))
@@ -564,7 +564,7 @@ impl Ui {
         })
     }
 
-    /// An icon centred on `(cx, cy)`, `size` logical pixels across.
+    /// An icon centered on `(cx, cy)`, `size` logical pixels across.
     pub fn icon(&mut self, icon: Icon, cx: f32, cy: f32, size: f32, color: Color) {
         self.icon_gradient(icon, cx, cy, size, color, color);
     }
@@ -658,7 +658,7 @@ impl Ui {
         shaped.width / self.scale
     }
 
-    /// Draw `s` vertically centred in `r`, aligned horizontally, and
+    /// Draw `s` vertically centered in `r`, aligned horizontally, and
     /// truncated with an ellipsis if it does not fit.
     pub fn label(&mut self, s: &str, r: Rect, size: f32, weight: u16, color: Color, align: Align) {
         let shaped = self.shape(s, size, weight);

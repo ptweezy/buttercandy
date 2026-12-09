@@ -6,7 +6,7 @@
 
 // Release builds are a GUI app: no console window on Windows.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
-// Drawing calls take a rectangle, a few metrics and a couple of colours;
+// Drawing calls take a rectangle, a few metrics and a couple of colors;
 // bundling those into structs would only obscure the call sites.
 #![allow(clippy::too_many_arguments)]
 
@@ -14,12 +14,14 @@ mod app;
 mod audio;
 #[cfg(target_os = "linux")]
 mod desktop;
+mod dmg;
 mod gfx;
 mod library;
 mod palette;
 mod settings;
 mod shot;
 mod stage;
+mod support;
 mod ui;
 mod update;
 
@@ -49,7 +51,7 @@ buttercandy [options] [files or folders...]
                        display
   --fullscreen         start fullscreen
   --version            print the version, and exit
-  --license            print the licence and the third-party notices, and exit
+  --license            print the license and the third-party notices, and exit
   --update             check for a newer release now, install it if this
                        copy updates itself, and exit (a release build also
                        checks every few hours while it runs; Settings turns
@@ -69,6 +71,8 @@ Headless rendering (no window, no audio device):
                        none)
   --mouse <x,y>        pointer position, in logical pixels
   --toast <text>       show a toast
+  --oldest             draw the interface as on the oldest system buttercandy
+                       runs on, with what that system lacks dimmed
   --silent             render without audio (the idle animation)
   --preset-file <wgsl> render this preset file instead of the built-in preset
                        of the same name (or the one given with --preset);
@@ -92,6 +96,10 @@ Headless rendering (no window, no audio device):
                        side of --size, and exit
   --tile               with --icon, put it on the rounded tile macOS expects
                        (packaging builds the macOS icon this way)
+  --dmg-background <png>
+                       save the picture behind the macOS disk image's
+                       window, at --scale pixels per point, and exit
+                       (packaging builds it this way)
 
 Linux:
   --install-desktop    add buttercandy to the applications menu, with its
@@ -122,6 +130,8 @@ pub struct Opts {
     pub ui: String,
     pub mouse: Option<(f32, f32)>,
     pub toast: String,
+    /// Pose the interface as the oldest supported system draws it.
+    pub oldest: bool,
     pub silent: bool,
     pub preset_file: Option<String>,
     pub sheet: Option<shot::Sheet>,
@@ -134,6 +144,8 @@ pub struct Opts {
     pub icon: Option<String>,
     /// Draw that icon on the macOS tile.
     pub tile: bool,
+    /// Save the disk image's background here, and exit.
+    pub dmg_background: Option<String>,
     /// Install (`true`) or remove (`false`) the launcher entry, and exit.
     pub desktop_entry: Option<bool>,
     /// Check for a newer release, install it, and exit.
@@ -167,6 +179,7 @@ fn parse() -> Result<Opts, String> {
         ui: "none".into(),
         mouse: None,
         toast: String::new(),
+        oldest: false,
         silent: false,
         preset_file: None,
         sheet: None,
@@ -177,6 +190,7 @@ fn parse() -> Result<Opts, String> {
         logo_sheet: None,
         icon: None,
         tile: false,
+        dmg_background: None,
         desktop_entry: None,
         update_now: false,
     };
@@ -228,6 +242,7 @@ fn parse() -> Result<Opts, String> {
             "--ui" => o.ui = value("--ui")?,
             "--mouse" => o.mouse = Some(pair(&value("--mouse")?, ',').ok_or("--mouse expects X,Y")?),
             "--toast" => o.toast = value("--toast")?,
+            "--oldest" => o.oldest = true,
             "--silent" => o.silent = true,
             "--preset-file" => o.preset_file = Some(value("--preset-file")?),
             "--sheet" => {
@@ -253,6 +268,7 @@ fn parse() -> Result<Opts, String> {
             "--logo-sheet" => o.logo_sheet = Some(value("--logo-sheet")?),
             "--icon" => o.icon = Some(value("--icon")?),
             "--tile" => o.tile = true,
+            "--dmg-background" => o.dmg_background = Some(value("--dmg-background")?),
             "--install-desktop" => o.desktop_entry = Some(true),
             "--uninstall-desktop" => o.desktop_entry = Some(false),
             "--update" => o.update_now = true,
@@ -326,6 +342,8 @@ fn main() {
         desktop_entry(install)
     } else if let Some(path) = opts.icon.clone() {
         save_icon(&path, opts.size.0.min(opts.size.1), opts.tile)
+    } else if let Some(path) = opts.dmg_background.clone() {
+        dmg::save_background(&path, opts.scale)
     } else if let Some(path) = opts.logo_sheet.clone() {
         shot::logo_sheet(&path)
     } else if let Some(path) = opts.shot.clone() {

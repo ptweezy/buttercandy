@@ -13,7 +13,7 @@
 //   KICK   a fat drop of ink. It blooms at the     the middle of the   voiceCol(KICK)
 //          pace of kickEnv (a heavy push, a slow   bath and just
 //          release) and shoves all that is on the  below it; the
-//          bath outwards, area for area. Its size  biggest thing on
+//          bath outward, area for area. Its size   biggest thing on
 //          is how hard the kick was. Four kicks    the bath
 //          nest into a bullseye, then the marbler
 //          moves on. A kick after a long gap (the
@@ -42,11 +42,11 @@
 //          clear), and every note swells and       to which it glides
 //          heats it (noteEnv).
 //
-// Ink lands hot, in its voice's colour, and cools in a moment to a body that
+// Ink lands hot, in its voice's color, and cools in a moment to a body that
 // sinks slowly to a faint stain: the record. Nothing is inked, and nothing
 // moved, by a voice that is not playing.
 //
-//   chord    cannot pick the ink any more (the colour says who played), so
+//   chord    cannot pick the ink any more (the color says who played), so
 //            it shows in the banding: the rings of a kick's drop step round
 //            the twelve pitch classes and each is as bright as its notes
 //            (chroma). With no tune sounding the rings are all alike.
@@ -56,7 +56,7 @@
 //            uEnergy both high: a riser) the bath above the tide winds into
 //            a whirlpool.
 //   silence  the marbler works on alone, slowly, on its own clock: drops,
-//            strokes and flicks in the palette's own colours (pal), which
+//            strokes and flicks in the palette's own colors (pal), which
 //            follow the idle harmony, and a thread that wanders with the
 //            idle tune. No tide.
 //   uReact   how hard the marbler works. The envelopes already follow it (a
@@ -286,7 +286,7 @@ fn scene(uv: vec2f) -> vec3f {
   let tide = tideN / 1023.0 * TIDE;
   let tideWas = wasN / 1023.0 * TIDE;
 
-  // q walks backwards through this frame's operations to where the ink now
+  // q walks backward through this frame's operations to where the ink now
   // at p sat one frame ago. `fresh` and `keep` composite ink born this frame.
   var q = p;
   var fresh = vec3f(0.0);
@@ -350,7 +350,7 @@ fn scene(uv: vec2f) -> vec3f {
     let m = clamp((sqrt(dA) - rho) / px + 0.5, 0.0, 1.0);
     if (m > 0.0) {
       // The drop's own coordinate: x is 0 for the first ink out (the rim)
-      // and 1 for the last (the centre), linear in the final radius.
+      // and 1 for the last (the center), linear in the final radius.
       let u = clamp((A - r2) / R2, 0.0, 1.0);
       let sq = sqrt(1.0 - u);
       let x = 1.0 - sq;
@@ -518,7 +518,7 @@ fn scene(uv: vec2f) -> vec3f {
 
   // ---- TUNE: the pipette -------------------------------------------------
   {
-    // A thread laid along the path the tip travelled during this frame. It
+    // A thread laid along the path the tip traveled during this frame. It
     // is measured on last frame's bath (q), from where the thread ended then
     // to where the tip is now (carried back by this pixel's own displacement,
     // p - q), so pushes and pulls never break the thread into dashes.
@@ -562,7 +562,7 @@ fn scene(uv: vec2f) -> vec3f {
   old *= pow(clamp(min(mix(e.x, 1.0, under), uq.y * uRes.y), 0.0, 1.0), FR);
 
   // Fresh ink is hot. What cracked (a stroke of the stylus, a droplet) is
-  // gone in a few frames; the rest cools quickly to its body colour.
+  // gone in a few frames; the rest cools quickly to its body color.
   let lum = max(old.r, max(old.g, old.b));
   old *= 1.0 - (1.0 - pow(0.78, FR)) * sstep(1.3, 2.6, lum);
   old *= 1.0 - (1.0 - pow(0.93, FR)) * sstep(0.5, 1.6, lum);

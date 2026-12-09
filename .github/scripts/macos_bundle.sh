@@ -36,7 +36,7 @@ plutil -lint "$app/Contents/Info.plist"
 
 # The icon, drawn by the app itself at every size macOS asks for, on the
 # rounded tile macOS expects: macOS 26 and later show an icon of any other
-# shape shrunk on to a grey plate. The slice for this machine does the drawing.
+# shape shrunk on to a gray plate. The slice for this machine does the drawing.
 iconset="$(mktemp -d)/buttercandy.iconset"
 mkdir -p "$iconset"
 for size in 16 32 128 256 512; do
@@ -46,7 +46,7 @@ for size in 16 32 128 256 512; do
 done
 iconutil --convert icns --output "$app/Contents/Resources/buttercandy.icns" "$iconset"
 
-# The licence travels with the program.
+# The license travels with the program.
 cp LICENSE THIRD-PARTY.md "$app/Contents/Resources/"
 
 echo "assembled $app ($archs, version ${version%%-*})"

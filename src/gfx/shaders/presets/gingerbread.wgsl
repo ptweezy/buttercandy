@@ -13,11 +13,11 @@
 // The five voices (see preset_header.wgsl and fractal.wgsl). Depth is pitch,
 // and here depth is height: the floor at depth 0, the vault at depth 1.
 //
-//   voice  what it does                         where                colour
+//   voice  what it does                         where                color
 //   -----  -----------------------------------  -------------------  ------
 //   KICK   a wave of light runs up the hall     the whole hall,      KICK
 //          from its far end to the eye (the     from its far end at
-//          kick's age is how far it has come):  the centre of the
+//          kick's age is how far it has come):  the center of the
 //          the big pearls of the pillars glow   picture
 //          from within as it passes, the far
 //          end flares, and the flight is
@@ -37,14 +37,14 @@
 //          pitch (tuneBand); a new note plucks
 //          it brighter
 //
-// Scenery, in pal() colours and dimmer than anything a voice lights:
+// Scenery, in pal() colors and dimmer than anything a voice lights:
 //
-// - The hall itself, coloured by how each point was folded, under a lamp
+// - The hall itself, colored by how each point was folded, under a lamp
 //   ahead and to one side, with the far end glowing through the mist.
 // - Fullness (uEnergy): how far the eye reaches. In a breakdown the mist
 //   closes in to the nearest pillars; a full mix shows the hall to its end.
 // - Harmony (uHarmony): turns the palette.
-// - Idle: no events and the voices' colours are put away; the flight goes on.
+// - Idle: no events and the voices' colors are put away; the flight goes on.
 //
 // Reactivity (uReact): the envelopes carry it. Besides them the flight and
 // the kick's wave are slower below 1, the kick's push is smaller, and the

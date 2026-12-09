@@ -29,7 +29,7 @@
 //! zeta + b_2 zeta^2 + b_3 zeta^3 and so on, and one step of the map is
 //! exactly zeta -> L zeta. Drawn in that coordinate, the picture L times
 //! further in is the same picture one step of the map later, at every scale
-//! and not only near the centre. So the fall never has to go deeper than one
+//! and not only near the center. So the fall never has to go deeper than one
 //! factor of L: it wraps, and nothing is lost to 32-bit floats however long
 //! it runs. This driver works out the b_n in 64 bits (`linearizer`) and
 //! carries the fall; the shader turns a pixel into zeta, zeta into u, and
@@ -257,7 +257,7 @@ pub struct Fall {
     wraps: u32,
     /// Seconds of the picture's own time, which reactivity slows.
     clock: f64,
-    /// The analyser's clock when last seen.
+    /// The analyzer's clock when last seen.
     phase: f32,
     params: [[f32; 4]; PARAMS],
 }

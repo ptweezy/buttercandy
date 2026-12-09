@@ -4,9 +4,9 @@
 // along a slowly winding spiral. The previous frame is blown outward along
 // the same spiral, so everything the star throws off streaks away as wind.
 //
-// The five voices, from the centre of the star outward:
+// The five voices, from the center of the star outward:
 //
-//   voice  what it does                          where                 colour
+//   voice  what it does                          where                 color
 //   -----  ------------------------------------  --------------------  ---------------
 //   KICK   A mass ejection. The whole disc       The disc, and from    voiceCol(KICK)
 //          swells and its granules flush; a      the limb out across
@@ -39,17 +39,17 @@
 //          falls.
 //
 // A voice that is not playing leaves none of this. What a voice does draw,
-// the wind carries off: a hit dims at once to an afterglow in its colour, and
+// the wind carries off: a hit dims at once to an afterglow in its color, and
 // the afterglow streaks away and is gone within half a second.
 //
-// What is there whoever is playing is scenery, slow and in pal() colours:
+// What is there whoever is playing is scenery, slow and in pal() colors:
 //
 //   spectrum   The corona's hair. Bass streams from the sides, treble from
 //              top and bottom, smooth all the way round (no seam): each
 //              angle's streamer is as long and bright as its frequency has
 //              been loud over the last half second or so, so it swells and
 //              thins with the mix and never jumps with a hit.
-//   harmony    Slides the whole palette, so the star changes colour with the
+//   harmony    Slides the whole palette, so the star changes color with the
 //              chord.
 //   centroid   Brighter sound, finer granulation; and a fringe of needles on
 //              the limb that a riser raises into a crown.
@@ -58,7 +58,7 @@
 //   loudness   How fast the surface churns and the hair flows (uPhase).
 //   silence    The star keeps a slow pulse of its own, and the loops and the
 //              haze breathe on with the idle tune and bass line, all in
-//              palette colours.
+//              palette colors.
 //   uReact     The voices' envelopes already carry it. Turned down, the wind,
 //              the churn, the flow of the hair and the shock fronts also run
 //              slower, and the corona follows the spectrum more slowly still.
@@ -172,7 +172,7 @@ fn photosphere(p: vec2f, R: f32, hue: f32, spin: f32, note: f32, px: f32) -> vec
   // Granule cores run hotter in a fuller mix.
   let core = pow(b1 * mix(1.0, b2, fineAmt), 2.5) * hot * 1.6;
   c += pal(hue + 0.25) * core * limb * (0.2 + 0.25 * uEnergy);
-  // KICK: as the disc swells its granules flush with the kick's colour.
+  // KICK: as the disc swells its granules flush with the kick's color.
   c += voiceCol(KICK) * kickSum() * limb * (1.1 * core + 0.3 * gm * gf);
   // TUNE: faculae. Under a sounding note the lanes near the limb glow.
   let tuneC = mix(voiceCol(TUNE), pal(hue + 0.5), uIdle);

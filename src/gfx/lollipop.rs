@@ -1,7 +1,7 @@
 //! Lollipop's fall into a Julia set, steered by the harmony.
 //!
 //! The picture is the Julia set of z -> z^2 + c, seen from a fixed point z*
-//! of the map that pushes its neighbours away. Measured from z*, the map is
+//! of the map that pushes its neighbors away. Measured from z*, the map is
 //!
 //!   g(v) = L v + v^2,   L = 2 z*   (the multiplier),
 //!
@@ -72,12 +72,12 @@ const FALL: f64 = 0.027;
 const FALL_PHASE: f64 = 0.0105;
 /// How fast the key followed is drawn to the harmony heard, per second, and
 /// the fastest it goes, in turns of the circle a second. A step in key winds
-/// or unwinds every coil between the edge of the picture and its centre, so
+/// or unwinds every coil between the edge of the picture and its center, so
 /// the picture moves many times faster than the key does: a far-off chord is
 /// come to over a quarter of a minute, not at once.
 const FOLLOW: f64 = 0.9;
 const SLEW: f64 = 0.012;
-/// In silence the analyser lets the harmony wander round the circle faster
+/// In silence the analyzer lets the harmony wander round the circle faster
 /// than a shape should change. The key then goes round by itself, this many
 /// times a second.
 const DRIFT: f64 = 0.008;
@@ -284,7 +284,7 @@ impl Chart {
 
     /// What the ropes are bands of: the count of steps a point takes to
     /// leave, plus what the multiplier would have added to it between the
-    /// centre and there. Unchanged by u -> L u.
+    /// center and there. Unchanged by u -> L u.
     fn band(&self, lu: f64, phi: f64) -> f64 {
         match self.escape(lu, phi, 600) {
             Some((count, _)) => count + lu / self.log_size,
@@ -349,7 +349,7 @@ fn env_number(name: &str) -> Option<f64> {
 
 pub struct Swirl {
     /// Where the harmony is taken to sit, 0..1 round the circle of fifths:
-    /// what the analyser hears, followed slowly. `None` until the first
+    /// what the analyzer hears, followed slowly. `None` until the first
     /// frame, which starts on what is heard.
     key: Option<f64>,
     /// The zoom (e-folds) and the turn (radians) since the last wrap.
@@ -588,7 +588,7 @@ mod tests {
                 };
                 assert!(chart.start(lr - 1e-7, phi).2 + 1.0 == chart.start(lr + 1e-7, phi).2);
                 // How far apart the two put the same rope, and the set
-                // itself, as a part of the way to the centre: a pixel is a
+                // itself, as a part of the way to the center: a pixel is a
                 // thousandth of that, at its smallest.
                 let slip = (inside.0 - outside.0).abs() * inside.1 * std::f64::consts::LN_2;
                 assert!(slip < 1e-5 * chart.r0, "key {key}, count: {inside:?} vs {outside:?}");
@@ -644,11 +644,11 @@ mod tests {
     }
 
     #[test]
-    fn neighbouring_keys_give_neighbouring_pictures() {
+    fn neighboring_keys_give_neighboring_pictures() {
         // Which rope each point of a grid over the picture is on (26 is
         // ROPES in lollipop.wgsl), in one key and in the next, for the ropes
         // broad enough to be drawn as ropes. A step in key winds the spiral
-        // a little, the more the nearer the centre: it moves a point a small
+        // a little, the more the nearer the center: it moves a point a small
         // part of a rope as a rule and never many ropes, and it moves the
         // floor the ropes are counted from hardly at all.
         let step = 1.0 / 3600.0;
@@ -789,7 +789,7 @@ mod tests {
         swirl.update(&analysis, 1.0 / 60.0);
         let from = swirl.key.unwrap();
         for i in 0..600 {
-            // The analyser's own drift, five times as fast.
+            // The analyzer's own drift, five times as fast.
             analysis.harmony = (0.04 * i as f32 / 60.0).rem_euclid(1.0);
             swirl.update(&analysis, 1.0 / 60.0);
         }

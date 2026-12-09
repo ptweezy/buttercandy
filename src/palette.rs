@@ -1,4 +1,4 @@
-//! Colour palettes. Each is a cyclic gradient the shaders sample with `pal(t)`,
+//! Color palettes. Each is a cyclic gradient the shaders sample with `pal(t)`,
 //! plus a pair of accents that re-skin the interface to match.
 
 pub struct Palette {
@@ -6,10 +6,10 @@ pub struct Palette {
     pub name: &'static str,
     /// sRGB stops, evenly spaced, wrapping from the last back to the first.
     pub stops: &'static [u32],
-    /// The colour each voice of the music owns, in every preset: kick,
+    /// The color each voice of the music owns, in every preset: kick,
     /// snare, hats, bass line, melody. Chosen to be as far apart as the
     /// palette allows, so that what a thing is reacting to can be told by
-    /// its colour.
+    /// its color.
     pub voices: [u32; 5],
     /// Interface accent gradient.
     pub accent: [u32; 2],
@@ -104,7 +104,7 @@ pub const PALETTES: &[Palette] = &[
         voices: [0xd9843a, 0xffe2b0, 0xfffaf0, 0x9c5a2c, 0xf6b85a],
         accent: [0xf6c98a, 0xc7772e],
     },
-    // The whole rainbow, so the five voices are as far apart as colours get.
+    // The whole rainbow, so the five voices are as far apart as colors get.
     Palette {
         id: "jellybean",
         name: "Jellybean",
@@ -151,13 +151,13 @@ pub fn rgb(hex: u32) -> [f32; 3] {
 }
 
 impl Palette {
-    /// sRGB colour at `t` (cyclic).
+    /// sRGB color at `t` (cyclic).
     pub fn color(&self, t: f32) -> [f32; 3] {
         let n = self.stops.len();
         let x = t.rem_euclid(1.0) * n as f32;
         let i = (x as usize).min(n - 1);
         let f = x - i as f32;
-        // Ease between stops so each colour gets a little room to itself.
+        // Ease between stops so each color gets a little room to itself.
         let f = f * f * (3.0 - 2.0 * f);
         let (a, b) = (rgb(self.stops[i]), rgb(self.stops[(i + 1) % n]));
         [
@@ -168,7 +168,7 @@ impl Palette {
     }
 
     /// RGBA8 sRGB texels for the palette texture, `PALETTE_TEXELS` wide and
-    /// `PALETTE_ROWS` high: the gradient, then the voice colours in five
+    /// `PALETTE_ROWS` high: the gradient, then the voice colors in five
     /// equal blocks.
     pub fn texels(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(PALETTE_TEXELS * PALETTE_ROWS * 4);
@@ -181,7 +181,7 @@ impl Palette {
             ]);
         };
         for i in 0..PALETTE_TEXELS {
-            // Sample at texel centres so the texture wraps seamlessly.
+            // Sample at texel centers so the texture wraps seamlessly.
             put(self.color((i as f32 + 0.5) / PALETTE_TEXELS as f32));
         }
         for i in 0..PALETTE_TEXELS {
@@ -208,8 +208,8 @@ mod tests {
         }
     }
 
-    /// How far apart two colours look, roughly: distance in sRGB, weighted
-    /// towards green, on a 0..1 scale.
+    /// How far apart two colors look, roughly: distance in sRGB, weighted
+    /// toward green, on a 0..1 scale.
     fn apart(a: u32, b: u32) -> f32 {
         let (a, b) = (rgb(a), rgb(b));
         let d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -217,7 +217,7 @@ mod tests {
     }
 
     #[test]
-    fn each_voice_has_a_colour_of_its_own() {
+    fn each_voice_has_a_color_of_its_own() {
         for p in PALETTES {
             for a in 0..5 {
                 for b in a + 1..5 {

@@ -15,7 +15,7 @@
 set -euo pipefail
 
 release=false
-bump="minor"
+bump="patch"
 
 # Subjects of the commits this push adds, newest first. BEFORE is all zeros
 # on a new branch, unset on a dispatch, and after a force push names a commit
@@ -30,7 +30,7 @@ fi
 
 if [ "$EVENT" = "workflow_dispatch" ]; then
   release=true
-  bump="${INPUT_BUMP:-minor}"
+  bump="${INPUT_BUMP:-patch}"
 elif [ "$EVENT" = "push" ] && [ "$REF" = "refs/heads/main" ]; then
   # A marker counts only at the start of a subject, and the newest marked
   # commit wins. Bodies are never read.
@@ -42,8 +42,8 @@ elif [ "$EVENT" = "push" ] && [ "$REF" = "refs/heads/main" ]; then
     release=true
     case "$marker" in
       "[release:major]") bump="major" ;;
-      "[release:patch]") bump="patch" ;;
-      *)                 bump="minor" ;;
+      "[release:minor]") bump="minor" ;;
+      *)                 bump="patch" ;;
     esac
   fi
 fi

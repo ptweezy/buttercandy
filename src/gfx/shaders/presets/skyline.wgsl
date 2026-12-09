@@ -1,28 +1,28 @@
 // Skyline: the classic spectrum bars as a city at night, standing on water
 // under an aurora, with its own past receding behind it.
 //
-// The scenery is the spectrum itself, in pal() colours, and it answers no
+// The scenery is the spectrum itself, in pal() colors, and it answers no
 // voice in particular:
 //
-// - The front row is the analyser: one tower per whole tone, low notes on the
+// - The front row is the analyzer: one tower per whole tone, low notes on the
 //   left, each as tall as its band is loud, with a beacon on a spire at the
 //   peak-hold height.
 // - History. Every 8/60 s the skyline of that moment is left standing behind
-//   the live row and glides away towards the horizon as a darker, hazier row,
+//   the live row and glides away toward the horizon as a darker, hazier row,
 //   so about two and a half seconds of the spectrogram are in view at once:
 //   a riser is a ridge that slants to the right as it recedes. The haze at
 //   street level is lit where a row's towers were loud.
-// - Harmony. uHarmony turns the whole palette, so the city changes colour
+// - Harmony. uHarmony turns the whole palette, so the city changes color
 //   with the chord.
 // - Brightness and energy. The aurora climbs as the sound gets brighter
 //   (uCentroid) and fills out with uEnergy; its rays are brightest over the
 //   bands that have been loud for the last second. The water is calm in a
 //   breakdown and choppy after a drop; the stars come out when the mix thins.
 //
-// On that stage each of the five voices has one colour, one motion and one
+// On that stage each of the five voices has one color, one motion and one
 // place, and leaves no trace when it is not playing:
 //
-//   voice  what it does                         where                 colour
+//   voice  what it does                         where                 color
 //   -----  -----------------------------------  --------------------  ---------------
 //   KICK   pushes one broad ring out over the   the foreground water, voiceCol(KICK)
 //          water, bending the reflections as    from the middle of
@@ -34,10 +34,10 @@
 //          and the beacons of some treble       tops of the treble
 //          towers glint and throw a spark       towers
 //          (hatEnv)
-//   BASS   a bank of harbour light that swells  along the quay at     voiceCol(BASS)
+//   BASS   a bank of harbor light that swells   along the quay at     voiceCol(BASS)
 //          with uBassLine: longer, higher and   the foot of the low
 //          further out over the water           towers
-//   TUNE   lit windows: the columns of the      a belt of storeys     voiceCol(TUNE)
+//   TUNE   lit windows: the columns of the      a belt of stories     voiceCol(TUNE)
 //          notes that are sounding (chroma),    across the middle of
 //          faint all the way up and bright in   the city, in every
 //          a belt that glides up and down with  row
@@ -46,7 +46,7 @@
 //
 // - Silence. The idle spectrum keeps a small town lit, the aurora stays, and
 //   a slow rain rings the water. There are no hits; the quay and the windows
-//   breathe with the idle bass line and tune in the scenery's colours.
+//   breathe with the idle bass line and tune in the scenery's colors.
 // - Reactivity. The voices' envelopes already follow uReact. Beyond that,
 //   turned down, the towers swell instead of snapping and swing less far, the
 //   history glides away more slowly (so more seconds of it are in view), and
@@ -77,7 +77,7 @@ const DEPTH: f32 = 2.5;
 const PACE0: f32 = 0.6;
 const SWING0: f32 = 0.3;
 
-// The colour of the tower at bar position bx (0..BARS), `turn` further round.
+// The color of the tower at bar position bx (0..BARS), `turn` further round.
 fn tower_tint(bx: f32, turn: f32) -> vec3f {
   return pal(bx / BARS * 0.55 + uHarmony * 2.0 + turn);
 }
@@ -105,7 +105,7 @@ fn sky(p: vec2f, hy: f32, cw: f32, ar: f32, px: f32, dry: f32) -> vec3f {
   let star = sstep(1.7 * px, 0.5 * px, sd) * step(0.72, hb) * (hb - 0.72) * 3.5 * tw;
   c += pal(hb * 5.0 + hue) * star * (0.9 - 0.6 * uEnergy) * sstep(0.02, 0.3, y);
   // HATS: each hat makes a different handful of stars glint for an instant,
-  // in the hats' colour.
+  // in the hats' color.
   if (dry > 0.0) {
     var tick = 0.0;
     for (var j = 0; j < 4; j++) {
@@ -119,7 +119,7 @@ fn sky(p: vec2f, hy: f32, cw: f32, ar: f32, px: f32, dry: f32) -> vec3f {
       * (2.2 * sstep(2.2 * px, 0.6 * px, sd) + 1.4 * spike);
   }
 
-  // Aurora: a folded curtain, lit from its lower edge upwards. It hangs
+  // Aurora: a folded curtain, lit from its lower edge upward. It hangs
   // higher the brighter the sound and reaches further up the fuller the mix;
   // each ray is as bright as the band of the spectrum underneath it has been
   // over the last second, so it shows where the sound is without answering
@@ -144,7 +144,7 @@ fn sky(p: vec2f, hy: f32, cw: f32, ar: f32, px: f32, dry: f32) -> vec3f {
   c += tower_tint(bx, 0.12 + up * 0.5) * curtain * ray * glow * ends;
 
   // SNARE: a crack of light, one straight streak right across the sky
-  // through the aurora, in the snare's colour and gone at once. Each hit
+  // through the aurora, in the snare's color and gone at once. Each hit
   // lies at a slightly different height and tilt.
   if (dry > 0.0) {
     var crack = 0.0;
@@ -154,7 +154,7 @@ fn sky(p: vec2f, hy: f32, cw: f32, ar: f32, px: f32, dry: f32) -> vec3f {
       let env = snareEnv(j);
       let hs = hash22(vec2f(uSnareN - f32(j), 4.7));
       let dy = p.y - (hem + (hs.x - 0.5) * 0.08 + ((hs.y - 0.5) * 0.08 - 0.03) * p.x / ar);
-      // Brightest somewhere along its length, thinning towards the ends.
+      // Brightest somewhere along its length, thinning toward the ends.
       let dx = (p.x / ar - (hs.y - 0.5) * 0.8) / 1.1;
       crack += env * exp(-dx * dx)
         * (1.8 * exp(-dy * dy / (wl * wl)) + 0.2 * exp(-abs(dy) / 0.022) * ray);
@@ -177,7 +177,7 @@ fn scene(uv: vec2f) -> vec3f {
   let vx = (0.55 + 0.10 * sin(uTime * 0.11)) * ar;
   let width = 2.0 * ar * 0.92;
   let cw = width / BARS;
-  // Height of a storey.
+  // Height of a story.
   let fh = cw * 0.28;
   let haze_col = pal(0.62 + uHarmony * 2.0);
   // Reactivity: `pace` scales the speed of what travels or churns, and `ease`
@@ -186,7 +186,7 @@ fn scene(uv: vec2f) -> vec3f {
   let pace = mix(PACE0, 1.0, uReact);
   let ease = sstep(1.0, 0.5, uReact);
   // While idle nothing is playing, and what breathes with the idle bass line
-  // and tune does so in the scenery's colours.
+  // and tune does so in the scenery's colors.
   let bass_col = mix(voiceCol(BASS), haze_col, uIdle);
 
   // ---- The water: ripples, and the ring each kick pushes across it ----
@@ -220,8 +220,8 @@ fn scene(uv: vec2f) -> vec3f {
       let amp = kickEnv(j);
       let seed = hash21(vec2f(uKickN - f32(j), 7.3));
       let kx = (seed - 0.5) * 0.5;
-      let centre = vec2f((kx - vx) / ksg + vx, (1.0 / ksg - 1.0) * DEPTH);
-      let d = length(vec2f(gx, gz) - centre) - 2.9 * pace * age;
+      let center = vec2f((kx - vx) / ksg + vx, (1.0 / ksg - 1.0) * DEPTH);
+      let d = length(vec2f(gx, gz) - center) - 2.9 * pace * age;
       let wd = 0.09 + 0.12 * age;
       let packet = exp(-d * d / (wd * wd));
       ring += amp * packet * sin(d / wd * 2.2);
@@ -229,14 +229,14 @@ fn scene(uv: vec2f) -> vec3f {
       push += amp * (exp(-d * d / (wc * wc)) + 0.9 * packet);
     }
     // With nothing playing, a slow rain keeps the water alive: small rings
-    // in the scenery's colours.
+    // in the scenery's colors.
     for (var j = 4; j < 6; j++) {
       let tt = uTime / 2.6 + f32(j) * 0.5;
       let age = fract(tt) * 0.95;
       let seed = hash22(vec2f(floor(tt), f32(j)));
-      let centre = vec2f((seed.x - 0.5) * width, -0.15 - 0.5 * seed.y);
+      let center = vec2f((seed.x - 0.5) * width, -0.15 - 0.5 * seed.y);
       let amp = 0.6 * uIdle * exp(-age * 1.9) * sstep(0.92, 0.5, age) * sstep(0.0, mix(0.06, 0.14, ease), age);
-      let d = length(vec2f(gx, gz) - centre) - 2.7 * pace * age;
+      let d = length(vec2f(gx, gz) - center) - 2.7 * pace * age;
       let wd = 0.04 + 0.08 * age;
       let packet = exp(-d * d / (wd * wd));
       ring += amp * packet * sin(d / wd * 2.2);
@@ -345,7 +345,7 @@ fn scene(uv: vec2f) -> vec3f {
         let recent = (histRow(fs, now) + histRow(fs + SPEC_DX * 0.3, now - gap)
           + histRow(fs - SPEC_DX * 0.3, now - 2.0 * gap)) / 3.0;
         // `usual` is its level over most of a second before that, which the
-        // tower leans towards, so it swings less far. The taps are close
+        // tower leans toward, so it swings less far. The taps are close
         // enough together that a hit passes from one to the next without a
         // step, and each tower looks back from a moment of its own, so that
         // what is left of one does not come round in step along the row.
@@ -368,36 +368,36 @@ fn scene(uv: vec2f) -> vec3f {
     let a = sstep(soft, -soft, abs(lx) - hw) * sstep(soft, -soft, y - h) * sstep(0.0, 0.04, v) * fade;
     if (a > 0.001) {
       let tint = tower_tint(id + 0.5, turn);
-      // Windows: two columns, a semitone each, and a storey every fh. They
+      // Windows: two columns, a semitone each, and a story every fh. They
       // melt into an even sheen before they get too small to draw.
       let u = lx / hw;
       let side = step(0.0, u);
       let wv = y / fh;
-      let storey = floor(wv);
+      let story = floor(wv);
       let ax = soft / hw;
       let ay = soft / fh;
       let detail = sstep(0.34, 0.17, ay);
       var pane = sstep(0.36 + ax, 0.36 - ax, abs(abs(u) - 0.5))
         * sstep(0.32 + ay, 0.32 - ay, abs(fract(wv) - 0.5));
       pane = mix(0.46, pane, detail);
-      // No window in a storey the tower has not reached.
-      let built = sstep(storey + 0.7, storey + 1.1, h / fh);
-      // TUNE: a column is lit while its note sounds, in the tune's colour:
-      // faintly all the way up, and brightly in a belt of storeys whose
+      // No window in a story the tower has not reached.
+      let built = sstep(story + 0.7, story + 1.1, h / fh);
+      // TUNE: a column is lit while its note sounds, in the tune's color:
+      // faintly all the way up, and brightly in a belt of stories whose
       // height above the water glides with the pitch of the tune. A note
       // starting plucks the belt brighter. Some rooms stay dark anyway.
       // Turned down, a column comes on more gradually as its note gets
       // stronger, so it flickers less.
       let lit = sstep(mix(0.0, 0.12, uReact), mix(1.0, 0.7, uReact), chroma(i32(id) * 2 + i32(side)));
-      let rnd = hash21(vec2f(id * 2.0 + side + select(name, 0.0, k == 0) * 37.0, storey));
+      let rnd = hash21(vec2f(id * 2.0 + side + select(name, 0.0, k == 0) * 37.0, story));
       let home = mix(0.7, step(0.3, rnd), detail);
-      let belt = sstep(0.10, 0.03, abs((storey + 0.5) * fh - belt_y));
+      let belt = sstep(0.10, 0.03, abs((story + 0.5) * fh - belt_y));
       let sung = lit * tune_on * (0.28 * home + belt * mix(home, 1.0, 0.6) * (2.0 + 1.5 * pluck));
       // A few rooms are lit whatever is playing: scenery, in the tower's own
-      // colour.
+      // color.
       let late = mix(0.05, step(0.95, fract(rnd * 7.13)), detail) * 0.4;
       // (While idle nothing is playing, and the windows that breathe with
-      // the idle tune do so in the scenery's colour too.)
+      // the idle tune do so in the scenery's color too.)
       let room_col = mix(tint, vec3f(1.0), 0.25);
       let windows = built * (mix(tune_col, room_col, uIdle) * sung * mix(pane, 1.0, 0.3 * belt)
         + room_col * late * pane);
@@ -405,7 +405,7 @@ fn scene(uv: vec2f) -> vec3f {
 
       var c = vec3f(0.0);
       if (k == 0) {
-        // The live row: glass that brightens towards a hot roof line.
+        // The live row: glass that brightens toward a hot roof line.
         let g = clamp(y / max(h, 0.001), 0.0, 1.0);
         let glass = mix(1.0, 0.6 + 0.55 * pane, detail);
         c = tint * (0.04 + 0.30 * g * g) * glass + windows * 1.2 + tint * 1.8 * roof;
@@ -438,7 +438,7 @@ fn scene(uv: vec2f) -> vec3f {
       let dv = vec2f(lx, y - ph);
       let beacon = sstep(cw * 0.11 + soft, cw * 0.11 - soft, length(dv));
       // HATS: each hat makes the beacons of some treble towers glint in the
-      // hats' colour, and each of those throws a spark a little way up its
+      // hats' color, and each of those throws a spark a little way up its
       // own column: a tick, over almost before it is seen.
       var flare = 0.0;
       var spark = 0.0;
@@ -460,7 +460,7 @@ fn scene(uv: vec2f) -> vec3f {
       let ad = abs(dv) / cw;
       let glint = max(exp(-ad.x * 9.0 - ad.y * 60.0), exp(-ad.x * 60.0 - ad.y * 9.0))
         * (1.0 - sstep(0.25, 0.5, ad.x));
-      // At rest a beacon is scenery, in its tower's colour. No beacon over
+      // At rest a beacon is scenery, in its tower's color. No beacon over
       // an empty lot.
       col += trans * refl * sstep(0.02, 0.10, pv)
         * (tint * 0.12 * spire + mix(tint, vec3f(1.0), 0.3) * 1.7 * beacon
@@ -476,18 +476,18 @@ fn scene(uv: vec2f) -> vec3f {
   if (trans > 0.003) {
     let ys = abs(p.y - hy);
     let ps = vec2f(p.x + wet * rip * ys * 0.3, hy + ys * (1.0 + wet * (rip * 0.8 + ring * 0.5)));
-    // Water reflects most at a grazing angle, towards the horizon.
+    // Water reflects most at a grazing angle, toward the horizon.
     let fresnel = mix(1.0, mix(0.85, 0.3, sstep(0.0, 1.2, sg)), wet);
     col += trans * fresnel * sky(ps, hy, cw, ar, px, 1.0 - wet);
   }
   // The wavefront of a rain ring catches the light of the towers above it;
-  // the kick's ring is lit in the kick's own colour.
+  // the kick's ring is lit in the kick's own color.
   let bx0 = p.x / cw + BARS * 0.5;
   col += open_water * wet * (tower_tint(bx0, 0.0) * max(crest, 0.0) * 0.8
     + voiceCol(KICK) * max(push, 0.0) * 1.1);
 
-  // BASS: the harbour lights under the low towers. A bank of light in the
-  // bass line's colour lies along the quay there and pools on the water in
+  // BASS: the harbor lights under the low towers. A bank of light in the
+  // bass line's color lies along the quay there and pools on the water in
   // front of it; it reaches further along the quay, higher up the towers and
   // deeper into the water as the bass line swells, and is gone without it.
   let hq = p.y - floor_y;
@@ -504,9 +504,9 @@ fn scene(uv: vec2f) -> vec3f {
     let street = sstep(0.03, 0.22, stood);
     let bank = exp(-max(hq, 0.0) / (0.02 + 0.11 * uBassLine));
     let pool = exp(-max(-hq, 0.0) / (0.03 + 0.20 * uBassLine)) * (0.75 + 1.2 * rip);
-    let kerb = exp(-abs(hq) / (0.006 + 0.012 * uBassLine));
+    let curb = exp(-abs(hq) / (0.006 + 0.012 * uBassLine));
     col += bass_col * uBassLine * (1.9 - 0.9 * uBassLine) * along * street
-      * (0.36 * select(bank, pool, hq < 0.0) + 0.6 * kerb);
+      * (0.36 * select(bank, pool, hq < 0.0) + 0.6 * curb);
   }
   return col;
 }

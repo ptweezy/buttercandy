@@ -1,7 +1,7 @@
 # buttercandy
 
-Ear candy for your eyes: a music visualizer in the spirit of the old Windows
-Media Player visualizations, rebuilt on a modern GPU pipeline.
+Ear candy for your eyes: a modern music visualizer in the spirit of the old Windows
+Media Player visualizations
 
 ![The landing screen](docs/hero.jpg)
 
@@ -37,7 +37,7 @@ or a **microphone**.
   - *Synthgrid*: a neon highway through mountains made of the spectrogram.
     The sun is the kick; when the kick drops out, it goes into eclipse.
   - *Ribbon*: an oscilloscope. Every drum hit freezes the trace, which
-    peels off as a ribbon in that drum's colour.
+    peels off as a ribbon in that drum's color.
   - *Kaleido*: a tunnel of kaleidoscopes, steered by the harmony.
   - *Sprinkles*: candy under a macro lens: balls for the kick, stars for
     the snare, sugar for the hats, rods for the tune.
@@ -85,18 +85,18 @@ or a **microphone**.
     Kleinian group, out of "Indra's Pearls"). The kick runs out along the
     necklace as a wave of light, the bass glows in the heart of the biggest
     pearls, and on the snare the thread they are strung on shows.
-- **Sixteen palettes** that recolour every preset *and* the interface, from
+- **Sixteen palettes** that recolor every preset *and* the interface, from
   candy pastels to a thermal camera. Each one also assigns the five voices
-  their colours.
+  their colors.
 - **HDR pipeline**: presets render to 16-bit float with feedback buffers,
   followed by multi-scale bloom, chromatic aberration, vignette, ACES
   tonemapping and film grain.
-- **It hears five voices, and shows you which is which.** The analyser tells
+- **It hears five voices, and shows you which is which.** The analyzer tells
   the kick, the snare (or clap), the hi-hats, the bass line and the tune
   apart by their sound, not just their pitch: a snare's sizzle is not a hat,
   the click of a kick is not a snare, a plucked note is not a drum. Every
   preset then answers each voice in the same three ways at once: its own
-  colour from the palette, its own kind of motion (a kick is a slow heavy
+  color from the palette, its own kind of motion (a kick is a slow heavy
   push, a snare a crack, hats a sparkle, bass a swell, the tune a glide) and
   its own place in the picture. Learn it in one preset and it holds in all
   of them. A key (`K`) shows what is being heard.
@@ -109,7 +109,7 @@ or a **microphone**.
   vector icons; system fonts with full Unicode fallback. It fades out when
   you stop moving the mouse.
 - **A logo drawn in code**: a wrapped sweet in the shape of a stick of butter,
-  lettering included, rasterised from signed distances at whatever size it is
+  lettering included, rasterized from signed distances at whatever size it is
   needed (`src/ui/logo.rs`).
 - **Headless rendering**: render any preset to a PNG with no window or audio
   device (handy for wallpapers, and how the visuals are tested).
@@ -130,7 +130,7 @@ ready-made build, with a `SHA256SUMS` file to check it against:
 | System | Download | Then |
 | --- | --- | --- |
 | Windows, x64 or ARM64 | `buttercandy-windows-amd64.exe` or `-arm64.exe` | Run it; there is nothing to install. |
-| macOS 14.2 or newer, Apple silicon or Intel | `buttercandy-macos-universal.dmg` | Open it and drag buttercandy to Applications. |
+| macOS 11 or newer, Apple silicon or Intel | `buttercandy-macos-universal.dmg` | Open it and drag buttercandy to Applications. Capturing system audio needs macOS 14.6 or newer. |
 | Linux, x64 or ARM64 | `buttercandy-linux-amd64.tar.gz` or `-arm64.tar.gz` | Unpack, then run `./buttercandy --install-desktop` once (see below). Needs a Vulkan driver and glibc 2.39 or newer. |
 
 On a Mac, Homebrew installs the same app:
@@ -150,8 +150,11 @@ it, and puts it in place of the copy you have. The next time you open
 buttercandy it is the new version; until then the one that is running carries
 on undisturbed, and a note says what is waiting. That holds however you
 installed it: saved or unpacked anywhere you can write to, dragged to
-Applications, or with the Homebrew cask (which leaves updates to the app, so
-`brew upgrade` does not fight it).
+Applications, or with the Homebrew cask.
+
+With the cask, `brew upgrade` works too, and the two never undo each other:
+Homebrew reads the version of the app you have, upgrades it if it is behind,
+and leaves it be if buttercandy has already updated itself.
 
 A copy a package manager owns (Scoop, winget, a Linux distribution, Nix) is
 left to the package manager, and buttercandy only says which command updates
@@ -218,7 +221,7 @@ some music on and it moves. Pick another source from the dock, or:
 | `G` | Next genre of presets |
 | `[` `]` | Previous / next palette |
 | `-` `=` | React less / more to the music |
-| `K` | Show the key: which voice is which colour, and what is playing |
+| `K` | Show the key: which voice is which color, and what is playing |
 | `C` | Auto-cycle presets |
 | `↑` `↓` | Volume |
 | `N` `B` | Next / previous track |
@@ -255,6 +258,9 @@ moves either slider one step at a time.
 
 - **Windows**: WASAPI loopback of the default output device.
 - **macOS 14.6+**: CoreAudio process taps (the system will ask for permission).
+  On older versions buttercandy cannot capture it, so *System audio* is
+  dimmed there and says what it needs; files, the demo track and the
+  microphone all work.
 - **Linux**: the monitor source of the default output, found through the
   sound server (PulseAudio, or PipeWire's PulseAudio service). Without one,
   buttercandy opens the default input instead; point that at your output's
@@ -273,7 +279,7 @@ buttercandy [options] [files or folders...]
   --volume <0..1>      playback volume
   --target-fps <n>     hold the picture to n frames a second
   --fullscreen         start fullscreen
-  --license            print the licence and the third-party notices
+  --license            print the license and the third-party notices
   --update             check for a newer release now, install it, and exit
 ```
 
@@ -284,14 +290,17 @@ cargo run --release -- --shot wallpaper.png --preset synthgrid --palette synthwa
 ```
 
 `--ui <state>` also draws the interface (`hero`, `demo`, `player`, `queue`,
-`palette`, `settings`, `help`, `drop`), `--skip` and `--seconds` choose the
+`palette`, `settings`, `help`, `drop`), `--oldest` draws it as the oldest
+system buttercandy runs on has it, `--skip` and `--seconds` choose the
 moment, and `--silent` renders the idle animation. `--sheet 3x2 --every 0.8`
 saves a contact sheet of successive frames, `--sheet palettes` the same
 moment in every palette and `--sheet presets` in every preset of the chosen
 preset's genre; a name ending
 in `.jpg` saves a JPEG. `--logo-sheet logo.png` saves the logo at every size
 it is used, and `--icon icon.png --size 512x512` the app icon alone (`--tile`
-puts it on the rounded tile of the macOS icon).
+puts it on the rounded tile of the macOS icon). `--dmg-background bg.png`
+saves the picture behind the macOS disk image's window (`--scale 2` for the
+Retina copy), laid out by [packaging/macos/dmg.json](packaging/macos/dmg.json).
 `buttercandy --help` lists everything.
 
 ## How it works
@@ -333,20 +342,20 @@ through atomics-backed ring buffers (`src/audio/ring.rs`).
 A preset is one WGSL file defining
 
 ```wgsl
-fn scene(uv: vec2f) -> vec3f   // linear HDR colour; values above 1 bloom
+fn scene(uv: vec2f) -> vec3f   // linear HDR color; values above 1 bloom
 ```
 
 `src/gfx/shaders/preset_header.wgsl` documents what it can use, and the
-contract every preset follows: **the five voices**. Each voice has a colour
+contract every preset follows: **the five voices**. Each voice has a color
 (`voiceCol(KICK)`), a motion (`kickEnv(k)`, `snareEnv(k)`, `hatEnv(k)`,
 `noteEnv(k)`, `uBassLine`, `uPitch`) and a place, and whatever a voice sets
-off is drawn in its colour, with its motion, in its place. `pal(t)` is for
+off is drawn in its color, with its motion, in its place. `pal(t)` is for
 the scenery. Also there:
 
 - the sound as pictures: `spec(x)`, `wave(x)`, `peak(x)`, the spectrogram via
   `histRow(x, row)`, and `chroma(i)` for the twelve pitch classes;
 - per hit of each drum voice: a count to seed randomness, the ages of the
-  last four hits (so a ripple knows how far it has travelled, and the one
+  last four hits (so a ripple knows how far it has traveled, and the one
   before it fades out rather than vanishing) and how hard each was;
 - slow, structural signals for the scenery: `uEnergy` (breakdown or full),
   `uCentroid` (brightness), `uHarmony` (where the chord sits);
@@ -407,14 +416,16 @@ Every push and pull request is formatted, linted, tested and built into the
 same downloads a release ships. A release is that run plus a tag and a GitHub
 Release, and happens only when:
 
-- a commit pushed to `main` has a subject starting with `[release]`,
-  `[release:patch]`, `[release:minor]` or `[release:major]`, or
+- a commit pushed to `main` has a subject starting with `[release]` or
+  `[release:patch]` (both make a patch release), `[release:minor]` or
+  `[release:major]`, or
 - the workflow is run by hand, with a bump level or an exact version.
 
 The version is counted from the latest tag (tags are bare `X.Y.Z`) and stamped
 into the build, so `buttercandy --version` on a release reports its tag; the
-version in `Cargo.toml` is only what a local build reports. A `## X.Y.Z`
-section in a `HISTORY.md`, if there is one, leads the release notes. Signing
+version in `Cargo.toml` is only what a local build reports. The release notes
+start with the version's `## X.Y.Z` section of [HISTORY.md](HISTORY.md), so
+write it before releasing, and end with the notes GitHub generates. Signing
 is optional: the header of the workflow lists the secrets that turn it on.
 
 A release becomes an update for the copies already installed by carrying a
@@ -440,7 +451,7 @@ Contributions are welcome. buttercandy has a single owner, so anything
 contributed is assigned to Parker Loflin; [CONTRIBUTING.md](CONTRIBUTING.md)
 has the terms and how to send a change.
 
-## Licence
+## License
 
 Copyright (C) 2026 Parker Loflin.
 
@@ -453,7 +464,7 @@ for the full text.
 
 In short: you may use, study, share and change it, but anything you
 distribute that is built from it, or offer to others over a network, has to
-be released under the same licence with its source. To use it on other terms,
+be released under the same license with its source. To use it on other terms,
 ask the owner.
 
 [THIRD-PARTY.md](THIRD-PARTY.md) credits the few pieces adapted from other

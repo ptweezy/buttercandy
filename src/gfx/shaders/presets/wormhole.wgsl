@@ -6,15 +6,15 @@
 // the far end; what you heard four seconds ago is the ring rushing past your
 // ears.
 //
-// The five voices (see preset_header.wgsl). Each has its own colour, its own
+// The five voices (see preset_header.wgsl). Each has its own color, its own
 // kind of motion and its own place, and leaves no trace when it is not
 // playing:
 //
-//   voice  what it does                                 where                     colour
+//   voice  what it does                                 where                     color
 //   -----  -------------------------------------------  ------------------------  ---------------
 //   KICK   a ridge squeezes the whole tube and runs     a ring round the whole    voiceCol(KICK)
 //          away down it: a line of light on its         tube, from just inside
-//          crest, and the tiles and lattice it          the frame towards the
+//          crest, and the tiles and lattice it          the frame toward the
 //          passes lit. kickEnv: it swells in heavily    middle: the biggest
 //          and lets go slowly as it recedes.            thing in the picture
 //   SNARE  a crack: one seam of the tube splits along   one straight line right   voiceCol(SNARE)
@@ -36,15 +36,15 @@
 //          light (noteEnv), and the whole flower
 //          grows as the tune climbs (uPitch).
 //
-// The scenery, there whoever is playing, in pal() colours and never flashing:
+// The scenery, there whoever is playing, in pal() colors and never flashing:
 //
 // - The tiles are the spectrogram. Around the tube they run bass -> treble ->
 //   bass, twice. A loud tile glows and LIFTS off the wall; where a sound
 //   starts (louder than the ring before it) the tile is hotter. Up close each
 //   tile shows where in its band the sound sits.
-// - Harmony: every ring is coloured by the chord that was sounding when it
+// - Harmony: every ring is colored by the chord that was sounding when it
 //   was born, read from its own row of the spectrogram (circle of fifths,
-//   steadied by uHarmony). A chord change is a band of new colour that
+//   steadied by uHarmony). A chord change is a band of new color that
 //   travels from the far end to the camera.
 // - Brightness (uCentroid): the twist. A bass-heavy mix runs straight; a
 //   bright one, or a riser, winds the tiles into a helix.
@@ -55,7 +55,7 @@
 // - Silence (uIdle): the ambient spectrum tiles the walls and there are no
 //   drums at all. The seams of the nearest rings and the flower still
 //   breathe with the drifting uBassLine, uTune and uPitch, but in scenery
-//   colours.
+//   colors.
 // - Reactivity (uReact): turned down, the flight slows, the twist relaxes,
 //   the kick's ridge runs slower, the bass moves the tube less and the light
 //   of the bass and the tune is fainter. The shared envelopes do the rest.
@@ -64,7 +64,7 @@
 // squeezed tube; then the rings the ray crossed on the way down are walked
 // front to back, each tile a box with analytic coverage, so the relief has
 // true parallax and occlusion and every edge is anti-aliased. Geometry comes
-// only from float uniforms; the 8-bit textures set brightness, colour and
+// only from float uniforms; the 8-bit textures set brightness, color and
 // (per tile, a constant) height.
 
 const K_SYM: f32 = 2.0;          // the spectrum repeats this many times around
@@ -110,7 +110,7 @@ const TWIST_LO: f32 = 0.15;      // how far brightness winds the tiles
 // flight is slower. Set at the top of scene().
 var<private> gRows: f32;
 
-// The centre line of the tube in world space, and its derivative.
+// The center line of the tube in world space, and its derivative.
 fn tubeC(w: f32) -> vec2f {
   return 1.4 * vec2f(sin(0.11 * w), cos(0.085 * w + 1.0))
        + 0.22 * vec2f(sin(0.29 * w + 2.0), sin(0.345 * w));
@@ -496,14 +496,14 @@ fn scene(uv: vec2f) -> vec3f {
   // picture, and reach further in the more bass there is. (The seams run the
   // way the tube flies, so they stand still as the tiles rush by: a glow, not
   // a flicker.) ---------------------------------------------------------------
-  let rho = length(p * FOCAL * vec2f(uRes.y / uRes.x, 1.0));   // 0 centre, 1 the edge
+  let rho = length(p * FOCAL * vec2f(uRes.y / uRes.x, 1.0));   // 0 center, 1 the edge
   let bIn = mix(0.12, 0.45, bass);
   let dB = (0.5 - abs(fract(cellAt(th + spin + tau * zw)) - 0.5)) * cellW;
   let wb = max(0.007, fT * cellW);
   let bassL = shine * bass * sstep(1.0 - bIn, 1.0 - 0.3 * bIn, rho)
             * (0.22 * exp(-dB * dB / (wb * wb)) * min(1.0, 0.007 / wb) + 0.02 * exp(-dB / 0.03) + 0.012);
 
-  // ---- colour ---------------------------------------------------------------
+  // ---- color ---------------------------------------------------------------
   let hue = ringHue(ringF) * 2.0;
   let tc = (cellF + 0.5) / N_AROUND * 0.35 + hue;
   let tint = pal(tc);
@@ -512,7 +512,7 @@ fn scene(uv: vec2f) -> vec3f {
   // is scenery.
   let bassC = mix(voiceCol(BASS), pal(tc + 0.5), uIdle);
   let tuneC = mix(voiceCol(TUNE), farC, uIdle);
-  // Dim tiles take a deeper shade of their colour, so they never go muddy.
+  // Dim tiles take a deeper shade of their color, so they never go muddy.
   var col = pow(tint, vec3f(1.0 + 2.2 * (1.0 - sstep(0.0, 0.55, accE)))) * accE;
   col += farC * accR * sun * 0.22;
   col += pal(tc + 0.5) * groutC;

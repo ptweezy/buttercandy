@@ -432,7 +432,7 @@ mod tests {
         File::create(path).unwrap().write_all(&bytes).unwrap();
     }
 
-    /// Stand in for the audio callback: honour flush requests, pull samples.
+    /// Stand in for the audio callback: honor flush requests, pull samples.
     fn pull(shared: &PlayerShared, out: &mut [f32]) -> usize {
         if shared.flush.load(Ordering::Acquire) {
             shared.ring.clear();

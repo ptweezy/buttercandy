@@ -1,7 +1,7 @@
 // Sugarplum: a tree that branches the way sound does.
 //
 // An octave is a doubling, and so is a fork. The trunk carries the lowest
-// octave the analyser hears (30 to 60 Hz); it forks into two boughs that share
+// octave the analyzer hears (30 to 60 Hz); it forks into two boughs that share
 // the next (60 to 120 Hz), they fork into four, and so on up: nine forks, nine
 // octaves, 512 twig tips for the top of the spectrum. Each branch carries its
 // own slice of its octave, low notes to one side and high to the other, and
@@ -15,10 +15,10 @@
 //   crown, and a chord lights as many sectors as it has notes.
 // - The bass line plays the root of the chord: it is the roots.
 //
-// The five voices (see preset_header.wgsl). Each has one colour, one kind of
+// The five voices (see preset_header.wgsl). Each has one color, one kind of
 // motion and one place, and leaves no trace when it is not playing.
 //
-//   voice  what it does                          where                 colour
+//   voice  what it does                          where                 color
 //   -----  ------------------------------------  --------------------  ---------------
 //   KICK   A pulse of light rises from the foot  The trunk and the     voiceCol(KICK)
 //          of the trunk and divides at every     great boughs, from
@@ -51,26 +51,26 @@
 //          the scale: each draws itself, star    clock face.
 //          to star, while its note sounds.
 //
-// What is there whoever is playing is scenery, in pal() colours and slow:
+// What is there whoever is playing is scenery, in pal() colors and slow:
 //
 //   spectrum   The sap. Every branch is a bundle of strands, one for each
 //              branch it will become, and each strand glows as its slice of
 //              the spectrum has been loud over the last quarter second. The
-//              strands are coloured by where they sit in the octave, so the
-//              trunk is every colour and a twig is one.
+//              strands are colored by where they sit in the octave, so the
+//              trunk is every color and a twig is one.
 //   energy     The season. In a breakdown the blossom closes and dims; as the
 //              music fills out the tree comes into bloom, and more petals fall.
 //   treble     The air in the top of the crown stirs the blossom there.
-//   harmony    Slides the palette: the blossom changes colour with the chord.
+//   harmony    Slides the palette: the blossom changes color with the chord.
 //   loudness   How hard the wind blows through the crown (uPhase).
 //   silence    The tree still sways and sheds petals, the plums and the roots
-//              follow the idle tune and bass line in palette colours, and
+//              follow the idle tune and bass line in palette colors, and
 //              every few seconds a slow pulse of its own climbs the trunk.
 //   uReact     The voices' envelopes already carry it. Turned down, the wind,
 //              the falling petals, the turning of the tree and the rising
 //              pulse all slow too.
 //
-// The night sky, the hills, the mist and the soil are the darkest colour the
+// The night sky, the hills, the mist and the soil are the darkest color the
 // palette has, whatever the harmony.
 //
 // How it is drawn. The tree is a real one, in three dimensions, turning
@@ -97,7 +97,7 @@ const T0B: f32 = 1.0;
 const TA: f32 = 0.42;
 const TB: f32 = 0.84;
 const TJ: f32 = 0.32;
-// Low branches are drawn up towards the light; twigs hang.
+// Low branches are drawn up toward the light; twigs hang.
 const UP0: f32 = 0.07;
 const UPS: f32 = 0.036;
 // KICK: how much wider every fork opens at the top of a kick's push.
@@ -108,7 +108,7 @@ const SWAY: f32 = 0.04;
 // Length of a branch at each level, the trunk first.
 const LEN: array<f32, 10> = array<f32, 10>(0.2150, 0.2750, 0.2500, 0.2000, 0.1550, 0.1150, 0.0850, 0.0630, 0.0470, 0.0350);
 // The sphere that holds everything growing from a branch of each level: how
-// far its centre is along the branch's chord, and its radius.
+// far its center is along the branch's chord, and its radius.
 const CTR: array<f32, 10> = array<f32, 10>(0.6987, 0.7150, 0.4500, 0.3900, 0.2790, 0.1898, 0.1275, 0.0788, 0.0447, 0.0193);
 const RAD: array<f32, 10> = array<f32, 10>(1.0808, 0.8252, 0.6174, 0.4599, 0.3095, 0.2016, 0.1372, 0.0855, 0.0492, 0.0220);
 // Room round that sphere for what is drawn off the branches: their own
@@ -207,7 +207,7 @@ fn nearness(z: f32) -> f32 {
   return sstep(-0.65, 0.65, z);
 }
 
-// One blossom, as light. q: from its centre. h: its own random word. xs, n:
+// One blossom, as light. q: from its center. h: its own random word. xs, n:
 // the place in the octave, and the octave, of the twig it grows on.
 fn blossom(q: vec2f, h: u32, xs: f32, n: f32, z: f32) -> vec3f {
   let dd = dot(q, q);
@@ -439,7 +439,7 @@ fn walk(p: vec2f, roots: bool) -> Light {
           let r = sqrt(dd) / rp;
           let ball = sstep(1.0, 1.0 - 2.0 * gPx / rp, r);
           let shade = sqrt(max(1.0 - r * r, 0.0));
-          // Scenery: dim glass in the colour of its note, with a rim and a
+          // Scenery: dim glass in the color of its note, with a rim and a
           // glint.
           let gl = q / rp - vec2f(-0.35, 0.4);
           var c = pal(gHue + xs) * (0.035 + 0.06 * (1.0 - shade) + 0.3 * exp(-dot(gl, gl) * 14.0)) * ball;
@@ -524,7 +524,7 @@ fn ground(x: f32, swell: f32) -> f32 {
   return GROUND + (0.007 * sin(x * 3.1 + 1.0) + 0.004 * sin(x * 7.3)) * out + 0.010 * swell;
 }
 
-// The deepest colour the palette has: the night, whatever the harmony.
+// The deepest color the palette has: the night, whatever the harmony.
 fn deep() -> vec3f {
   var sum = vec4f(0.0);
   for (var i = 0; i < 6; i++) {
@@ -545,7 +545,7 @@ fn deep() -> vec3f {
 // along the figure, and as the note stops the lines draw back and are gone.
 // So a chord is as many constellations as it has notes, a note held from one
 // chord to the next stays where it is, and a scale goes round the sky. They
-// are the notes that light the plums, in the same colour, and a note starting
+// are the notes that light the plums, in the same color, and a note starting
 // plucks them brighter in the same way.
 //
 // The stars they are drawn through are scenery, and always there: brighter
@@ -611,7 +611,7 @@ fn figure(p: vec2f, q: vec2f) -> vec2f {
   if (amt <= 0.0) {
     return vec2f(0.0);
   }
-  // The figure: from one star of its patch to a neighbour, holding its course
+  // The figure: from one star of its patch to a neighbor, holding its course
   // or turning, never to a star it has been to. The same every time.
   let hn = hash22(vec2f(note * 3.17 + 1.3, 41.0));
   var at = floor(hash22(vec2f(note, 7.7)) * 2.999);
@@ -680,7 +680,7 @@ fn sky(p: vec2f, night: vec3f) -> vec3f {
   let up = sstep(GROUND, 1.0, p.y);
   // Night: lighter low down, deepening upward.
   var c = night * mix(0.05, 0.014, pow(up, 0.55));
-  // Stars, fewer and fainter towards the tree's own glow: a dust of faint
+  // Stars, fewer and fainter toward the tree's own glow: a dust of faint
   // ones, and the brighter ones the constellations are drawn through.
   let g = p * 30.0;
   let id = floor(g);
@@ -821,7 +821,7 @@ fn scene(uv: vec2f) -> vec3f {
     col = soil * (1.0 - tree.cover) + tree.body + tree.add;
   }
   // The surface: a hairline, brightest under the tree and never quite a
-  // voice's colour (scenery).
+  // voice's color (scenery).
   let dy = abs(p.y - gy);
   let line = exp(-dy / (1.2 * gPx));
   let lc = pal(gHue + 0.45);
