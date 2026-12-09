@@ -1,5 +1,23 @@
 # History
 
+## 1.0.2
+
+- A third genre, the Diagrams: five presets in which where a thing is in the picture is a measurement of it, so the music can be read off the screen as well as felt.
+  - Groove draws the beat as a spiral, one turn a bar, with every hit where it fell in the bar.
+  - Tonnetz draws the harmony on the neo-Riemannian lattice: the chord sounding, the path the progression takes, and the key.
+  - Loom weaves the partials of the sound into cloth, the tune and the bass as the warp and the drums as the weft.
+  - Soundstage shows where each sound is between the speakers, pitch by pitch.
+  - Refrain draws the shape of the song so far as arches joining each stretch of it to its returns.
+- The analyzer hears more: the tempo, the beat and which beat of the bar it is; the chord and the key; and the stereo image, how wide it is, which way it leans, and where each pitch sits.
+- A fourth genre, Liquidic, of presets that keep a record of the song: each voice works one tool of a real craft, and what it leaves stays until what is played next pushes it aside.
+  - Taffy is now Suminagashi, after the Japanese art of floating ink, and moves in from the Classics.
+  - Light Show presses colored oil between glass dishes on an overhead projector.
+  - Ink Drop sends glowing ink down through a tall tank of water in vortex rings.
+  - Watercolor paints with a harmonograph, a brush for each voice, on paper that stays wet for a while.
+- Clicking the B in the top-left corner stops what is playing and goes back to the landing screen. The queue stays, so Space plays it again.
+- Check now, on the version line in the settings, looks for a new release at once and says what it found, whether *Update automatically* is on or not.
+- The genre button opens a list of the genres, so that any genre is one click away instead of a trip around all of them. `G` still steps to the next genre. Liquidic now comes first, and the Classics last.
+
 ## 1.0.1
 
 - buttercandy runs on macOS 11 and later; 1.0.0 needed macOS 14.2. Capturing system audio needs macOS 14.6 or newer: on an older Mac the System audio card stays in place, dimmed, saying what it needs, while music files, the demo track and the microphone all work.

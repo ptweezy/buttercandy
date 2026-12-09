@@ -5,6 +5,8 @@
 pub mod analysis;
 pub mod demo;
 mod fft;
+pub mod grid;
+pub mod harmony;
 pub mod player;
 mod resample;
 pub mod ring;

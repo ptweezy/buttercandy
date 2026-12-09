@@ -3,14 +3,21 @@
 Ear candy for your eyes: a modern music visualizer in the spirit of the old Windows
 Media Player visualizations
 
+**Download for [Windows][windows-amd64], [macOS][macos] or [Linux][linux-amd64].**
+ARM64 builds and setup steps are under [Installing](#installing).
+
 ![The landing screen](docs/hero.jpg)
 
 It visualizes **whatever your computer is playing**, **your own music files**,
 or a **microphone**.
 
-![The ten Classics](docs/presets.jpg)
+![The four Liquidic presets](docs/liquidic.jpg)
 
 ![The seven Fractals](docs/fractals.jpg)
+
+![The five Diagrams](docs/diagrams.jpg)
+
+![The nine Classics](docs/presets.jpg)
 
 ## Features
 
@@ -21,32 +28,43 @@ or a **microphone**.
     more, with a queue, seeking, tags and cover art. Drop files or folders on
     the window.
   - *Microphone / line-in*.
-  - Plus a built-in generative **demo track**, so there is something to watch
-    with zero setup.
-- **Seventeen presets** that show what the music is doing, not just how loud
-  it is, in two genres: the ten *Classics* and the *Fractals*. Presets
-  cross-dissolve, and can auto-cycle on the beat within their genre.
-  - *Taffy*: ink marbling. The kick drops ink that shoves the rest into
-    rings, the snare drags a stylus through it, the bass is a tide.
-  - *Skyline*: the spectrum as a city on water. The kick rings the water,
-    the snare streaks the sky, the tune lights the windows.
-  - *Corona*: a star. The kick is its shock wave, the snare a jet, the tune
-    its prominences.
-  - *Wormhole*: a winding tunnel tiled with the spectrogram. The kick
-    squeezes it, the snare splits a seam, the tune flowers at the far end.
-  - *Synthgrid*: a neon highway through mountains made of the spectrogram.
-    The sun is the kick; when the kick drops out, it goes into eclipse.
-  - *Ribbon*: an oscilloscope. Every drum hit freezes the trace, which
-    peels off as a ribbon in that drum's color.
-  - *Kaleido*: a tunnel of kaleidoscopes, steered by the harmony.
-  - *Sprinkles*: candy under a macro lens: balls for the kick, stars for
-    the snare, sugar for the hats, rods for the tune.
-  - *Gumdrop*: a sugared jelly on a mirror. The kick squashes it, the snare
-    sweeps a sheet of light across it, the bass pools under it.
-  - *Sugarplum*: a tree that forks once for every octave, so low notes are
-    the trunk and high notes the twigs. The kick climbs it, the snare cracks
-    a bough, the bass line lights the roots, and the tune ripens the fruit
-    and draws a constellation in the sky for each note it sounds.
+- **Twenty-five presets** that show what the music is doing, not just how
+  loud it is, in four genres: the *Liquidic* presets, the *Fractals*, the
+  *Diagrams* and the nine *Classics*. Presets cross-dissolve, and can
+  auto-cycle on the beat within their genre.
+- **The Liquidic presets** keep a record of the song. Each voice works one
+  tool of a real craft, and what it leaves stays in the picture until what
+  is played next pushes it aside.
+  - *Suminagashi*: floating ink, the Japanese art of marbling. The kick
+    drops ink that shoves the rest into rings, the snare drags a stylus
+    through it, the bass is a tide.
+  - *Light Show*: a 1960s liquid light show, colored oil pressed between
+    glass dishes on an overhead projector and thrown up on a dark wall.
+    The kick brings the top dish down and squeezes in a cell of its oil
+    that shoves the rest into rings; the snare tears the oil open along a
+    straight crack, the hats flick beads of oil along the top, the bass
+    pools heavy dyed water along the bottom, and the tune trails a thread
+    of dye at the height of its pitch. Surface tension keeps every body of
+    oil round and apart, so the wall is a record of who played.
+  - *Ink Drop*: fluorescent ink in a tall tank of water, seen through the
+    glass. The kick bursts a drop that rolls up into a sinking vortex ring,
+    banded by the chord, and drops at one spot leapfrog through each other;
+    the snare slashes a rod through the water and leaves a row of curls;
+    the hats spray droplets under the surface; the bass pools syrup on the
+    floor; the tune draws a thread that spreads along its layer. Left alone,
+    the ink settles into strata.
+  - *Watercolor*: a harmonograph, the pendulum drawing machine, with a
+    brush for each voice, painting on cold-pressed paper pinned to a
+    board under a desk lamp. The kick swings the big pendulum out and
+    back once a beat, so each kick lands on the tip of a petal and the
+    flower goes round once every four bars. The bass loops round the
+    rim, the hats spatter droplets along the top, and the snare flicks
+    a loaded brush across it all. The tune swings two pendulums at the
+    ratio of its interval: a fifth paints a clean closed figure, a
+    semitone a knot. The paint is a film of water that flows: it beads
+    along the foot of a stroke and now and then runs down the board,
+    blooms where wet meets damp, dries with a dark rim, settles into the
+    grain, and fades slowly.
 - **The Fractals** fall inward for ever, and put the voices at the scales
   they live at: the kick on the biggest things in the picture, the hats on
   the finest, the tune on a band of scales that slides with its pitch.
@@ -85,6 +103,52 @@ or a **microphone**.
     Kleinian group, out of "Indra's Pearls"). The kick runs out along the
     necklace as a wave of light, the bass glows in the heart of the biggest
     pearls, and on the snare the thread they are strung on shows.
+- **The Diagrams** draw the music as a figure you can read: where a thing is
+  in the picture is a measurement of it, and the voices keep their colors
+  and motions on top. When there is nothing to measure (no beat to find, no
+  chord to name), the paper fades.
+  - *Groove*: the beat as a spiral, one turn a bar, the downbeat at twelve
+    o'clock. Every hit is set down where it fell in the bar, so swing and a
+    rushing snare show, and last bar is drawn ahead of the hand as a ghost
+    to play against.
+  - *Tonnetz*: the harmony on the neo-Riemannian lattice, where every
+    triangle is a major or minor chord and neighbors share two notes. The
+    chord sounding is a pane of light, the progression a path across the
+    lattice, and the key's six chords are shaded.
+  - *Loom*: the partials of the sound followed from moment to moment and
+    woven into cloth that runs past a reed: each note of the tune and the
+    bass is a warp thread at its pitch, with its overtones above it, and the
+    drums are the weft. What has no pitch is plain thread.
+  - *Soundstage*: where each sound is between the speakers. The listener
+    sits at the bottom, facing up, and each pitch is drawn where its sound
+    comes from: a point for a sound in one place, a haze for one that comes
+    from everywhere.
+  - *Refrain*: the shape of the song so far, as the stretches of it that
+    come back (after Martin Wattenberg's "The Shape of Song"). Each is
+    joined to its return by an arch, so a chorus heard three times is
+    joined three ways and a loop is a chain of arches; under the line, a
+    lane for each voice shows what it did.
+- **The Classics** are the scenes buttercandy began with: in each one, every
+  voice of the music has something of its own to move.
+  - *Skyline*: the spectrum as a city on water. The kick rings the water,
+    the snare streaks the sky, the tune lights the windows.
+  - *Corona*: a star. The kick is its shock wave, the snare a jet, the tune
+    its prominences.
+  - *Wormhole*: a winding tunnel tiled with the spectrogram. The kick
+    squeezes it, the snare splits a seam, the tune flowers at the far end.
+  - *Synthgrid*: a neon highway through mountains made of the spectrogram.
+    The sun is the kick; when the kick drops out, it goes into eclipse.
+  - *Ribbon*: an oscilloscope. Every drum hit freezes the trace, which
+    peels off as a ribbon in that drum's color.
+  - *Kaleido*: a tunnel of kaleidoscopes, steered by the harmony.
+  - *Sprinkles*: candy under a macro lens: balls for the kick, stars for
+    the snare, sugar for the hats, rods for the tune.
+  - *Gumdrop*: a sugared jelly on a mirror. The kick squashes it, the snare
+    sweeps a sheet of light across it, the bass pools under it.
+  - *Sugarplum*: a tree that forks once for every octave, so low notes are
+    the trunk and high notes the twigs. The kick climbs it, the snare cracks
+    a bough, the bass line lights the roots, and the tune ripens the fruit
+    and draws a constellation in the sky for each note it sounds.
 - **Sixteen palettes** that recolor every preset *and* the interface, from
   candy pastels to a thermal camera. Each one also assigns the five voices
   their colors.
@@ -103,7 +167,9 @@ or a **microphone**.
 - **Audio analysis** underneath: log-frequency spectrum with automatic gain,
   peak hold, band energies and a scrolling spectrogram; spectral-flux onsets
   classified by the shape of the new sound; spectral centroid; chroma
-  (energy per pitch class) and the harmony's place on the circle of fifths.
+  (energy per pitch class) and the harmony's place on the circle of fifths;
+  the tempo, the beat and the bar it falls in; the chord and the key; and
+  where each pitch sits between the speakers, and how sharply.
 - **Custom interface**: every panel, icon and glyph is drawn by one shader:
   liquid glass that refracts the visuals behind it, with lit, bevelled edges;
   vector icons; system fonts with full Unicode fallback. It fades out when
@@ -114,7 +180,7 @@ or a **microphone**.
 - **Headless rendering**: render any preset to a PNG with no window or audio
   device (handy for wallpapers, and how the visuals are tested).
 
-![Each voice of the demo track played alone through Taffy](docs/voices.jpg)
+![Each voice of the demo track played alone through Suminagashi](docs/voices.jpg)
 
 *One column per voice, each playing alone: kick, snare, hats, bass line, tune.*
 
@@ -129,9 +195,15 @@ ready-made build, with a `SHA256SUMS` file to check it against:
 
 | System | Download | Then |
 | --- | --- | --- |
-| Windows, x64 or ARM64 | `buttercandy-windows-amd64.exe` or `-arm64.exe` | Run it; there is nothing to install. |
-| macOS 11 or newer, Apple silicon or Intel | `buttercandy-macos-universal.dmg` | Open it and drag buttercandy to Applications. Capturing system audio needs macOS 14.6 or newer. |
-| Linux, x64 or ARM64 | `buttercandy-linux-amd64.tar.gz` or `-arm64.tar.gz` | Unpack, then run `./buttercandy --install-desktop` once (see below). Needs a Vulkan driver and glibc 2.39 or newer. |
+| Windows, x64 or ARM64 | [`buttercandy-windows-amd64.exe`][windows-amd64] or [`-arm64.exe`][windows-arm64] | Run it; there is nothing to install. |
+| macOS 11 or newer, Apple silicon or Intel | [`buttercandy-macos-universal.dmg`][macos] | Open it and drag buttercandy to Applications. Capturing system audio needs macOS 14.6 or newer. |
+| Linux, x64 or ARM64 | [`buttercandy-linux-amd64.tar.gz`][linux-amd64] or [`-arm64.tar.gz`][linux-arm64] | Unpack, then run `./buttercandy --install-desktop` once (see below). Needs a Vulkan driver and glibc 2.39 or newer. |
+
+[windows-amd64]: https://github.com/ptweezy/buttercandy/releases/latest/download/buttercandy-windows-amd64.exe
+[windows-arm64]: https://github.com/ptweezy/buttercandy/releases/latest/download/buttercandy-windows-arm64.exe
+[macos]: https://github.com/ptweezy/buttercandy/releases/latest/download/buttercandy-macos-universal.dmg
+[linux-amd64]: https://github.com/ptweezy/buttercandy/releases/latest/download/buttercandy-linux-amd64.tar.gz
+[linux-arm64]: https://github.com/ptweezy/buttercandy/releases/latest/download/buttercandy-linux-arm64.tar.gz
 
 On a Mac, Homebrew installs the same app:
 
@@ -169,9 +241,9 @@ suite approves for signing software. buttercandy installs nothing that key did
 not sign, nothing whose digest does not match the list, and no program that
 does not start and report the version it should. The check
 sends GitHub nothing but buttercandy's version and the system it runs on.
-*Update automatically* in the settings turns it off, and
-`buttercandy --update` checks at once. Builds you make yourself never update
-themselves.
+*Update automatically* in the settings turns it off. *Check now*, on the
+version line under it, checks at once whether it is on or not, as does
+`buttercandy --update`. Builds you make yourself never update themselves.
 
 ## Building
 
@@ -211,7 +283,9 @@ own `~/.local/share`; `--uninstall-desktop` removes it.
 ## Using it
 
 buttercandy starts out listening to whatever your computer is playing: put
-some music on and it moves. Pick another source from the dock, or:
+some music on and it moves. Pick another source from the dock, or click the B
+in the top-left corner to stop and go back to the landing screen. Keyboard
+shortcuts:
 
 | Key | Action |
 | --- | --- |
@@ -290,12 +364,12 @@ cargo run --release -- --shot wallpaper.png --preset synthgrid --palette synthwa
 ```
 
 `--ui <state>` also draws the interface (`hero`, `demo`, `player`, `queue`,
-`palette`, `settings`, `help`, `drop`), `--oldest` draws it as the oldest
-system buttercandy runs on has it, `--skip` and `--seconds` choose the
-moment, and `--silent` renders the idle animation. `--sheet 3x2 --every 0.8`
-saves a contact sheet of successive frames, `--sheet palettes` the same
-moment in every palette and `--sheet presets` in every preset of the chosen
-preset's genre; a name ending
+`palette`, `settings`, `genres`, `help`, `drop`), `--oldest` draws it as
+the oldest system buttercandy runs on has it, `--skip` and `--seconds`
+choose the moment, and `--silent` renders the idle animation.
+`--sheet 3x2 --every 0.8` saves a contact sheet of successive frames,
+`--sheet palettes` the same moment in every palette and `--sheet presets`
+in every preset of the chosen preset's genre; a name ending
 in `.jpg` saves a JPEG. `--logo-sheet logo.png` saves the logo at every size
 it is used, and `--icon icon.png --size 512x512` the app icon alone (`--tile`
 puts it on the rounded tile of the macOS icon). `--dmg-background bg.png`
@@ -382,13 +456,21 @@ A fractal goes in the Fractals genre, whose presets also get
 `src/gfx/shaders/fractal.wgsl` (to render one from a file, name any fractal
 with `--preset` so that the file gets it too): the genre's rules (depth is pitch; a hit
 lights the shape and never bends it; everything falls inward) and the helpers
-that place the voices the same way in all of them.
+that place the voices the same way in all of them. A diagram goes in the
+Diagrams genre, whose presets get `src/gfx/shaders/diagram.wgsl` in the same
+way: its rules (position is data; the paper is quiet, and fades when there
+is nothing to measure) and a dot-matrix font for the few labels a diagram
+has.
 
 A shader has 32-bit floats and no memory. A preset that needs more can have a
 *driver* (`src/gfx/driver.rs`): a piece of Rust that runs once a frame and
 hands the shader forty numbers and a table. Jawbreaker's
 (`src/gfx/jawbreaker.rs`) finds the miniature copies of the set to fall to
-and works their orbits out in 64 bits.
+and works their orbits out in 64 bits. Most of the Diagrams have one, to
+remember what a shader cannot: Groove's keeps the last sixteen bars of hits,
+Loom's follows partials from moment to moment, and Refrain's keeps six
+minutes of the music's summary, which it goes on hearing while another
+preset is on screen.
 
 A preset can also keep hidden state (`stateful` in the preset table). Instead
 of `scene` it defines `state`, four numbers a pixel that are kept from frame

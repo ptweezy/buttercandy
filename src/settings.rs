@@ -43,7 +43,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            preset: "taffy".into(),
+            preset: "suminagashi".into(),
             palette: "buttercandy".into(),
             volume: 0.8,
             muted: false,

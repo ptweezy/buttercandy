@@ -13,7 +13,8 @@
 //! else. The B is always tilted, in the top bar as in the app icon
 //! ([`icon`]), so that it is the same picture wherever it appears. Only one
 //! of the two is on screen at a time: the landing screen shows the label,
-//! and the top bar shows the B once the landing screen has gone.
+//! and the top bar shows the B once the landing screen has gone, as the way
+//! back to it.
 //!
 //! A third, the B standing upright ([`Logo::UprightMark`]), is kept but
 //! drawn nowhere for now.

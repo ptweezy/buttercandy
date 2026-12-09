@@ -1,6 +1,6 @@
 //! The picture behind the window of the macOS disk image: the label on a
 //! warm glow, as the landing screen shows it; drops of ink marbled in at the
-//! edges, as Taffy marbles them, with a few droplets; and a thread of the
+//! edges, as Suminagashi marbles them, with a few droplets; and a thread of the
 //! accent gradient pulled from the app to the Applications folder.
 //!
 //! Like the icon, it is drawn by the app itself, on the CPU, when a release
@@ -171,7 +171,7 @@ impl Canvas {
 }
 
 /// A drop of marbled ink: rings of the palette's colors round a clear eye,
-/// combed out of round by a slow swirl, as Taffy's drops are once the
+/// combed out of round by a slow swirl, as Suminagashi's drops are once the
 /// marbler has worked them.
 struct Drop {
     at: (f32, f32),

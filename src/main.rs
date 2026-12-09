@@ -31,10 +31,13 @@ use std::path::PathBuf;
 const USAGE: &str = "\
 buttercandy [options] [files or folders...]
 
-  --preset <id>        start on a preset (taffy, skyline, corona, wormhole,
-                       synthgrid, ribbon, kaleido, sprinkles, gumdrop,
-                       sugarplum; or a fractal: jawbreaker, gumball,
-                       gingerbread, lollipop, humbug, rock-candy, pearl)
+  --preset <id>        start on a preset: a liquidic one (suminagashi,
+                       light-show, ink-drop, watercolor), a fractal
+                       (jawbreaker, gumball, gingerbread, lollipop, humbug,
+                       rock-candy, pearl), a diagram (groove, tonnetz,
+                       loom, soundstage, refrain) or a classic (skyline,
+                       corona, wormhole, synthgrid, ribbon, kaleido,
+                       sprinkles, gumdrop, sugarplum)
   --palette <id>       start with a palette: buttercandy, aurora, synthwave,
                        ember, lagoon, sherbet, toxic, noir, bubblegum, citrus,
                        peppermint, caramel, jellybean, moonlight, frost,
@@ -67,8 +70,8 @@ Headless rendering (no window, no audio device):
   --seconds <n>        seconds to render before the capture (default 4)
   --skip <n>           seconds of music to skip first (default 12)
   --ui <state>         interface to draw: none, hero, demo, system, player,
-                       queue, palette, settings, help, drop, key (default
-                       none)
+                       queue, palette, settings, genres, help, drop, key
+                       (default none)
   --mouse <x,y>        pointer position, in logical pixels
   --toast <text>       show a toast
   --oldest             draw the interface as on the oldest system buttercandy
@@ -170,7 +173,7 @@ fn parse() -> Result<Opts, String> {
         exit_after: None,
         window_shot: None,
         shot: None,
-        preset: "taffy".into(),
+        preset: "suminagashi".into(),
         palette: "buttercandy".into(),
         size: (1600, 900),
         scale: 1.0,

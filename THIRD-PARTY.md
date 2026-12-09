@@ -53,8 +53,8 @@ SOFTWARE.
 
 ## Methods
 
-The fractal presets and the analyzer copy no one's code, but they rest on
-methods that other people worked out and published:
+The fractal and Liquidic presets and the analyzer copy no one's code, but
+they rest on methods that other people worked out and published:
 
 - **Deep zooms of the Mandelbrot set** (`src/gfx/jawbreaker.rs` and
   `src/gfx/shaders/presets/jawbreaker.wgsl`). Iterating each pixel's
@@ -130,6 +130,54 @@ methods that other people worked out and published:
   where a word of the group turns parabolic, after L. Keen and C. Series,
   "Pleating coordinates for the Teichmüller space of a punctured torus",
   Bulletin of the American Mathematical Society 26 (1992), 141-146.
+- **The oil and water** (`src/gfx/shaders/presets/light-show.wgsl`) are kept
+  round by blurring each body of oil a little and sharpening it again every
+  frame, which moves an edge by its curvature: threshold dynamics, from
+  B. Merriman, J. K. Bence and S. J. Osher, "Diffusion generated motion by
+  mean curvature", in J. E. Taylor (ed.), Computational Crystal Growers
+  Workshop, Selected Lectures in Mathematics, American Mathematical Society
+  (1992), 73-83. The sharpening is the reaction of the equation of S. M. Allen
+  and J. W. Cahn, "A microscopic theory for antiphase boundary motion and its
+  application to antiphase domain coarsening", Acta Metallurgica 27 (1979),
+  1085-1095, solved exactly over each frame so that the oil behaves the same
+  at any frame rate.
+- **The vortex rings** (`src/gfx/shaders/presets/ink-drop.wgsl`) leapfrog
+  through each other, the motion of two rings on one axis that H. Helmholtz
+  described in "Über Integrale der hydrodynamischen Gleichungen, welche den
+  Wirbelbewegungen entsprechen", Journal für die reine und angewandte
+  Mathematik 55 (1858), 25-55. They are drawn flat, as pairs of vortices
+  with a common axis, whose motion A. E. H. Love worked out in "On the
+  motion of paired vortices with a common axis", Proceedings of the London
+  Mathematical Society 25 (1893), 185-194.
+- **The pendulum drawing** (`src/gfx/shaders/presets/watercolor.wgsl`) is a
+  harmonograph: each brush is moved by damped swings at right angles, which
+  draw the curves N. Bowditch worked out for a pendulum hung from two
+  points, "On the motion of a pendulum suspended from two points", Memoirs
+  of the American Academy of Arts and Sciences 3 (1815), 413-436, and that
+  J. A. Lissajous showed with light and tuning forks, "Mémoire sur l'étude
+  optique des mouvements vibratoires", Annales de chimie et de physique (3)
+  51 (1857), 147-231. The tune's ratios are those of five-limit just
+  intonation.
+- **The watercolor** (`src/gfx/shaders/presets/watercolor.wgsl`) combines
+  several papers. Its standing water is a thin film after Z. Herson,
+  A. Paris and É. Michel, "Dripping Thin Films for Real-time Digital
+  Painting", Computer Graphics Forum 45(2) (2026), DOI 10.1111/cgf.70416:
+  it flows as the cube of its depth, leveled by its weight, smoothed by
+  surface tension and drawn down the board, so it beads and drips. Its
+  layers (pigment carried in the water, pigment settled on the paper,
+  water held in the paper, flow kept to the wet patch), its granulation
+  and its blooms follow C. J. Curtis, S. E. Anderson, J. E. Seims,
+  K. W. Fleischer and D. H. Salesin, "Computer-generated watercolor",
+  Proceedings of SIGGRAPH 97 (1997), 421-430, as does mixing its colors by
+  the model of P. Kubelka and F. Munk, "Ein Beitrag zur Optik der
+  Farbanstriche", Zeitschrift für technische Physik 12 (1931), 593-601.
+  The water in the paper creeps along its fibers as in N. S.-H. Chu and
+  C.-L. Tai, "MoXi: real-time ink dispersion in absorbent paper", ACM
+  Transactions on Graphics 24(3) (2005), DOI 10.1145/1073204.1073221. Its
+  dark rim is the capillary flow behind coffee stains found by
+  R. D. Deegan, O. Bakajin, T. F. Dupont, G. Huber, S. R. Nagel and
+  T. A. Witten, "Capillary flow as the cause of ring stains from dried
+  liquid drops", Nature 389 (1997), 827-829.
 - **Telling the bass from the tune and the kick** (`src/audio/analysis.rs`).
   A bass note's overtones are found with a harmonic sieve, after
   H. Duifhuis, L. F. Willems and R. J. Sluyter, "Measurement of pitch in

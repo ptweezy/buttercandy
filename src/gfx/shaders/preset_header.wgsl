@@ -14,10 +14,37 @@
 // state() runs first and reads the state of the frame before with kept();
 // show() runs second, and there kept() reads the state just written. So what
 // is slow to work out can be kept and reused, while what must answer the
-// music at once is drawn afresh every frame.
+// music at once is drawn afresh every frame. When the preset is first shown
+// all four numbers are 0 everywhere.
+//
+// The state has one set of four numbers to each pixel of the picture, unless
+// the preset asks for a fixed number of rows of it (`state_rows`), so that a
+// simulation runs the same at every resolution. Then state() is drawn at that
+// size, in the picture's shape, and both passes can find it with
+// textureDimensions(tPrev). uRes is the size of the picture either way.
+//
+// A preset that needs more than four numbers a pixel can keep up to four
+// sets of them (`state_layers`). Then state() returns all of them at once,
+//
+//     fn state(uv: vec2f) -> Layers      Layers(l0, l1, ...), one vec4f a set
+//
+// and the frame before's sets are in tPrev, tPrev1, tPrev2 and tPrev3, read
+// blended with kept(), kept1(), kept2() and kept3().
+//
+// A simulation too stiff to step once a frame can ask for state() to run
+// several times in a sixtieth of a second (`state_steps`). A shorter frame
+// runs its share of them, at least one, and a longer frame runs them all:
+// uSteps says how many this frame has and uStep which this is, counting
+// from 0. A step covers uStepDt seconds: uDt / uSteps, but never more than a
+// sixtieth of a second divided by `state_steps`, so that when frames are
+// long the simulation stays stable and falls behind the clock instead (what
+// is stable at any step can keep time with uDt / uSteps). Work meant to
+// happen once a frame (laying down what the music did, moving what is kept
+// in memory pixels) goes in the step where uStep is 0, and moves by uDt.
+// show() runs once, after the last.
 //
 // Everything named u* below is set before scene() runs and can be read from
-// any function. The textures (spectrum, waveform, chroma, history) are 8-bit:
+// any function. The textures (spectrum, waveform, chroma, pan, history) are 8-bit:
 // good for color and brightness, too coarse to drive geometry or anything
 // that gets differentiated. Use the u* floats for shape.
 
@@ -38,7 +65,13 @@ struct Globals {
   snare_hits: vec4f,
   hat_hits: vec4f,
   note_hits: vec4f,
-  h: vec4f, // note pulse, note count, unused
+  h: vec4f, // note pulse, note count, steps this frame, this step
+  i: vec4f, // grid: tempo, beat phase, bar phase, lock
+  j: vec4f, // bars, beat of the bar, unused
+  k: vec4f, // chord: root, minor, sure, seconds held
+  l: vec4f, // the chord before: root, minor; the bass note; unused
+  m: vec4f, // key: tonic, minor, sure; unused
+  n: vec4f, // stereo: width, balance, stereo; unused
   drive: array<vec4f, 10>,
 }
 
@@ -120,6 +153,68 @@ var<private> uPhase: f32;
 var<private> uHistHead: f32;
 // dt * 60: scale per-frame feedback amounts by this to stay rate independent.
 var<private> FR: f32;
+// For a preset that keeps state: how many times state() runs this frame,
+// which of them this is, from 0, and the seconds each covers (see
+// `state_steps` above).
+var<private> uSteps: f32;
+var<private> uStep: f32;
+var<private> uStepDt: f32;
+
+// ---- The grid, the chord and the stereo image --------------------------------
+//
+// Where the music is, not only what it is doing (src/audio/grid.rs and
+// harmony.rs). The grid assumes bars of four beats.
+
+// Beats a minute.
+var<private> uTempo: f32;
+// How far through the beat, 0..1 (0 on the beat), and through the bar (0 on
+// its first beat). The beat glides and never jumps back; the bar jumps by a
+// beat when the grid changes its mind about which beat comes first.
+var<private> uBeatPhase: f32;
+var<private> uBarPhase: f32;
+// Bars so far (a whole number), and which beat of the bar this is, 0 to 3.
+var<private> uBars: f32;
+var<private> uBeatOfBar: f32;
+// How firmly the grid has hold of the music, 0..1: near 0 when there is no
+// steady beat to find (silence, idle, a rubato piano, a drone), and above
+// about 0.5 once the beat is plain. Fade whatever stands on the grid by it.
+var<private> uLock: f32;
+// The chord: its root (0 is C, up to 11, B), 1 if it is minor (0 major), how
+// sure (0..1; it falls under drums alone, when the last chord stands) and
+// seconds since it changed. And the chord before it.
+var<private> uChordRoot: f32;
+var<private> uChordMinor: f32;
+var<private> uChordSure: f32;
+var<private> uChordHeld: f32;
+var<private> uChordWasRoot: f32;
+var<private> uChordWasMinor: f32;
+// The pitch class of the bass note sounding, or -1 if there is none.
+var<private> uBassNote: f32;
+// The key, as for the chord: tonic, minor, how sure.
+var<private> uKeyTonic: f32;
+var<private> uKeyMinor: f32;
+var<private> uKeySure: f32;
+// The stereo image: how wide, 0..1 (0 for a mono source or a mix with
+// everything in the middle, toward 0.5 when much is panned hard or spread);
+// where the weight of the mix sits, -1 (left) to 1 (right); and 1 while the
+// source is stereo at all (0 for a mono one, like most microphones).
+var<private> uWidth: f32;
+var<private> uBalance: f32;
+var<private> uStereo: f32;
+
+// Where something heard `age` seconds ago is on the grid, in bars since the
+// grid began counting: the whole part is which bar, the fraction where in it.
+fn barAt(age: f32) -> f32 {
+  return uBars + uBarPhase - age * uTempo / 240.0;
+}
+// The same for hit k of each voice. A snare, a hat or a note is told a
+// moment after it sounds (it waits to be sure what it is), so it is placed
+// that much earlier, where it was heard, beside the kicks.
+const TOLD: f32 = 0.02;
+fn kickBar(k: i32) -> f32 { return barAt(uKickAges[k]); }
+fn snareBar(k: i32) -> f32 { return barAt(uSnareAges[k] + TOLD); }
+fn hatBar(k: i32) -> f32 { return barAt(uHatAges[k] + TOLD); }
+fn noteBar(k: i32) -> f32 { return barAt(uNoteAges[k] + TOLD); }
 
 // A preset may have a companion in Rust (src/gfx/driver.rs) that runs once a
 // frame and works out what a shader cannot: these are the forty numbers
@@ -213,7 +308,7 @@ var<private> uPitch: f32;
 // of its voice: how far into its gesture that hit is, already scaled by how
 // hard it was and by uReact, with an attack that lengthens as uReact falls.
 // Sum the four (see kickSum) and nothing pops when a new hit arrives.
-// (taffy.wgsl and sprinkles.wgsl need the running total of these, and so
+// (suminagashi.wgsl and sprinkles.wgsl need the running total of these, and so
 // repeat their shape and constants: change them together.)
 fn hitEnv(age: f32, hit: f32, attack: f32, release: f32) -> f32 {
   let rise = attack * (1.0 + 2.5 * (1.0 - uReact));
@@ -250,24 +345,45 @@ fn noteSum() -> f32 {
   return min(noteEnv(0) + noteEnv(1) + noteEnv(2) + noteEnv(3), 1.0);
 }
 
+// The audio texture's rows: spectrum, waveform, peak-hold, fast spectrum,
+// chroma, pan and focus. (audio::analysis::ROWS.)
+const AUDIO_ROWS: f32 = 7.0;
+fn audioRow(x: f32, row: f32) -> f32 {
+  return textureSampleLevel(tAudio, sClamp, vec2f(x, (row + 0.5) / AUDIO_ROWS), 0.0).r;
+}
+
 // Log-frequency spectrum, x in 0..1 from 30 Hz to 16 kHz.
 fn spec(x: f32) -> f32 {
-  return textureSampleLevel(tAudio, sClamp, vec2f(x, 0.1), 0.0).r;
+  return audioRow(x, 0.0);
 }
 
 // Oscilloscope waveform, -1..1.
 fn wave(x: f32) -> f32 {
-  return textureSampleLevel(tAudio, sClamp, vec2f(x, 0.3), 0.0).r * 2.0 - 1.0;
+  return audioRow(x, 1.0) * 2.0 - 1.0;
 }
 
 // Peak-hold spectrum: rises with spec(), then falls under gravity.
 fn peak(x: f32) -> f32 {
-  return textureSampleLevel(tAudio, sClamp, vec2f(x, 0.5), 0.0).r;
+  return audioRow(x, 2.0);
 }
 
 // Spectrum with a faster release, for twitchier motion.
 fn fastSpec(x: f32) -> f32 {
-  return textureSampleLevel(tAudio, sClamp, vec2f(x, 0.7), 0.0).r;
+  return audioRow(x, 3.0);
+}
+
+// Where the sound at frequency x (as in spec()) sits between the speakers:
+// -1 hard left, 0 in the middle, 1 hard right. Weigh it by spec(x): where
+// there is next to nothing, it means next to nothing.
+fn panAt(x: f32) -> f32 {
+  return audioRow(x, 5.0) * 2.0 - 1.0;
+}
+
+// How focused the sound at frequency x is where it sits, 0..1: 1 for a sound
+// put in one place (however far to one side), low for reverb, a chorus, a
+// wide pad, whatever comes from everywhere at once.
+fn focusAt(x: f32) -> f32 {
+  return audioRow(x, 6.0);
 }
 
 // Chroma: how strongly pitch class i is sounding, 0..1. 0 is C, then C#, D
@@ -276,7 +392,7 @@ fn fastSpec(x: f32) -> f32 {
 // a hi-hat lights none.
 fn chroma(i: i32) -> f32 {
   let pc = f32(((i % 12) + 12) % 12);
-  return textureSampleLevel(tAudio, sClamp, vec2f((pc * 42.0 + 21.0) / 512.0, 0.9), 0.0).r;
+  return audioRow((pc * 42.0 + 21.0) / 512.0, 4.0);
 }
 
 // Chroma at a continuous position around the pitch-class circle, blending
@@ -306,7 +422,7 @@ fn prev(uv: vec2f) -> vec3f {
 }
 
 // A stateful preset's kept numbers, blended between pixels. (For one pixel's
-// own, unblended: textureLoad(tPrev, vec2i(uv * uRes), 0).)
+// own, unblended: textureLoad(tPrev, vec2i(uv * vec2f(textureDimensions(tPrev))), 0).)
 fn kept(uv: vec2f) -> vec4f {
   return textureSampleLevel(tPrev, sClamp, uv, 0.0);
 }

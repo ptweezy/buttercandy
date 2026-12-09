@@ -43,6 +43,26 @@ impl Fft {
     /// Windowed magnitude spectrum of `samples` (length `n`) into `out`
     /// (length `n / 2`), scaled so a full-scale sine reads 1.0.
     pub fn magnitudes(&mut self, samples: &[f32], out: &mut [f32]) {
+        self.transform(samples);
+        // The Hann window has a coherent gain of 0.5, so a unit sine peaks at n/4.
+        let norm = 4.0 / self.n as f32;
+        for (i, o) in out.iter_mut().take(self.n / 2).enumerate() {
+            *o = (self.re[i] * self.re[i] + self.im[i] * self.im[i]).sqrt() * norm;
+        }
+    }
+
+    /// The same, and the complex spectrum too (each bin's real and imaginary
+    /// parts, on the same scale), for comparing two channels bin by bin.
+    pub fn spectrum(&mut self, samples: &[f32], mags: &mut [f32], re: &mut [f32], im: &mut [f32]) {
+        self.magnitudes(samples, mags);
+        let norm = 4.0 / self.n as f32;
+        for i in 0..(self.n / 2).min(re.len()).min(im.len()) {
+            re[i] = self.re[i] * norm;
+            im[i] = self.im[i] * norm;
+        }
+    }
+
+    fn transform(&mut self, samples: &[f32]) {
         let n = self.n;
         let (re, im) = (&mut self.re, &mut self.im);
         for i in 0..n {
@@ -67,11 +87,6 @@ impl Fft {
                 }
             }
             len <<= 1;
-        }
-        // The Hann window has a coherent gain of 0.5, so a unit sine peaks at n/4.
-        let norm = 4.0 / n as f32;
-        for (i, o) in out.iter_mut().take(n / 2).enumerate() {
-            *o = (re[i] * re[i] + im[i] * im[i]).sqrt() * norm;
         }
     }
 }

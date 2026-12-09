@@ -227,6 +227,11 @@ pub(crate) mod tests {
     pub const MANIFEST_SIG: &[u8] = include_bytes!("testdata/manifest.json.sig");
     const MANIFEST_SIG_35: &[u8] = include_bytes!("testdata/manifest.json.openssl35.sig");
 
+    /// The test manifest, read as a check with the test key reads it.
+    pub fn manifest() -> Manifest {
+        Manifest::verify(MANIFEST.as_bytes(), MANIFEST_SIG, &parse_key(TEST_KEY).unwrap()).unwrap()
+    }
+
     #[test]
     fn versions_compare_as_releases_do() {
         let v = |s| Version::parse(s).unwrap();

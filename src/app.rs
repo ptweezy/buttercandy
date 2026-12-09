@@ -24,7 +24,7 @@ use crate::stage::Stage;
 use crate::support::Support;
 use crate::ui::Input;
 use crate::ui::logo;
-use crate::ui::view::{Action, Model, Popover, TrackRow};
+use crate::ui::view::{Action, Model, Popover, TrackRow, UpdateCheck};
 use crate::update;
 
 pub enum UserEvent {
@@ -83,6 +83,8 @@ struct Running {
     updater: Option<update::Updater>,
     /// The version line in the settings, and what the updater has done.
     version_note: String,
+    /// Whether the settings offer to check for updates, or one is under way.
+    update_check: UpdateCheck,
     /// What this system can do; the interface dims what it cannot.
     support: Support,
 }
@@ -248,6 +250,7 @@ impl Running {
             persist,
             updater,
             version_note: format!("Version {}", env!("CARGO_PKG_VERSION")),
+            update_check: UpdateCheck::Ready,
             support: Support::detect(),
         };
         if opts.fullscreen {
@@ -279,12 +282,15 @@ impl Running {
     }
 
     /// What the updater found or did. A release it installed runs from the
-    /// next launch; one it cannot install, the user is told how to get.
+    /// next launch; one it cannot install, the user is told how to get; and
+    /// a check the user asked for is answered, whatever it found.
     fn update_event(&mut self, event: update::Event) {
         let current = env!("CARGO_PKG_VERSION");
+        self.update_check = UpdateCheck::Ready;
         match event {
             update::Event::Installed { version } => {
                 self.version_note = format!("Version {current} · {version} starts next launch");
+                self.update_check = UpdateCheck::Installed;
                 self.stage.view.toast_for(
                     format!("Updated to {version} · it starts next time you open buttercandy"),
                     8.0,
@@ -295,6 +301,14 @@ impl Running {
                 self.stage
                     .view
                     .toast_for(format!("buttercandy {version} is out · {how}"), 10.0);
+            }
+            update::Event::UpToDate => {
+                self.version_note = format!("Version {current} · up to date");
+                self.toast("buttercandy is up to date");
+            }
+            update::Event::Failed => {
+                self.version_note = format!("Version {current} · couldn't check");
+                self.toast("Couldn't check for updates");
             }
         }
     }
@@ -400,24 +414,36 @@ impl Running {
         self.set_preset(members[i as usize], announce);
     }
 
-    /// Switch to another genre, at the preset last shown there.
+    /// Switch to the next (or previous) genre, at the preset last shown
+    /// there, passing over any genre none of whose presets compiled.
     fn step_genre(&mut self, delta: i32) {
         let n = GENRES.len() as i32;
         let mut g = PRESETS[self.preset].genre as i32;
         for _ in 0..n {
             g = (g + delta).rem_euclid(n);
-            let last = self.last_in_genre[g as usize];
-            let pick = std::iter::once(last)
-                .chain(presets::in_genre(g as usize))
-                .find(|&p| self.stage.renderer.preset_available(p));
-            if let Some(p) = pick {
-                if p != self.preset {
-                    self.set_preset(p, false);
-                    self.toast(format!("{} · {}", GENRES[g as usize].name, PRESETS[p].name));
-                }
+            if self.set_genre(g as usize, true) {
                 return;
             }
         }
+    }
+
+    /// Switch to genre `g`, at the preset last shown there, or else at the
+    /// first of its presets that compiled. False if none of them did.
+    fn set_genre(&mut self, g: usize, announce: bool) -> bool {
+        let last = self.last_in_genre[g];
+        let pick = std::iter::once(last)
+            .chain(presets::in_genre(g))
+            .find(|&p| self.stage.renderer.preset_available(p));
+        let Some(p) = pick else {
+            return false;
+        };
+        if p != self.preset {
+            self.set_preset(p, false);
+            if announce {
+                self.toast(format!("{} · {}", GENRES[g].name, PRESETS[p].name));
+            }
+        }
+        true
     }
 
     fn set_palette(&mut self, index: usize, announce: bool) {
@@ -475,7 +501,12 @@ impl Running {
         match action {
             Action::SetPreset(i) => self.set_preset(i, false),
             Action::StepPreset(d) => self.step_preset(d, true),
-            Action::StepGenre(d) => self.step_genre(d),
+            // The list shows the genre picked; no need to say it again.
+            Action::SetGenre(g) => {
+                if !self.set_genre(g, false) {
+                    self.toast(format!("No preset in {} compiled on this GPU", GENRES[g].name));
+                }
+            }
             Action::SetPalette(i) => self.set_palette(i, false),
             Action::OpenFiles => self.open_dialog(proxy),
             Action::StartDemo => match self.engine.start_demo() {
@@ -598,6 +629,13 @@ impl Running {
                 }
                 self.touch_settings();
             }
+            Action::CheckForUpdates => {
+                if self.updater.as_ref().is_some_and(update::Updater::check_now) {
+                    self.update_check = UpdateCheck::Checking;
+                } else {
+                    self.toast("Couldn't check for updates");
+                }
+            }
             Action::PlayIndex(i) => self.play_index(i),
             Action::RemoveIndex(i) => {
                 if i >= self.tracks.len() {
@@ -628,6 +666,16 @@ impl Running {
                 if self.engine.source == Source::Player {
                     self.engine.stop();
                 }
+            }
+            Action::GoHome => {
+                // The landing screen is what shows while nothing plays, the
+                // queue is closed and the controls are up. The queue itself
+                // is kept, so Space plays it again.
+                self.engine.stop();
+                let view = &mut self.stage.view;
+                view.queue_open = false;
+                view.popover = Popover::None;
+                view.hidden = false;
             }
         }
     }
@@ -672,7 +720,9 @@ impl Running {
                         "Can't play {}: {error}",
                         name.as_deref().unwrap_or("that file")
                     ));
-                    if Some(id) == current_id {
+                    // Only while the queue is playing: a track that fails to
+                    // load just after going home must not start it again.
+                    if Some(id) == current_id && self.engine.source == Source::Player {
                         // Skip ahead, but give up once every track has failed.
                         self.failures += 1;
                         if self.failures < self.tracks.len() {
@@ -905,6 +955,7 @@ impl Running {
             dropping: self.dropping,
             updates: self.updater.is_some(),
             version_note: &self.version_note,
+            update_check: self.update_check,
             support: self.support,
         };
         let actions = self.stage.view.build(&mut self.stage.ui, &model);

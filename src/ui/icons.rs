@@ -24,6 +24,7 @@ pub enum Icon {
     Plus,
     ChevronLeft,
     ChevronRight,
+    ChevronDown,
     Check,
     Stop,
 }
@@ -180,6 +181,7 @@ fn shapes(icon: Icon) -> &'static [Shape] {
         Icon::Plus => &[Line(12.0, 5.4, 12.0, 18.6), Line(5.4, 12.0, 18.6, 12.0)],
         Icon::ChevronLeft => &[Line(14.4, 6.0, 8.6, 12.0), Line(8.6, 12.0, 14.4, 18.0)],
         Icon::ChevronRight => &[Line(9.6, 6.0, 15.4, 12.0), Line(15.4, 12.0, 9.6, 18.0)],
+        Icon::ChevronDown => &[Line(6.0, 9.6, 12.0, 15.4), Line(12.0, 15.4, 18.0, 9.6)],
         Icon::Check => &[Line(5.4, 12.6, 9.8, 17.0), Line(9.8, 17.0, 18.6, 7.4)],
         Icon::Stop => &[Bar(6.6, 6.6, 10.8, 10.8, 2.4)],
     }
@@ -300,6 +302,7 @@ mod tests {
             Plus,
             ChevronLeft,
             ChevronRight,
+            ChevronDown,
             Check,
             Stop,
         ] {

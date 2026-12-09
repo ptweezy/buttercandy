@@ -1,17 +1,21 @@
 //! Turns raw samples into the signals the shaders consume: a log-frequency
 //! spectrum, a stabilized waveform, band energies, a beat pulse and per-band
-//! onsets, brightness, the harmony (chroma) and a scrolling spectrogram.
+//! onsets, brightness, the harmony (chroma, and the chord and key), the grid
+//! the music is played on (tempo, beat and bar), the stereo image, and a
+//! scrolling spectrogram.
 
-use std::f32::consts::TAU;
+use std::f32::consts::{FRAC_PI_4, TAU};
 
 use super::fft::Fft;
+use super::grid::{self, Grid};
+use super::harmony::Harmony;
 use super::ring::Tap;
 
 /// Width of the audio texture: log-spaced spectrum bins / waveform samples.
 pub const BINS: usize = 512;
 /// Rows in the audio texture: spectrum, waveform, peak-hold, fast spectrum,
-/// chroma.
-pub const ROWS: usize = 5;
+/// chroma, pan and focus.
+pub const ROWS: usize = 7;
 /// Texels each pitch class fills in the chroma row. Wide blocks, so a
 /// linearly filtered lookup at a block's center never blends its neighbors.
 pub const CHROMA_TEXELS: usize = BINS / 12;
@@ -679,11 +683,40 @@ pub struct Analysis {
     /// claps and hats count as events. Presets also see it as `uReact` and
     /// scale their own motion by it.
     pub reactivity: f32,
+    /// The grid the music is played on: its tempo, where the beat falls and
+    /// which beat begins the bar.
+    pub grid: Grid,
+    /// The chord sounding and the key.
+    pub chords: Harmony,
+    /// How wide the stereo image is, 0..1: 0 for a mono source, or a mix with
+    /// everything in the middle; toward 0.5 as more of it is panned hard or
+    /// spread wide.
+    pub width: f32,
+    /// Where the weight of the mix sits between the speakers, -1 (left) to 1
+    /// (right).
+    pub balance: f32,
+    /// 1 while the source is stereo (its two channels differ at all), 0 for
+    /// a mono one, like most microphones.
+    pub stereo: f32,
 
     fft: Fft,
     rate: u32,
     samples: Vec<f32>,
     mags: Vec<f32>,
+    /// The side channel (half of left less right), its magnitudes, and the
+    /// complex spectra of both channels, to tell left from right bin by bin.
+    side: Vec<f32>,
+    side_mags: Vec<f32>,
+    mid_re: Vec<f32>,
+    mid_im: Vec<f32>,
+    side_re: Vec<f32>,
+    side_im: Vec<f32>,
+    /// Per bin of the texture, smoothed: the energy on the left and on the
+    /// right, and the cross-spectrum between them (left times the conjugate
+    /// of right), whose size against theirs says how alike they are.
+    left: Vec<f32>,
+    right: Vec<f32>,
+    cross: Vec<(f32, f32)>,
     /// Each FFT bin's magnitude about 30 ms ago, and how far it has risen
     /// above that. Measured against a trailing level rather than the last
     /// frame, the rise does not depend on the frame rate.
@@ -783,10 +816,24 @@ impl Analysis {
             idle: 1.0,
             sensitivity: 1.0,
             reactivity: 1.0,
+            grid: Grid::new(),
+            chords: Harmony::new(),
+            width: 0.0,
+            balance: 0.0,
+            stereo: 0.0,
             fft: Fft::new(4096),
             rate: 0,
             samples: Vec::new(),
             mags: Vec::new(),
+            side: Vec::new(),
+            side_mags: Vec::new(),
+            mid_re: Vec::new(),
+            mid_im: Vec::new(),
+            side_re: Vec::new(),
+            side_im: Vec::new(),
+            left: vec![0.0; BINS],
+            right: vec![0.0; BINS],
+            cross: vec![(0.0, 0.0); BINS],
             trail: Vec::new(),
             rise: Vec::new(),
             edges: vec![0.0; BINS + 1],
@@ -841,6 +888,16 @@ impl Analysis {
         }
         self.samples = vec![0.0; n];
         self.mags = vec![0.0; n / 2];
+        self.side = vec![0.0; n];
+        for v in [
+            &mut self.side_mags,
+            &mut self.mid_re,
+            &mut self.mid_im,
+            &mut self.side_re,
+            &mut self.side_im,
+        ] {
+            *v = vec![0.0; n / 2];
+        }
         self.trail = vec![0.0; n / 2];
         self.rise = vec![0.0; n / 2];
         let bin_hz = rate as f32 / n as f32;
@@ -862,6 +919,7 @@ impl Analysis {
                 self.configure(tap.rate());
             }
             let written = tap.latest(&mut self.samples);
+            tap.side_at(written, &mut self.side);
             // Loopback capture delivers nothing at all while the system is
             // silent, so a stalled counter means silence, not a frozen frame.
             if written == self.last_written {
@@ -875,10 +933,14 @@ impl Analysis {
         let n = self.fft.len();
         if !live {
             self.samples.fill(0.0);
+            self.side.fill(0.0);
         }
 
         // ---- spectrum -------------------------------------------------------
-        self.fft.magnitudes(&self.samples, &mut self.mags);
+        self.fft
+            .spectrum(&self.samples, &mut self.mags, &mut self.mid_re, &mut self.mid_im);
+        self.fft
+            .spectrum(&self.side, &mut self.side_mags, &mut self.side_re, &mut self.side_im);
         let last = n / 2 - 1;
         let mut frame_max = 0.0f32;
         for i in 0..BINS {
@@ -975,6 +1037,16 @@ impl Analysis {
             self.thump.0 = 0.0;
         }
         let heavy = self.thump.0 > 0.0 && lows >= 0.5 * self.thump.0;
+        // The same new sound, band by band, for the grid; and how loud each
+        // band is, to weigh it against. (And how many kicks and snares there
+        // had been, to tell which are new.)
+        let grid_flux = grid::BANDS.map(|(lo, hi)| band(lo, hi));
+        let grid_level = grid::BANDS.map(|(lo, hi)| {
+            let k0 = ((lo / bin_hz).round() as usize).clamp(1, last);
+            let k1 = ((hi / bin_hz).round() as usize).clamp(k0, last);
+            self.mags[k0..=k1].iter().map(|m| m * m).sum::<f32>().sqrt()
+        });
+        let counted = (self.onsets[0].count, self.onsets[1].count);
         let [kick, snare, hat] = &mut self.onsets;
         let mut looked = false;
         for (low, passes, is_kick) in [(&mut self.beat, passes[0], false), (kick, passes[1], true)] {
@@ -1072,6 +1144,8 @@ impl Analysis {
         if snare_hit {
             self.pending.retain(|(voice, ..)| *voice != HAT);
         }
+        let new_kick = (self.onsets[0].count > counted.0).then_some(self.onsets[0].hits[0]);
+        let new_snare = (self.onsets[1].count > counted.1).then_some(self.onsets[1].hits[0]);
 
         // ---- contrast -------------------------------------------------------
         let (mut sum, mut moment) = (0.0, 0.0);
@@ -1258,7 +1332,7 @@ impl Analysis {
         if self.key.0.hypot(self.key.1) > 1e-4 {
             self.harmony = (self.key.1.atan2(self.key.0) / TAU).rem_euclid(1.0);
         }
-        for (i, texel) in self.tex[BINS * 4..].iter_mut().enumerate() {
+        for (i, texel) in self.tex[BINS * 4..BINS * 5].iter_mut().enumerate() {
             *texel = byte(self.chroma[(i / CHROMA_TEXELS).min(11)]);
         }
 
@@ -1377,11 +1451,110 @@ impl Analysis {
         }
         // "Now" sits between the two newest rows so the scroll is continuous.
         self.hist_head = self.hist_row as f32 - 1.0 + self.hist_acc.min(1.0);
+
+        // ---- the stereo image, the grid, the chord and the key -----------------
+        self.stereo_image(idle, dt);
+        let music = live && idle < 0.5;
+        self.chords
+            .update(&self.chroma, self.voiced, self.ladder.f0, self.bassline, dt);
+        let changed = self.chords.changed;
+        self.grid
+            .update(&grid_flux, &grid_level, new_kick, new_snare, changed, music, dt);
+    }
+
+    /// Where each part of the spectrum sits between the speakers, and how
+    /// focused it is there (the texture's pan and focus rows), and the width
+    /// and balance of the whole.
+    ///
+    /// Pan is the angle between the energy on the left and on the right, so
+    /// a sound panned with the usual sine/cosine law lands where it was put:
+    /// -1 hard left, 0 in the middle, 1 hard right. Focus is how alike the
+    /// two channels are there (their coherence, over the last tenth of a
+    /// second): 1 for a sound panned to one place, however far, and low for
+    /// reverb, a chorus, a wide pad, anything that comes from everywhere at
+    /// once.
+    fn stereo_image(&mut self, idle: f32, dt: f32) {
+        let last = self.mags.len() - 1;
+        let keep = 1.0 - (-dt / 0.1).exp();
+        let t = self.clock;
+        let (mut all_left, mut all_right, mut all_mid, mut all_side) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+        for i in 0..BINS {
+            let (b0, b1) = (self.edges[i], self.edges[i + 1]);
+            let (k0, k1) = if b1 - b0 < 1.0 {
+                let k = (((b0 + b1) * 0.5).round() as usize).min(last);
+                (k, k)
+            } else {
+                let k0 = (b0.ceil() as usize).min(last);
+                (k0, (b1.floor() as usize).clamp(k0, last))
+            };
+            let (mut el, mut er, mut cr, mut ci) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+            for k in k0..=k1 {
+                let (mr, mi, sr, si) = (self.mid_re[k], self.mid_im[k], self.side_re[k], self.side_im[k]);
+                // Left is mid and side together, right mid less side.
+                let (lr, li, rr, ri) = (mr + sr, mi + si, mr - sr, mi - si);
+                el += lr * lr + li * li;
+                er += rr * rr + ri * ri;
+                cr += lr * rr + li * ri;
+                ci += li * rr - lr * ri;
+                all_mid += mr * mr + mi * mi;
+                all_side += sr * sr + si * si;
+            }
+            all_left += el;
+            all_right += er;
+            let left = &mut self.left[i];
+            *left += (el - *left) * keep;
+            let right = &mut self.right[i];
+            *right += (er - *right) * keep;
+            let cross = &mut self.cross[i];
+            cross.0 += (cr - cross.0) * keep;
+            cross.1 += (ci - cross.1) * keep;
+            let (l, r) = (self.left[i], self.right[i]);
+            let (mut pan, mut focus) = (0.0, 1.0);
+            if l + r > 1e-12 {
+                pan = r.sqrt().atan2(l.sqrt()) / FRAC_PI_4 - 1.0;
+                // A sound panned hard to one side has next to nothing on the
+                // other to be alike or not: it is as focused as can be.
+                if l.min(r) > 0.03 * l.max(r) {
+                    focus = (cross.0.hypot(cross.1) / (l * r).sqrt()).min(1.0);
+                }
+            }
+            // While idle, the picture drifts across the stage instead.
+            let x = i as f32 / BINS as f32;
+            let drift = 0.45 * (x * 7.0 + t * 0.23).sin() * (t * 0.11 + x * 3.0).cos();
+            pan = pan * (1.0 - idle) + drift * idle;
+            focus = focus * (1.0 - idle) + (0.6 + 0.3 * (x * 11.0 - t * 0.3).sin()) * idle;
+            self.tex[BINS * 5 + i] = byte(0.5 + 0.5 * pan);
+            self.tex[BINS * 6 + i] = byte(focus);
+        }
+        let keep = 1.0 - (-dt / 0.3).exp();
+        let total = all_left + all_right;
+        if total > 1e-9 {
+            self.balance += ((all_right - all_left) / total - self.balance) * keep;
+            self.width += (all_side / (all_mid + all_side) - self.width) * keep;
+        }
+        let stereo = if all_side > 1e-7 * all_mid && all_side > 1e-12 {
+            1.0
+        } else {
+            0.0
+        };
+        let rate = if stereo > self.stereo { 8.0 } else { 0.5 };
+        self.stereo += (stereo - self.stereo) * (1.0 - (-dt * rate).exp());
+    }
+
+    /// The FFT magnitudes of the newest window (linear: a full-scale sine
+    /// reads 1), `bin_hz` apart. For presets' drivers.
+    pub fn mags(&self) -> &[f32] {
+        &self.mags
+    }
+
+    /// How far apart the FFT bins are, in Hz.
+    pub fn bin_hz(&self) -> f32 {
+        self.rate as f32 / self.fft.len() as f32
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn feed(tap: &Tap, analysis: &mut Analysis, seconds: f32, f: impl Fn(f32) -> f32) {
@@ -1782,8 +1955,9 @@ mod tests {
     /// The built-in demo track as a display of `fps` frames a second hears
     /// it, at the default reactivity: the whole mix, or one of its voices
     /// alone (numbered as the shaders number them). `each` sees the analyzer
-    /// after every frame, with the number of that frame.
-    fn demo(solo: Option<usize>, seconds: f32, fps: f32, mut each: impl FnMut(usize, &Analysis)) {
+    /// after every frame, with the number of that frame. (Presets' drivers
+    /// are tested with it too.)
+    pub(crate) fn demo(solo: Option<usize>, seconds: f32, fps: f32, mut each: impl FnMut(usize, &Analysis)) {
         let tap = Tap::new();
         let mut a = Analysis::new();
         a.reactivity = 0.5;
@@ -1895,6 +2069,210 @@ mod tests {
         if let Ok(path) = std::env::var("BUTTERCANDY_TRACE") {
             std::fs::write(path, trace).unwrap();
         }
+    }
+
+    /// How far `a` is from `b` around a circle of circumference 1.
+    fn around(a: f32, b: f32) -> f32 {
+        ((a - b + 0.5).rem_euclid(1.0) - 0.5).abs()
+    }
+
+    /// The grid keeps the demo track's time: its tempo, and its bars where
+    /// the track has them, as the analyzer hears it (a kick about 40 ms after
+    /// it sounds), at each of the frame rates a display might run at.
+    #[test]
+    fn the_grid_keeps_the_demo_tracks_time() {
+        let bar = 4.0 * 60.0 / 124.0;
+        for fps in [60.0, 144.0] {
+            let (mut off, mut tempo, mut lock) = (Vec::new(), 0.0, 0.0);
+            demo(None, 45.0, fps, |frame, a| {
+                let t = (frame + 1) as f32 / fps;
+                if t > 25.0 {
+                    off.push(around(a.grid.bar, ((t - 0.042) / bar).fract()));
+                }
+                (tempo, lock) = (a.grid.tempo, a.grid.lock);
+            });
+            off.sort_by(f32::total_cmp);
+            let median = off[off.len() / 2];
+            let worst = off[off.len() * 19 / 20];
+            assert!((tempo - 124.0).abs() < 1.0, "{fps} fps: tempo {tempo}");
+            assert!(lock > 0.5, "{fps} fps: lock {lock}");
+            assert!(
+                median < 0.02 && worst < 0.05,
+                "{fps} fps: bar off by {median} (95%: {worst})"
+            );
+        }
+    }
+
+    /// A rock beat, `bpm` beats a minute: the kick on the first and third
+    /// beats of each bar, the snare on the second and fourth.
+    fn backbeat(t: f32, bpm: f32) -> f32 {
+        let beat = 60.0 / bpm;
+        let k = t % beat;
+        if (t / beat).floor() as i32 % 2 == 0 {
+            0.8 * (TAU * 55.0 * k * (1.0 - k)).sin() * (-k * 18.0).exp()
+        } else {
+            0.6 * noise((t * 48_000.0) as u32) * (-k * 30.0).exp()
+        }
+    }
+
+    #[test]
+    fn the_grid_finds_tempos_from_slow_to_fast() {
+        for heard in [84.0, 100.0, 128.0, 150.0, 174.0] {
+            let tap = Tap::new();
+            let mut a = Analysis::new();
+            feed(&tap, &mut a, 20.0, |t| backbeat(t, heard));
+            let tempo = a.grid.tempo;
+            // Very fast music may be counted at half speed, as many listeners
+            // feel drum and bass: then a beat is a kick and a snare.
+            let bpm = if heard > 165.0 && tempo < heard * 0.75 {
+                heard / 2.0
+            } else {
+                heard
+            };
+            assert!((tempo - bpm).abs() < bpm * 0.015, "{heard} bpm heard as {tempo}");
+            if bpm != heard {
+                continue;
+            }
+            assert!(a.grid.lock > 0.5, "{bpm} bpm: lock {}", a.grid.lock);
+            // Twenty seconds in: on the beat (or just after, as it is heard),
+            // and on the bar's first beat, since twenty seconds is a whole
+            // number of beats at none of these, look where the last kick was.
+            let since = 20.0 % (60.0 / bpm);
+            let beat = since / (60.0 / bpm);
+            assert!(
+                around(a.grid.beat, beat - 0.042 * bpm / 60.0) < 0.06,
+                "{bpm} bpm: beat at {} not {beat}",
+                a.grid.beat
+            );
+            // The snare is on the second and fourth beats, so the kicks
+            // between them begin the bar's halves (which half begins the
+            // bar, a kick and a snare alone do not say).
+            let bars = 20.0 / (240.0 / bpm) - 0.042 * bpm / 240.0;
+            assert!(
+                around(a.grid.bar * 2.0, bars * 2.0) < 0.06,
+                "{bpm} bpm: bar at {} not {} or {}",
+                a.grid.bar,
+                bars.fract(),
+                (bars + 0.5).fract()
+            );
+        }
+    }
+
+    #[test]
+    fn silence_loosens_the_grid() {
+        let tap = Tap::new();
+        let mut a = Analysis::new();
+        feed(&tap, &mut a, 12.0, |t| backbeat(t, 120.0));
+        assert!(a.grid.lock > 0.5);
+        let beats = a.grid.bars;
+        for _ in 0..300 {
+            a.update(None, 1.0 / 60.0);
+        }
+        assert!(a.grid.lock < 0.1, "lock {}", a.grid.lock);
+        // The clock runs on.
+        assert!(a.grid.bars > beats);
+    }
+
+    /// The demo track's chords, every two bars: Am9, Fmaj9, Cmaj7, Gadd9,
+    /// which are A minor, F, C and G with notes added (the bass decides
+    /// which of the triads in each they are).
+    #[test]
+    fn the_demo_tracks_chords_are_heard() {
+        let bar = 4.0 * 60.0 / 124.0;
+        let names = ["Am", "F", "C", "G"];
+        let (mut right, mut asked) = (0, 0);
+        let mut wrong = Vec::new();
+        demo(None, 60.0, 60.0, |frame, a| {
+            let t = (frame + 1) as f32 / 60.0;
+            let bars = t / bar;
+            // Well into each pair of bars, once the bass is playing.
+            if t > 9.0 && bars % 2.0 > 1.0 && bars % 2.0 < 1.9 {
+                asked += 1;
+                let want = names[(bars / 2.0) as usize % 4];
+                if a.chords.chord.name() == want {
+                    right += 1;
+                } else {
+                    wrong.push(format!("{t:.1}s: {} for {want}", a.chords.chord.name()));
+                }
+            }
+        });
+        assert!(
+            right * 10 >= asked * 9,
+            "{right} of {asked}: {:?}",
+            &wrong[..wrong.len().min(12)]
+        );
+    }
+
+    /// How long after the demo track's chords change the change is heard.
+    ///   cargo test --release chord_change_delay -- --ignored --nocapture
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn chord_change_delay() {
+        let bar = 4.0 * 60.0 / 124.0;
+        let mut was = None;
+        let mut late = Vec::new();
+        demo(None, 100.0, 60.0, |frame, a| {
+            let t = (frame + 1) as f32 / 60.0;
+            let chord = a.chords.chord;
+            if was.is_some_and(|w| w != chord) && t > 8.0 {
+                // The change it belongs to: the last start of a pair of bars.
+                let start = (t / (2.0 * bar)).floor() * 2.0 * bar;
+                late.push(t - start);
+                println!("{t:6.2}: {} ({:.3} s after the change)", chord.name(), t - start);
+            }
+            was = Some(chord);
+        });
+        late.sort_by(f32::total_cmp);
+        println!("median {:.3} s", late[late.len() / 2]);
+    }
+
+    #[test]
+    fn stereo_puts_each_sound_where_it_was_panned() {
+        let tap = Tap::new();
+        let mut a = Analysis::new();
+        let x = |hz: f32| (bin_of(hz) as f32 + 0.5) / BINS as f32;
+        // 220 Hz hard left, 1760 Hz a third of the way to the right, 5 kHz
+        // in the middle.
+        let gain = |pan: f32| {
+            let th = (pan + 1.0) * std::f32::consts::FRAC_PI_4;
+            (th.cos(), th.sin())
+        };
+        let mut played = 0usize;
+        for frame in 0..120 {
+            let until = (frame + 1) * 800;
+            let mut chunk = Vec::new();
+            for i in played..until {
+                let t = i as f32 / 48_000.0;
+                let mut lr = (0.0, 0.0);
+                for (hz, pan) in [(220.0, -1.0), (1760.0, 0.33), (5000.0, 0.0)] {
+                    let (gl, gr) = gain(pan);
+                    let s = 0.3 * (TAU * hz * t).sin();
+                    lr = (lr.0 + s * gl, lr.1 + s * gr);
+                }
+                chunk.extend([lr.0, lr.1]);
+            }
+            played = until;
+            tap.push_interleaved(&chunk, 2);
+            a.update(Some(&tap), 1.0 / 60.0);
+        }
+        let pan_at = |hz: f32| a.tex[BINS * 5 + (x(hz) * BINS as f32) as usize] as f32 / 255.0 * 2.0 - 1.0;
+        let focus_at = |hz: f32| a.tex[BINS * 6 + (x(hz) * BINS as f32) as usize] as f32 / 255.0;
+        assert!(pan_at(220.0) < -0.9, "220 Hz at {}", pan_at(220.0));
+        assert!((pan_at(1760.0) - 0.33).abs() < 0.08, "1760 Hz at {}", pan_at(1760.0));
+        assert!(pan_at(5000.0).abs() < 0.05, "5 kHz at {}", pan_at(5000.0));
+        for hz in [220.0, 1760.0, 5000.0] {
+            assert!(focus_at(hz) > 0.9, "{hz} Hz focus {}", focus_at(hz));
+        }
+        assert!(a.stereo > 0.9);
+        assert!(a.balance < -0.1, "balance {}", a.balance);
+
+        // A mono source has no stereo image at all.
+        let tap = Tap::new();
+        let mut a = Analysis::new();
+        feed(&tap, &mut a, 2.0, |t| 0.3 * (TAU * 440.0 * t).sin());
+        assert!(a.stereo < 0.1, "stereo {}", a.stereo);
+        let pan = a.tex[BINS * 5 + (x(440.0) * BINS as f32) as usize] as f32 / 255.0 * 2.0 - 1.0;
+        assert!(pan.abs() < 0.05, "mono 440 Hz at {pan}");
     }
 
     #[test]

@@ -17,7 +17,7 @@ use crate::settings::Settings;
 use crate::stage::Stage;
 use crate::support::Support;
 use crate::ui::Input;
-use crate::ui::view::{Model, Popover, TrackRow};
+use crate::ui::view::{Model, Popover, TrackRow, UpdateCheck};
 
 const RATE: u32 = 48_000;
 
@@ -124,7 +124,7 @@ fn take(
     let silent = o.silent || state == "hero";
     let source = match state {
         "hero" => Source::None,
-        "player" | "queue" | "palette" | "settings" | "help" | "drop" => Source::Player,
+        "player" | "queue" | "palette" | "settings" | "genres" | "help" | "drop" => Source::Player,
         "system" => Source::System,
         _ => Source::Demo,
     };
@@ -143,6 +143,7 @@ fn take(
     stage.view.popover = match state {
         "palette" => Popover::Palette,
         "settings" => Popover::Settings,
+        "genres" => Popover::Genre,
         "help" => Popover::Help,
         _ => Popover::None,
     };
@@ -234,6 +235,7 @@ fn take(
                 // As a release build shows them.
                 updates: true,
                 version_note: &version_note,
+                update_check: UpdateCheck::Ready,
                 support: if o.oldest { Support::oldest() } else { Support::detect() },
             };
             stage.view.build(&mut stage.ui, &model);

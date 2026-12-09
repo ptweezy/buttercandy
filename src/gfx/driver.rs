@@ -21,8 +21,15 @@ pub const PARAMS: usize = 10;
 pub trait Driver {
     /// Advance by `dt` seconds of the music in `analysis`. Called once for
     /// every frame the preset is drawn in, and not otherwise: a preset that
-    /// is not on screen stands still.
+    /// is not on screen stands still (unless its driver `listens`).
     fn update(&mut self, analysis: &Analysis, dt: f32);
+
+    /// Whether the driver hears the music while its preset is off screen as
+    /// well, and so is updated on every frame: for one that keeps the
+    /// music's history, which gaps would make a lie of.
+    fn listens(&self) -> bool {
+        false
+    }
 
     /// What the shader reads as `uDrive[0]` to `uDrive[9]` this frame.
     fn params(&self) -> [[f32; 4]; PARAMS];
@@ -48,6 +55,10 @@ pub fn for_preset(id: &str) -> Option<Box<dyn Driver>> {
         "lollipop" => Some(Box::new(super::lollipop::Swirl::new())),
         "humbug" => Some(Box::new(super::humbug::Fall::new())),
         "pearl" => Some(Box::new(super::pearl::Necklace::new())),
+        "groove" => Some(Box::new(super::groove::Record::new())),
+        "tonnetz" => Some(Box::new(super::tonnetz::Walk::new())),
+        "loom" => Some(Box::new(super::loom::Threads::new())),
+        "refrain" => Some(Box::new(super::refrain::Form::new())),
         _ => None,
     }
 }

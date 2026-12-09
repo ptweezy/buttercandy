@@ -1,16 +1,20 @@
 //! GPU plumbing shared by the visualizer and the interface.
 
 pub mod driver;
+mod groove;
 mod humbug;
 mod jawbreaker;
 mod lollipop;
+mod loom;
 mod pearl;
 pub mod presets;
+mod refrain;
 pub mod renderer;
 #[cfg(test)]
 mod rock_candy;
 #[cfg(test)]
 mod sugarplum;
+mod tonnetz;
 
 use std::sync::Arc;
 

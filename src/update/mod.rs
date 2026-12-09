@@ -19,8 +19,8 @@
 //! ML-DSA-87; see `feed.rs`. Only builds from the release pipeline update
 //! themselves (it builds them with `BUTTERCANDY_SELF_UPDATE` set): a build
 //! from source is never replaced by someone else's. The check is a request to
-//! github.com that carries nothing but the version and the system, and the
-//! settings can turn it off.
+//! github.com that carries nothing but the version and the system. The
+//! settings can turn the checks off, and can ask for one at once.
 
 mod archive;
 mod feed;
@@ -61,8 +61,13 @@ pub enum Event {
     /// This release has been put in place of the running one, and starts
     /// the next time buttercandy does.
     Installed { version: String },
-    /// This release is out, and this copy cannot update itself: how to.
+    /// This release is out, and this run is not installing it: how it can
+    /// be had.
     Available { version: String, how: &'static str },
+    /// A check the user asked for found nothing newer.
+    UpToDate,
+    /// A check the user asked for could not be made: no network, say.
+    Failed,
 }
 
 /// Whether this build updates itself: one from the release pipeline, with a
@@ -74,7 +79,17 @@ pub fn supported() -> bool {
 /// The background checks, while the app runs. Dropping it ends them.
 pub struct Updater {
     enabled: Arc<AtomicBool>,
-    wake: mpsc::Sender<()>,
+    wake: mpsc::Sender<Wake>,
+}
+
+/// Why the updater is woken before a check is due.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Wake {
+    /// The checks were turned on: check at once.
+    TurnedOn,
+    /// The user asked: check even with the checks turned off, and answer
+    /// whatever comes of it.
+    Asked,
 }
 
 impl Updater {
@@ -82,8 +97,16 @@ impl Updater {
     pub fn set_enabled(&self, on: bool) {
         self.enabled.store(on, Ordering::Relaxed);
         if on {
-            let _ = self.wake.send(());
+            let _ = self.wake.send(Wake::TurnedOn);
         }
+    }
+
+    /// Check at once, because the user asked: even with the checks turned
+    /// off, and with an answer whatever comes of it ([`Event::UpToDate`] and
+    /// [`Event::Failed`] included). False if the updater has stopped, so no
+    /// answer will come.
+    pub fn check_now(&self) -> bool {
+        self.wake.send(Wake::Asked).is_ok()
     }
 }
 
@@ -109,19 +132,24 @@ pub fn start(enabled: bool, notify: impl Fn(Event) + Send + 'static) -> Option<U
     }
 }
 
-fn background(enabled: &AtomicBool, woken: &mpsc::Receiver<()>, notify: &dyn Fn(Event)) {
+fn background(enabled: &AtomicBool, woken: &mpsc::Receiver<Wake>, notify: &dyn Fn(Event)) {
     let mut session = Session::new();
     let mut due = Instant::now() + FIRST_CHECK;
     loop {
-        let forced = match woken.recv_timeout(due.saturating_duration_since(Instant::now())) {
-            Ok(()) => {
-                while woken.try_recv().is_ok() {}
-                true
+        let (forced, asked) = match woken.recv_timeout(due.saturating_duration_since(Instant::now())) {
+            // Wakes that came together take one check, which answers the
+            // user if any of them was theirs.
+            Ok(wake) => {
+                let mut asked = wake == Wake::Asked;
+                for wake in woken.try_iter() {
+                    asked |= wake == Wake::Asked;
+                }
+                (true, asked)
             }
-            Err(RecvTimeoutError::Timeout) => false,
+            Err(RecvTimeoutError::Timeout) => (false, false),
             Err(RecvTimeoutError::Disconnected) => return,
         };
-        if !enabled.load(Ordering::Relaxed) {
+        if !asked && !enabled.load(Ordering::Relaxed) {
             due = Instant::now() + CHECK_EVERY;
             continue;
         }
@@ -130,7 +158,7 @@ fn background(enabled: &AtomicBool, woken: &mpsc::Receiver<()>, notify: &dyn Fn(
             due = Instant::now() + (CHECK_EVERY - age);
             continue;
         }
-        due = match session.check() {
+        due = match session.check(asked) {
             Ok(event) => {
                 record_check();
                 if let Some(event) = event {
@@ -141,6 +169,9 @@ fn background(enabled: &AtomicBool, woken: &mpsc::Receiver<()>, notify: &dyn Fn(
             }
             Err(e) => {
                 log::warn!("update check failed: {e}");
+                if asked {
+                    notify(Event::Failed);
+                }
                 Instant::now() + RETRY_AFTER
             }
         };
@@ -165,12 +196,13 @@ pub fn run_now() -> Result<(), String> {
         Place::Managed(how) => println!("  installed by a package manager: {how}"),
         Place::Stuck(how) => println!("  cannot update itself here: {how}"),
     }
-    let event = session.check()?;
+    let event = session.check(true)?;
     record_check();
     match event {
-        None => println!("up to date"),
         Some(Event::Installed { version }) => println!("installed {version}: it starts the next time buttercandy does"),
         Some(Event::Available { version, how }) => println!("{version} is out: {how}"),
+        // Asked, the check always answers, and a failure is an error.
+        _ => println!("up to date"),
     }
     Ok(())
 }
@@ -212,8 +244,9 @@ impl Session {
         }
     }
 
-    /// Look for a newer release, and install it or say how to.
-    fn check(&mut self) -> Result<Option<Event>, String> {
+    /// Look for a newer release, and install it or say how to. A check the
+    /// user `asked` for always has an answer, even one they have had before.
+    fn check(&mut self, asked: bool) -> Result<Option<Event>, String> {
         let key = feed::public_key().ok_or("this build has no key to check releases with")?;
         let feed = feed_url();
         if !allowed_url(&feed) {
@@ -225,23 +258,26 @@ impl Session {
 
         let have = self.installed.clone().unwrap_or_else(Version::current);
         if manifest.version <= have {
-            return Ok(None);
+            return Ok(self.nothing_new(asked));
         }
         let Some(asset) = manifest.asset() else {
             log::info!("{} has no build for this system", manifest.version);
-            return Ok(None);
+            return Ok(self.nothing_new(asked));
         };
         if !allowed_url(&asset.url) {
             return Err(format!("{} is not a secure address", asset.url));
         }
         let target = match &self.place {
             Place::Own(target) => target.clone(),
-            Place::Managed(how) | Place::Stuck(how) => return Ok(self.tell(&manifest, how)),
+            Place::Managed(how) | Place::Stuck(how) => return Ok(self.tell(&manifest, how, asked)),
         };
         // One run installs at a time; another that is at it already will
         // put the same release in place.
         let Some(_lock) = lock().map_err(|e| format!("could not take the update lock: {e}"))? else {
-            return Ok(None);
+            return Ok(asked.then(|| Event::Available {
+                version: manifest.version.to_string(),
+                how: "another buttercandy is installing it",
+            }));
         };
         match self.install(asset, &target, &manifest.version) {
             Ok(()) => {
@@ -252,15 +288,27 @@ impl Session {
             }
             Err(Failure::Stuck(how)) => {
                 self.place = Place::Stuck(how);
-                Ok(self.tell(&manifest, how))
+                Ok(self.tell(&manifest, how, asked))
             }
             Err(Failure::Error(e)) => Err(e),
         }
     }
 
-    /// Tell the user about a release, once.
-    fn tell(&mut self, manifest: &Manifest, how: &'static str) -> Option<Event> {
-        if self.told.as_ref() == Some(&manifest.version) {
+    /// What a check that found nothing to install says: nothing, unless the
+    /// user asked, who hears that this copy is up to date, or that what this
+    /// run has put in place starts next time.
+    fn nothing_new(&self, asked: bool) -> Option<Event> {
+        asked.then(|| match &self.installed {
+            Some(version) => Event::Installed {
+                version: version.to_string(),
+            },
+            None => Event::UpToDate,
+        })
+    }
+
+    /// Tell the user about a release: once, unless they ask.
+    fn tell(&mut self, manifest: &Manifest, how: &'static str, asked: bool) -> Option<Event> {
+        if !asked && self.told.as_ref() == Some(&manifest.version) {
             return None;
         }
         self.told = Some(manifest.version.clone());
@@ -407,6 +455,38 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn a_check_the_user_asked_for_always_answers() {
+        let manifest = feed::tests::manifest();
+        let how = install::DOWNLOAD;
+        let mut session = Session {
+            place: Place::Stuck(how),
+            agent: agent(),
+            installed: None,
+            told: None,
+        };
+        // Nothing newer: only the user hears so, when they ask.
+        assert!(session.nothing_new(false).is_none());
+        assert!(matches!(session.nothing_new(true), Some(Event::UpToDate)));
+        // A release this copy cannot install is told of once by the
+        // background checks, and again whenever the user asks.
+        assert!(matches!(
+            session.tell(&manifest, how, false),
+            Some(Event::Available { .. })
+        ));
+        assert!(session.tell(&manifest, how, false).is_none());
+        assert!(matches!(
+            session.tell(&manifest, how, true),
+            Some(Event::Available { version, .. }) if version == "0.3.0"
+        ));
+        // Once this run has put a release in place, that is the answer.
+        session.installed = Some(manifest.version.clone());
+        assert!(matches!(
+            session.nothing_new(true),
+            Some(Event::Installed { version }) if version == "0.3.0"
+        ));
     }
 
     #[test]

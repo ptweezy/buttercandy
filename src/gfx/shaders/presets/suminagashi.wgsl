@@ -1,4 +1,4 @@
-// Taffy: ink dropped into a slow curl-noise current, pulled like warm candy.
+// Suminagashi: floating ink, carried on a slow curl-noise current.
 //
 // The music is a paper marbler working over a dark bath. Pure feedback: each
 // frame moves the previous one and adds fresh ink. Every move is one of the

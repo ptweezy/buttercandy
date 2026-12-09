@@ -12,7 +12,7 @@ use bytemuck::{Pod, Zeroable};
 
 use super::Gpu;
 use super::driver::{self, DATA_H, DATA_W, Driver, PARAMS};
-use super::presets::{self, PRESETS, Preset};
+use super::presets::{self, MAX_LAYERS, PRESETS, Preset};
 use crate::audio::analysis::{Analysis, BINS, HIST_H, HIST_W, ROWS};
 use crate::palette::{PALETTE_ROWS, PALETTE_TEXELS, Palette};
 
@@ -21,6 +21,8 @@ pub const FRAME_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const BLOOM_LEVELS: usize = 6;
 const BACKDROP_LEVELS: usize = 4;
 const TRANSITION_SECS: f32 = 1.8;
+/// The most times a preset's state is stepped in one frame.
+const MAX_STEPS: u32 = 32;
 
 /// What every preset is told each frame. Mirrors `Globals` in
 /// `shaders/preset_header.wgsl`, which says what each field holds.
@@ -44,6 +46,12 @@ struct Globals {
     hat_hits: [f32; 4],
     note_hits: [f32; 4],
     h: [f32; 4],
+    i: [f32; 4],
+    j: [f32; 4],
+    k: [f32; 4],
+    l: [f32; 4],
+    m: [f32; 4],
+    n: [f32; 4],
     drive: [[f32; 4]; PARAMS],
 }
 
@@ -68,8 +76,15 @@ struct Target {
 struct Slot {
     preset: usize,
     targets: [Target; 2],
+    /// For a preset that keeps more than one set of state, the sets after
+    /// the first on each side of the pair, and for each side a bind group
+    /// that reads all its sets at once.
+    extra: [Vec<Target>; 2],
+    layer_bind: [Option<wgpu::BindGroup>; 2],
     front: usize,
     needs_clear: bool,
+    /// How many times its state is stepped this frame.
+    steps: u32,
     /// For a preset that keeps state, `targets` hold the state and this the
     /// picture made from it. Made when such a preset is first drawn here.
     shown: Option<Target>,
@@ -83,12 +98,17 @@ pub struct Renderer {
     scene_size: (u32, u32),
 
     tex_bgl: wgpu::BindGroupLayout,
+    /// Reads every set of a preset's state at once.
+    layers_bgl: wgpu::BindGroupLayout,
     post_bgl: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     /// One of each to a slot: two presets drawn in the same frame (during a
     /// cross-dissolve) each see their own driver's numbers and table.
+    /// A copy of the globals for each step of a frame, `globals_stride`
+    /// bytes apart, differing only in which step it is.
     globals_buf: [wgpu::Buffer; 2],
     globals_bind: [wgpu::BindGroup; 2],
+    globals_stride: u64,
     data_tex: [wgpu::Texture; 2],
     /// Each preset's driver, if it has one.
     drivers: Vec<Option<Box<dyn Driver>>>,
@@ -98,6 +118,8 @@ pub struct Renderer {
     pal_tex: wgpu::Texture,
 
     preset_layout: wgpu::PipelineLayout,
+    /// For the presets that keep more than one set of state.
+    layers_layout: wgpu::PipelineLayout,
     preset_pipelines: Vec<Option<wgpu::RenderPipeline>>,
     /// The second pass of the presets that keep state.
     show_pipelines: Vec<Option<wgpu::RenderPipeline>>,
@@ -210,6 +232,24 @@ pub fn fullscreen_pipeline(
     format: wgpu::TextureFormat,
     blend: Option<wgpu::BlendState>,
 ) -> wgpu::RenderPipeline {
+    let target = wgpu::ColorTargetState {
+        format,
+        blend,
+        write_mask: wgpu::ColorWrites::ALL,
+    };
+    fullscreen_pipeline_to(device, label, layout, module, fs_entry, &[Some(target)])
+}
+
+/// A pipeline that draws one fullscreen triangle with `fs_entry` into
+/// several targets at once.
+fn fullscreen_pipeline_to(
+    device: &wgpu::Device,
+    label: &str,
+    layout: &wgpu::PipelineLayout,
+    module: &wgpu::ShaderModule,
+    fs_entry: &str,
+    targets: &[Option<wgpu::ColorTargetState>],
+) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(label),
         layout: Some(layout),
@@ -226,11 +266,7 @@ pub fn fullscreen_pipeline(
             module,
             entry_point: Some(fs_entry),
             compilation_options: Default::default(),
-            targets: &[Some(wgpu::ColorTargetState {
-                format,
-                blend,
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
+            targets,
         }),
         multiview_mask: None,
         cache: None,
@@ -239,21 +275,47 @@ pub fn fullscreen_pipeline(
 
 /// Begin a single-target render pass.
 pub fn begin<'a>(encoder: &'a mut wgpu::CommandEncoder, view: &wgpu::TextureView, clear: bool) -> wgpu::RenderPass<'a> {
+    let load = if clear {
+        wgpu::LoadOp::Clear(wgpu::Color::BLACK)
+    } else {
+        wgpu::LoadOp::Load
+    };
+    begin_with(encoder, view, load)
+}
+
+/// Begin a single-target render pass that starts from what `load` says.
+fn begin_with<'a>(
+    encoder: &'a mut wgpu::CommandEncoder,
+    view: &wgpu::TextureView,
+    load: wgpu::LoadOp<wgpu::Color>,
+) -> wgpu::RenderPass<'a> {
+    begin_all(encoder, &[view], load)
+}
+
+/// Begin a render pass into several targets at once, each starting from what
+/// `load` says.
+fn begin_all<'a>(
+    encoder: &'a mut wgpu::CommandEncoder,
+    views: &[&wgpu::TextureView],
+    load: wgpu::LoadOp<wgpu::Color>,
+) -> wgpu::RenderPass<'a> {
+    let attachments: Vec<_> = views
+        .iter()
+        .map(|view| {
+            Some(wgpu::RenderPassColorAttachment {
+                view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })
+        })
+        .collect();
     encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: None,
-        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view,
-            depth_slice: None,
-            resolve_target: None,
-            ops: wgpu::Operations {
-                load: if clear {
-                    wgpu::LoadOp::Clear(wgpu::Color::BLACK)
-                } else {
-                    wgpu::LoadOp::Load
-                },
-                store: wgpu::StoreOp::Store,
-            },
-        })],
+        color_attachments: &attachments,
         depth_stencil_attachment: None,
         timestamp_writes: None,
         occlusion_query_set: None,
@@ -261,27 +323,70 @@ pub fn begin<'a>(encoder: &'a mut wgpu::CommandEncoder, view: &wgpu::TextureView
     })
 }
 
+/// What a preset's feedback pair is cleared to before it draws there: black
+/// for a picture, and for kept state nothing at all, so that each of its four
+/// numbers starts at 0.
+fn blank(preset: &Preset) -> wgpu::LoadOp<wgpu::Color> {
+    wgpu::LoadOp::Clear(if preset.stateful {
+        wgpu::Color::TRANSPARENT
+    } else {
+        wgpu::Color::BLACK
+    })
+}
+
+/// How many sets of four numbers a pixel a preset keeps (1 for a picture).
+fn layers(preset: &Preset) -> usize {
+    if preset.stateful {
+        preset.state_layers.clamp(1, MAX_LAYERS) as usize
+    } else {
+        1
+    }
+}
+
 /// Compile a preset body into its pipeline (and, if the preset keeps state,
-/// the pipeline of its second pass), or say why it would not compile.
+/// the pipeline of its second pass), or say why it would not compile. A
+/// preset that keeps more than one set of state reads them with
+/// `layers_layout`, the rest with `layout`.
 fn compile_preset(
     device: &wgpu::Device,
     layout: &wgpu::PipelineLayout,
+    layers_layout: &wgpu::PipelineLayout,
     preset: &Preset,
     body: &str,
 ) -> Result<(wgpu::RenderPipeline, Option<wgpu::RenderPipeline>), String> {
     let id = preset.id;
+    let n = layers(preset);
+    let layout = if n > 1 { layers_layout } else { layout };
     let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some(id),
         source: wgpu::ShaderSource::Wgsl(presets::assemble(body, preset).into()),
     });
-    let pipeline = fullscreen_pipeline(device, id, layout, &module, "fs_main", SCENE_FORMAT, None);
+    let target = Some(wgpu::ColorTargetState {
+        format: SCENE_FORMAT,
+        blend: None,
+        write_mask: wgpu::ColorWrites::ALL,
+    });
+    let pipeline = fullscreen_pipeline_to(device, id, layout, &module, "fs_main", &vec![target; n]);
     let show = preset
         .stateful
         .then(|| fullscreen_pipeline(device, id, layout, &module, "fs_show", SCENE_FORMAT, None));
     match pollster::block_on(scope.pop()) {
         None => Ok((pipeline, show)),
         Some(err) => Err(err.to_string()),
+    }
+}
+
+/// The size of a slot's feedback pair: the picture's (`scene`), or for a
+/// preset that keeps a fixed number of rows of state, that many rows in the
+/// shape of the window (`out`), which the render scale does not change.
+fn state_size(preset: &Preset, scene: (u32, u32), out: (u32, u32)) -> (u32, u32) {
+    match preset.state_rows {
+        0 => scene,
+        rows => {
+            let w = (rows as f32 * out.0 as f32 / out.1.max(1) as f32).round() as u32;
+            (w.max(1), rows)
+        }
     }
 }
 
@@ -306,10 +411,30 @@ impl Renderer {
             label: Some("texture + sampler"),
             entries: &[texture_entry(0), sampler_entry(1)],
         });
+        let layers_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("state layers"),
+            entries: &[
+                texture_entry(0),
+                sampler_entry(1),
+                texture_entry(2),
+                texture_entry(3),
+                texture_entry(4),
+            ],
+        });
         let globals_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("preset globals"),
             entries: &[
-                uniform_entry(0),
+                // One step's copy of the globals, picked by offset.
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: true,
+                        min_binding_size: wgpu::BufferSize::new(size_of::<Globals>() as u64),
+                    },
+                    count: None,
+                },
                 texture_entry(1),
                 texture_entry(2),
                 texture_entry(3),
@@ -373,7 +498,9 @@ impl Renderer {
         let post_buf = uniform("post", size_of::<Post>() as u64);
 
         let view = |t: &wgpu::Texture| t.create_view(&Default::default());
-        let globals_buf = [0, 1].map(|_| uniform("globals", size_of::<Globals>() as u64));
+        let globals_stride =
+            (size_of::<Globals>() as u64).next_multiple_of(device.limits().min_uniform_buffer_offset_alignment as u64);
+        let globals_buf = [0, 1].map(|_| uniform("globals", globals_stride * MAX_STEPS as u64));
         let data_tex =
             [0, 1].map(|_| data_texture(device, "driver table", DATA_W, DATA_H, wgpu::TextureFormat::Rgba32Float));
         let globals_bind = [0, 1].map(|i| {
@@ -383,7 +510,11 @@ impl Renderer {
                 entries: &[
                     wgpu::BindGroupEntry {
                         binding: 0,
-                        resource: globals_buf[i].as_entire_binding(),
+                        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                            buffer: &globals_buf[i],
+                            offset: 0,
+                            size: wgpu::BufferSize::new(size_of::<Globals>() as u64),
+                        }),
                     },
                     wgpu::BindGroupEntry {
                         binding: 1,
@@ -425,6 +556,7 @@ impl Renderer {
             })
         };
         let preset_layout = layout("preset", &[Some(&globals_bgl), Some(&tex_bgl)]);
+        let layers_layout = layout("preset layers", &[Some(&globals_bgl), Some(&layers_bgl)]);
         let post_layout = layout("post", &[Some(&post_bgl)]);
         let tex_layout = layout("texture", &[Some(&tex_bgl)]);
 
@@ -527,7 +659,7 @@ impl Renderer {
         let (preset_pipelines, show_pipelines) = PRESETS
             .iter()
             .map(|p| {
-                compile_preset(device, &preset_layout, p, p.source)
+                compile_preset(device, &preset_layout, &layers_layout, p, p.source)
                     .inspect_err(|err| log::error!("preset '{}' failed to compile:\n{err}", p.id))
                     .map_or((None, None), |(main, show)| (Some(main), show))
             })
@@ -542,10 +674,12 @@ impl Renderer {
             out_size: (width.max(1), height.max(1)),
             scene_size,
             tex_bgl,
+            layers_bgl,
             post_bgl,
             sampler: sampler_clamp,
             globals_buf,
             globals_bind,
+            globals_stride,
             data_tex,
             drivers: PRESETS.iter().map(|p| driver::for_preset(p.id)).collect(),
             post_buf,
@@ -553,6 +687,7 @@ impl Renderer {
             hist_tex,
             pal_tex,
             preset_layout,
+            layers_layout,
             preset_pipelines,
             show_pipelines,
             prefilter,
@@ -622,24 +757,27 @@ impl Renderer {
         Target { texture, view, bind }
     }
 
-    /// The targets drawn at the render scale: each slot's feedback pair and
-    /// the bloom chain, with the size they came out at.
+    /// The targets drawn at the render scale: each slot's feedback pair (for
+    /// the slot's preset) and the bloom chain, with the size they came out at.
     fn scene_targets(
         device: &wgpu::Device,
         bgl: &wgpu::BindGroupLayout,
         sampler: &wgpu::Sampler,
         out: (u32, u32),
         scale: f32,
-        preset: usize,
+        presets: [usize; 2],
     ) -> ([Slot; 2], Vec<Target>, (u32, u32)) {
         let sw = ((out.0.max(1) as f32 * scale).round() as u32).max(1);
         let sh = ((out.1.max(1) as f32 * scale).round() as u32).max(1);
         let make = |label: &str, w, h, format| Self::target(device, bgl, sampler, label, w, h, format);
         let slot = |preset| Slot {
             preset,
-            targets: [make("scene", sw, sh, SCENE_FORMAT), make("scene", sw, sh, SCENE_FORMAT)],
+            targets: Self::feedback_pair(device, bgl, sampler, state_size(&PRESETS[preset], (sw, sh), out)),
+            extra: [Vec::new(), Vec::new()],
+            layer_bind: [None, None],
             front: 0,
             needs_clear: true,
+            steps: 1,
             shown: None,
         };
         let mut bloom = Vec::new();
@@ -650,7 +788,17 @@ impl Renderer {
             }
             bloom.push(make("bloom", w, h, SCENE_FORMAT));
         }
-        ([slot(preset), slot(preset)], bloom, (sw, sh))
+        ([slot(presets[0]), slot(presets[1])], bloom, (sw, sh))
+    }
+
+    /// A slot's feedback pair, `size` big.
+    fn feedback_pair(
+        device: &wgpu::Device,
+        bgl: &wgpu::BindGroupLayout,
+        sampler: &wgpu::Sampler,
+        size: (u32, u32),
+    ) -> [Target; 2] {
+        [0, 1].map(|_| Self::target(device, bgl, sampler, "scene", size.0, size.1, SCENE_FORMAT))
     }
 
     #[allow(clippy::type_complexity)]
@@ -663,7 +811,7 @@ impl Renderer {
         preset: usize,
     ) -> ([Slot; 2], Vec<Target>, Target, Vec<Target>, (u32, u32)) {
         let (ow, oh) = (out.0.max(1), out.1.max(1));
-        let (slots, bloom, scene_size) = Self::scene_targets(device, bgl, sampler, out, scale, preset);
+        let (slots, bloom, scene_size) = Self::scene_targets(device, bgl, sampler, out, scale, [preset; 2]);
         let make = |label: &str, w, h, format| Self::target(device, bgl, sampler, label, w, h, format);
         let frame = make("frame", ow, oh, FRAME_FORMAT);
         let backdrop = (0..BACKDROP_LEVELS)
@@ -716,24 +864,41 @@ impl Renderer {
             return;
         }
         self.render_scale = scale;
+        let presets = [self.slots[0].preset, self.slots[1].preset];
         let (mut slots, bloom, scene_size) =
-            Self::scene_targets(&gpu.device, &self.tex_bgl, &self.sampler, self.out_size, scale, 0);
+            Self::scene_targets(&gpu.device, &self.tex_bgl, &self.sampler, self.out_size, scale, presets);
         if scene_size == self.scene_size {
             return;
         }
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        for (i, (new, old)) in slots.iter_mut().zip(&self.slots).enumerate() {
+        for (i, new) in slots.iter_mut().enumerate() {
+            let old = &mut self.slots[i];
             new.preset = old.preset;
             // Only a slot on screen has a picture worth keeping.
             let showing = i == self.current || self.transition.is_some();
+            if layers(&PRESETS[old.preset]) > 1 {
+                // Several sets of state are carried over whole when their
+                // size has not changed (as for a fixed number of rows), and
+                // otherwise start again.
+                let size = |t: &[Target; 2]| (t[0].texture.width(), t[0].texture.height());
+                if showing && !old.needs_clear && size(&old.targets) == size(&new.targets) {
+                    std::mem::swap(&mut new.targets, &mut old.targets);
+                    std::mem::swap(&mut new.extra, &mut old.extra);
+                    std::mem::swap(&mut new.layer_bind, &mut old.layer_bind);
+                    new.front = old.front;
+                    new.needs_clear = false;
+                }
+                continue;
+            }
             if showing && !old.needs_clear {
                 // All but the rows the preset keeps as memory, which are
                 // left as empty as the clear makes them.
                 let (top, bottom) = PRESETS[old.preset].memory;
-                let rows = scene_size.1.saturating_sub(top + bottom);
-                let mut pass = begin(&mut encoder, &new.targets[new.front].view, true);
+                let (w, h) = (new.targets[0].texture.width(), new.targets[0].texture.height());
+                let rows = h.saturating_sub(top + bottom);
+                let mut pass = begin_with(&mut encoder, &new.targets[new.front].view, blank(&PRESETS[old.preset]));
                 if rows > 0 {
-                    pass.set_scissor_rect(0, top, scene_size.0, rows);
+                    pass.set_scissor_rect(0, top, w, rows);
                     pass.set_pipeline(&self.resample);
                     pass.set_bind_group(0, &old.targets[old.front].bind, &[]);
                     pass.draw(0..3, 0..1);
@@ -767,7 +932,13 @@ impl Renderer {
     /// Replace a preset's shader with `body`, the text of a preset file. On
     /// a compile error the preset is left as it was.
     pub fn load_preset(&mut self, gpu: &Gpu, index: usize, body: &str) -> Result<(), String> {
-        let (pipeline, show) = compile_preset(&gpu.device, &self.preset_layout, &PRESETS[index], body)?;
+        let (pipeline, show) = compile_preset(
+            &gpu.device,
+            &self.preset_layout,
+            &self.layers_layout,
+            &PRESETS[index],
+            body,
+        )?;
         self.preset_pipelines[index] = Some(pipeline);
         self.show_pipelines[index] = show;
         Ok(())
@@ -817,14 +988,73 @@ impl Renderer {
                 write_texture(&gpu.queue, &self.data_tex[index], 16, bytemuck::cast_slice(table));
             }
         }
-        gpu.queue
-            .write_buffer(&self.globals_buf[index], 0, bytemuck::bytes_of(globals));
+        // A copy for each step of the frame, saying which it is. A frame
+        // shorter than a sixtieth of a second runs its share of the steps,
+        // counted with a little slack so that one of exactly a sixtieth runs
+        // them all; a longer frame runs them all and no more.
+        let preset = &PRESETS[self.slots[index].preset];
+        let steps = if preset.stateful {
+            let n = preset.state_steps.clamp(1, MAX_STEPS);
+            ((n as f32 * dt * 60.0 - 0.01).ceil() as u32).clamp(1, n)
+        } else {
+            1
+        };
+        self.slots[index].steps = steps;
+        let stride = self.globals_stride as usize;
+        let mut bytes = vec![0u8; stride * steps as usize];
+        for step in 0..steps {
+            globals.h[2] = steps as f32;
+            globals.h[3] = step as f32;
+            let at = step as usize * stride;
+            bytes[at..at + size_of::<Globals>()].copy_from_slice(bytemuck::bytes_of(globals));
+        }
+        gpu.queue.write_buffer(&self.globals_buf[index], 0, &bytes);
     }
 
     /// Give a slot the target its preset's picture goes to, if the preset
-    /// keeps state, and take it away if it does not.
+    /// keeps state, and take it away if it does not; and a feedback pair of
+    /// the size the preset keeps its state at.
     fn fit_slot(&mut self, gpu: &Gpu, index: usize) {
-        let stateful = PRESETS[self.slots[index].preset].stateful;
+        let preset = &PRESETS[self.slots[index].preset];
+        let size = state_size(preset, self.scene_size, self.out_size);
+        let n = layers(preset);
+        let device = &gpu.device;
+        let slot = &mut self.slots[index];
+        let pair = &slot.targets[0].texture;
+        let resized = (pair.width(), pair.height()) != size;
+        if resized {
+            slot.targets = Self::feedback_pair(device, &self.tex_bgl, &self.sampler, size);
+            slot.needs_clear = true;
+        }
+        // The sets of state after the first, and what reads them all.
+        if resized || slot.extra[0].len() != n - 1 {
+            let make = || {
+                Self::target(
+                    device,
+                    &self.tex_bgl,
+                    &self.sampler,
+                    "state",
+                    size.0,
+                    size.1,
+                    SCENE_FORMAT,
+                )
+            };
+            slot.extra = [0, 1].map(|_| (1..n).map(|_| make()).collect());
+            slot.layer_bind = [None, None];
+            slot.needs_clear = true;
+        }
+        if n > 1 && slot.layer_bind[0].is_none() {
+            slot.layer_bind = [0, 1].map(|side| {
+                Some(Self::layer_bind(
+                    device,
+                    &self.layers_bgl,
+                    &self.sampler,
+                    &slot.targets[side],
+                    &slot.extra[side],
+                ))
+            });
+        }
+        let stateful = preset.stateful;
         if stateful && self.slots[index].shown.is_none() {
             let (w, h) = self.scene_size;
             self.slots[index].shown = Some(Self::target(
@@ -841,34 +1071,89 @@ impl Renderer {
         }
     }
 
+    /// A bind group that reads every set of one side of a slot's state: the
+    /// first, the sampler, then the rest, with the first again in the places
+    /// of sets the preset does not keep.
+    fn layer_bind(
+        device: &wgpu::Device,
+        bgl: &wgpu::BindGroupLayout,
+        sampler: &wgpu::Sampler,
+        first: &Target,
+        rest: &[Target],
+    ) -> wgpu::BindGroup {
+        let view = |i: usize| wgpu::BindingResource::TextureView(rest.get(i).map_or(&first.view, |t| &t.view));
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("state layers"),
+            layout: bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&first.view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: view(0),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: view(1),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: view(2),
+                },
+            ],
+        })
+    }
+
     fn draw_slot(&mut self, encoder: &mut wgpu::CommandEncoder, index: usize) {
+        let stride = self.globals_stride;
         let slot = &mut self.slots[index];
         if slot.needs_clear {
             // Feedback presets must not inherit another preset's last frame.
-            for t in &slot.targets {
-                drop(begin(encoder, &t.view, true));
+            let blank = blank(&PRESETS[slot.preset]);
+            for t in slot.targets.iter().chain(slot.extra.iter().flatten()) {
+                drop(begin_with(encoder, &t.view, blank));
             }
             slot.needs_clear = false;
         }
-        let back = 1 - slot.front;
-        {
-            let mut pass = begin(encoder, &slot.targets[back].view, true);
-            if let Some(pipeline) = &self.preset_pipelines[slot.preset] {
-                pass.set_pipeline(pipeline);
-                pass.set_bind_group(0, &self.globals_bind[index], &[]);
-                pass.set_bind_group(1, &slot.targets[slot.front].bind, &[]);
-                pass.draw(0..3, 0..1);
+        // Each step reads one side of the pair, every set of it, and writes
+        // the other.
+        let steps = slot.steps.max(1);
+        for step in 0..steps {
+            let back = 1 - slot.front;
+            {
+                let views: Vec<&wgpu::TextureView> = std::iter::once(&slot.targets[back].view)
+                    .chain(slot.extra[back].iter().map(|t| &t.view))
+                    .collect();
+                let mut pass = begin_all(encoder, &views, wgpu::LoadOp::Clear(wgpu::Color::BLACK));
+                if let Some(pipeline) = &self.preset_pipelines[slot.preset] {
+                    pass.set_pipeline(pipeline);
+                    pass.set_bind_group(0, &self.globals_bind[index], &[(step as u64 * stride) as u32]);
+                    let read = slot.layer_bind[slot.front]
+                        .as_ref()
+                        .unwrap_or(&slot.targets[slot.front].bind);
+                    pass.set_bind_group(1, read, &[]);
+                    pass.draw(0..3, 0..1);
+                }
             }
+            slot.front = back;
         }
         // A preset that keeps state: now make the picture from it.
         if let (Some(shown), Some(pipeline)) = (&slot.shown, &self.show_pipelines[slot.preset]) {
             let mut pass = begin(encoder, &shown.view, true);
             pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, &self.globals_bind[index], &[]);
-            pass.set_bind_group(1, &slot.targets[back].bind, &[]);
+            pass.set_bind_group(0, &self.globals_bind[index], &[((steps - 1) as u64 * stride) as u32]);
+            let read = slot.layer_bind[slot.front]
+                .as_ref()
+                .unwrap_or(&slot.targets[slot.front].bind);
+            pass.set_bind_group(1, read, &[]);
             pass.draw(0..3, 0..1);
         }
-        slot.front = back;
     }
 
     fn post_bind(
@@ -923,6 +1208,7 @@ impl Renderer {
         }
         let (sw, sh) = self.scene_size;
         let [low, mid, high] = &analysis.onsets;
+        let (grid, chords) = (&analysis.grid, &analysis.chords);
         // A pulse is as tall as the picture is asked to react.
         let react = analysis.reactivity.clamp(0.0, 1.0);
         let beat = analysis.beat.pulse * react;
@@ -949,6 +1235,27 @@ impl Renderer {
             hat_hits: high.hits,
             note_hits: analysis.note.hits,
             h: [analysis.note.pulse * react, analysis.note.count, 0.0, 0.0],
+            i: [grid.tempo, grid.beat, grid.bar, grid.lock],
+            j: [grid.bars, grid.beat_of_bar, 0.0, 0.0],
+            k: [
+                chords.chord.root as f32,
+                chords.chord.minor as u8 as f32,
+                chords.sure,
+                chords.held,
+            ],
+            l: [
+                chords.before.root as f32,
+                chords.before.minor as u8 as f32,
+                chords.bass.map_or(-1.0, |pc| pc as f32),
+                0.0,
+            ],
+            m: [
+                chords.key.root as f32,
+                chords.key.minor as u8 as f32,
+                chords.key_sure,
+                0.0,
+            ],
+            n: [analysis.width, analysis.balance, analysis.stereo, 0.0],
             drive: [[0.0; 4]; PARAMS],
         };
 
@@ -978,6 +1285,18 @@ impl Renderer {
             self.fit_slot(gpu, 1 - self.current);
             self.feed_slot(gpu, analysis, dt, &mut globals, 1 - self.current);
             self.draw_slot(encoder, 1 - self.current);
+        }
+        // A driver that keeps the music's history hears it off screen too.
+        let drawn = [self.slots[self.current].preset, self.slots[1 - self.current].preset];
+        let both = self.transition.is_some();
+        for (i, driver) in self.drivers.iter_mut().enumerate() {
+            if let Some(driver) = driver
+                && driver.listens()
+                && i != drawn[0]
+                && !(both && i == drawn[1])
+            {
+                driver.update(analysis, dt);
+            }
         }
 
         fn front(s: &Slot) -> &wgpu::TextureView {

@@ -625,7 +625,8 @@ jobs:
       NEW: ${{ needs.version.outputs.new }}
       GH_REPO: ${{ github.repository }}
       # Every file a release carries, besides SHA256SUMS. A missing one
-      # fails the release.
+      # fails the release. README.md links to them by name under
+      # releases/latest/download/, so keep version numbers out of them.
       ASSETS: >-
         buttercandy-windows-amd64.exe
         buttercandy-windows-arm64.exe

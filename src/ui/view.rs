@@ -48,6 +48,8 @@ pub struct Model<'a> {
     pub updates: bool,
     /// The version, and what the updater has done about a newer one.
     pub version_note: &'a str,
+    /// Whether the settings offer to check for updates at once.
+    pub update_check: UpdateCheck,
     /// What this system can do. What it cannot is drawn dimmed, with what
     /// it needs.
     pub support: Support,
@@ -57,8 +59,8 @@ pub struct Model<'a> {
 pub enum Action {
     SetPreset(usize),
     StepPreset(i32),
-    /// Switch to the next (or previous) genre of presets.
-    StepGenre(i32),
+    /// Switch to a genre, at the preset last shown there.
+    SetGenre(usize),
     SetPalette(usize),
     OpenFiles,
     StartSystem,
@@ -85,9 +87,14 @@ pub enum Action {
     SetTargetFps(u32),
     ToggleFps,
     ToggleAutoUpdate,
+    /// Look for a newer release at once.
+    CheckForUpdates,
     PlayIndex(usize),
     RemoveIndex(usize),
     ClearQueue,
+    /// Stop what is playing and go back to the landing screen. The queue
+    /// stays, so Space plays it again.
+    GoHome,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -95,7 +102,21 @@ pub enum Popover {
     None,
     Palette,
     Settings,
+    /// The list of genres, dropped down from the genre button.
+    Genre,
     Help,
+}
+
+/// Where checking for updates stands, for the settings.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum UpdateCheck {
+    /// The settings offer to check at once.
+    Ready,
+    /// A check the user asked for is under way.
+    Checking,
+    /// A newer release is in place for the next launch, so there is nothing
+    /// to check for until then.
+    Installed,
 }
 
 pub struct View {
@@ -113,6 +134,9 @@ pub struct View {
     over_chrome: bool,
     /// The pointer should be hidden (chrome has faded out).
     pub hide_cursor: bool,
+    /// Where the genre button was drawn, for the list of genres to hang
+    /// from; `None` while the top bar has no room for it.
+    genre_anchor: Option<Rect>,
 }
 
 const TEXT: Color = [0.98, 0.97, 1.0, 1.0];
@@ -122,6 +146,9 @@ const TOAST_LIFE: f32 = 2.6;
 /// one, and the height of a row.
 const PALETTE_COL: f32 = 236.0;
 const PALETTE_ROW: f32 = 36.0;
+/// The list of genres: the height of a row, and the margin around the rows.
+const GENRE_ROW: f32 = 36.0;
+const GENRE_PAD: f32 = 6.0;
 
 fn dim(a: f32) -> Color {
     [0.98, 0.97, 1.0, a]
@@ -383,6 +410,24 @@ impl Cx<'_> {
         self.ui.glass(knob, 9.0, bead());
         hit.clicked
     }
+
+    /// A text link in `r`, as quiet as the words around it until the
+    /// pointer finds it. Returns whether it was clicked.
+    fn link(&mut self, key: &str, text: &str, r: Rect, size: f32, tip: &str) -> bool {
+        let wid = id(key, 0);
+        let hit = self.ui.interact(wid, r.inset(-4.0));
+        let (hv, _) = self.hover_anim(wid, &hit);
+        self.ui.label(text, r, size, MEDIUM, dim(0.66 + 0.34 * hv), Align::Left);
+        // A hairline underline, on the pixel grid like the text, that takes
+        // the palette's colors on hover.
+        let s = self.ui.scale;
+        let rule = Rect::new(r.x, ((r.cy() + size * 0.64) * s).round() / s, r.w, 1.0);
+        self.ui.rect(rule, 0.0, white(0.24 * (1.0 - hv)));
+        self.ui
+            .gradient(rule, 0.0, alpha(self.a1, hv), alpha(self.a2, hv), false);
+        self.tip(wid, &hit, r, tip, true);
+        hit.clicked
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -406,6 +451,7 @@ impl View {
             last_mouse: (-1.0, -1.0),
             over_chrome: false,
             hide_cursor: false,
+            genre_anchor: None,
         }
     }
 
@@ -502,6 +548,15 @@ impl View {
                     self.popover = Popover::None;
                 }
             }
+            Popover::Genre => {
+                // The button itself toggles the list, when the click lands.
+                let keep = self.genre_anchor.is_some_and(|anchor| {
+                    anchor.contains(input.mouse) || genre_list_rect(cx.ui, anchor).contains(input.mouse)
+                });
+                if input.pressed && !keep {
+                    self.popover = Popover::None;
+                }
+            }
             Popover::Help => {
                 if input.pressed {
                     self.popover = Popover::None;
@@ -511,6 +566,12 @@ impl View {
         }
         match self.popover {
             Popover::Palette | Popover::Settings => cx.ui.blockers.push(pop),
+            Popover::Genre => {
+                if let Some(anchor) = self.genre_anchor {
+                    let list = genre_list_rect(cx.ui, anchor);
+                    cx.ui.blockers.push(list);
+                }
+            }
             Popover::Help => cx.ui.blockers.push(Rect::new(0.0, 0.0, w, h)),
             Popover::None => {}
         }
@@ -534,6 +595,10 @@ impl View {
                 cx.ui.rect(Rect::new(0.0, 0.0, w, h), 0.0, [0.02, 0.01, 0.04, 0.34]);
             }
             self.top_bar(&mut cx, w, pad, actions_x, landing);
+            if self.popover == Popover::Genre && self.genre_anchor.is_none() {
+                // The window has narrowed past the button: nothing to hang from.
+                self.popover = Popover::None;
+            }
             if landing {
                 self.hero(&mut cx, w, dock.y);
             }
@@ -547,11 +612,13 @@ impl View {
             }
 
             cx.ui.blockers.clear();
+            // Drawn whether or not it is open, so that it can roll back up.
+            self.genre_list(&mut cx);
             match self.popover {
                 Popover::Palette => self.palette_popover(&mut cx, pop),
                 Popover::Settings => self.settings_popover(&mut cx, pop),
                 Popover::Help => self.help(&mut cx, w, h),
-                Popover::None => {}
+                Popover::Genre | Popover::None => {}
             }
             if let Some((tip, r, below)) = cx.tooltip.take() {
                 tooltip(cx.ui, &tip, r, below, w);
@@ -583,7 +650,8 @@ impl View {
         // Brand: the B sweet, tilted, the same picture as the app icon. The
         // landing screen carries the full label instead: only one of the two
         // is ever on screen. Its room is kept either way, so that nothing in
-        // the bar moves when the landing screen comes and goes.
+        // the bar moves when the landing screen comes and goes. Away from
+        // the landing screen, the B is the way back to it.
         let (a1, a2) = (cx.a1, cx.a2);
         let brand_h = 50.0;
         let brand = Rect::new(
@@ -593,7 +661,27 @@ impl View {
             brand_h,
         );
         if !landing {
-            cx.ui.logo(Logo::Mark, brand);
+            let wid = id("brand", 0);
+            let hit = cx.ui.interact(wid, brand);
+            let (hv, pr) = cx.hover_anim(wid, &hit);
+            // The logo is rasterized at exactly the size it is drawn, so
+            // rather than swell under the pointer like the buttons, it lifts
+            // a little and warms, with the glow the landing screen's logo has.
+            if hv > 0.0 {
+                cx.ui.shadow(
+                    brand.inset(brand_h * 0.18),
+                    brand_h,
+                    brand_h * 0.45,
+                    hex(0xf8db60, 0.36 * hv),
+                );
+            }
+            let lift = 2.0 * hv - pr;
+            cx.ui
+                .logo(Logo::Mark, Rect::new(brand.x, brand.y - lift, brand.w, brand.h));
+            cx.tip(wid, &hit, brand, "Home screen", true);
+            if hit.clicked {
+                cx.out.push(Action::GoHome);
+            }
         }
         let brand_right = brand.right();
 
@@ -653,9 +741,10 @@ impl View {
         }
         let actions_left = xs[0] - 20.0;
 
-        // The genre on screen: a button that steps to the next genre, then
-        // that genre's presets as tabs. Centered; the tabs collapse to a
-        // stepper when they do not fit.
+        // The genre on screen: a button that drops down the list of genres,
+        // then that genre's presets as tabs. Centered; the tabs collapse to
+        // a stepper when they do not fit.
+        self.genre_anchor = None;
         let shown = m.preset.min(PRESETS.len() - 1);
         let genre = PRESETS[shown].genre;
         let members: Vec<usize> = presets::in_genre(genre).collect();
@@ -672,7 +761,7 @@ impl View {
         let side = (brand_right.max(w - actions_left)) + 18.0;
         if total <= w - side * 2.0 {
             let x0 = (w - total) * 0.5;
-            genre_button(cx, Rect::new(x0, cy - 20.0, genre_w, 40.0), genre_name);
+            self.genre_button(cx, Rect::new(x0, cy - 20.0, genre_w, 40.0), genre_name);
             let bar = Rect::new(x0 + genre_w + gap, cy - 20.0, tabs_w, 40.0);
             cx.ui.glass(bar, 20.0, lens(0.0, 0.0).frost(0.22));
             let mut x = bar.x + 4.0;
@@ -714,7 +803,7 @@ impl View {
             // is room for it; the G key works either way.
             let genre_x = bar.x - gap - genre_w;
             if genre_x >= brand_right + 12.0 {
-                genre_button(cx, Rect::new(genre_x, cy - 20.0, genre_w, 40.0), genre_name);
+                self.genre_button(cx, Rect::new(genre_x, cy - 20.0, genre_w, 40.0), genre_name);
             }
             cx.ui.glass(bar, 20.0, lens(0.0, 0.0).frost(0.22));
             if cx.icon_button(
@@ -899,16 +988,7 @@ impl View {
         cx.ui
             .label(ask, Rect::new(x, y, ask_w, 20.0), size, REGULAR, dim(0.45), Align::Left);
         let lr = Rect::new(x + ask_w + 5.0, y, link_w, 20.0);
-        let wid = id("hero-demo", 0);
-        let hit = cx.ui.interact(wid, lr.inset(-4.0));
-        let (hv, _) = cx.hover_anim(wid, &hit);
-        cx.ui.label(link, lr, size, MEDIUM, dim(0.66 + 0.34 * hv), Align::Left);
-        // A hairline underline that takes the palette's colors on hover.
-        let rule = Rect::new(lr.x, lr.cy() + 8.0, lr.w, 1.0);
-        cx.ui.rect(rule, 0.0, white(0.24 * (1.0 - hv)));
-        cx.ui.gradient(rule, 0.0, alpha(a1, hv), alpha(a2, hv), false);
-        cx.tip(wid, &hit, lr, "Demo track (D)", true);
-        if hit.clicked {
+        if cx.link("hero-demo", link, lr, size, "Demo track (D)") {
             cx.out.push(Action::StartDemo);
         }
     }
@@ -1393,6 +1473,124 @@ impl View {
         cx.ui.alpha = outer;
     }
 
+    /// The button that names the genre on screen and drops down the list of
+    /// genres. (The G key steps to the next genre instead.)
+    fn genre_button(&mut self, cx: &mut Cx, r: Rect, name: &str) {
+        self.genre_anchor = Some(r);
+        let open = self.popover == Popover::Genre;
+        let wid = id("genre", 0);
+        let hit = cx.ui.interact(wid, r);
+        let (hv, pr) = cx.hover_anim(wid, &hit);
+        // Lit while its list is down, as if the pointer were still on it.
+        let lit = hv.max(cx.ui.anim(id("genre-lit", 0), open as u32 as f32, 18.0));
+        cx.ui.glass(r, 20.0, lens(lit, pr).frost(0.22));
+        cx.ui.label(
+            name,
+            Rect::new(r.x + 16.0, r.y, r.w - 46.0, r.h),
+            13.0,
+            SEMIBOLD,
+            dim(0.78 + 0.22 * lit),
+            Align::Center,
+        );
+        cx.ui.icon(
+            Icon::ChevronDown,
+            r.right() - 19.0,
+            r.cy(),
+            15.0,
+            dim(0.55 + 0.45 * lit),
+        );
+        cx.tip(
+            wid,
+            &hit,
+            r,
+            if open { "" } else { "Choose a genre (G for the next)" },
+            true,
+        );
+        if hit.clicked {
+            self.toggle(Popover::Genre);
+        }
+    }
+
+    /// The genres, in a list that unrolls downward from the genre button and
+    /// rolls back up once one is picked or the list is dismissed. The genre
+    /// on screen wears the stained glass that the preset on screen wears in
+    /// the tab bar.
+    fn genre_list(&mut self, cx: &mut Cx) {
+        let open = self.popover == Popover::Genre;
+        let t = cx.ui.anim_from(
+            id("genre-open", 0),
+            0.0,
+            open as u32 as f32,
+            if open { 18.0 } else { 24.0 },
+        );
+        let Some(anchor) = self.genre_anchor else {
+            return;
+        };
+        if t <= 0.004 {
+            return;
+        }
+        let full = genre_list_rect(cx.ui, anchor);
+        let r = Rect::new(full.x, full.y, full.w, full.h * t);
+        let outer = cx.ui.alpha;
+        cx.ui.alpha *= (t * 2.5).min(1.0);
+        cx.ui
+            .glass(r, (r.h * 0.5).min(20.0), reading_pane().bevel((r.h * 0.5).min(16.0)));
+        // While it moves, the rows show only where the glass already is:
+        // above its lower margin, which keeps them inside its rounded corners.
+        let moving = t < 1.0;
+        if moving {
+            cx.ui
+                .set_clip(Some(Rect::new(r.x, r.y, r.w, (r.h - GENRE_PAD).max(0.0))));
+        }
+        let current = PRESETS[cx.m.preset.min(PRESETS.len() - 1)].genre;
+        for (g, genre) in GENRES.iter().enumerate() {
+            let row = Rect::new(
+                full.x + GENRE_PAD,
+                full.y + GENRE_PAD + g as f32 * GENRE_ROW,
+                full.w - GENRE_PAD * 2.0,
+                GENRE_ROW - 2.0,
+            );
+            let wid = id("genre-row", g);
+            // Only an open list answers the pointer, not one rolling up.
+            let hit = if open { cx.ui.interact(wid, row) } else { Hit::default() };
+            let (hv, _) = cx.hover_anim(wid, &hit);
+            let on = g == current;
+            let radius = 20.0 - GENRE_PAD;
+            if on {
+                cx.ui.glass(row, radius, stained(cx.a1, cx.a2).shadow(0.35));
+            } else if hv > 0.0 {
+                cx.ui.rect(row, radius, white(0.07 * hv));
+            }
+            cx.ui.label(
+                genre.name,
+                Rect::new(row.x + 14.0, row.y, row.w - 54.0, row.h),
+                13.5,
+                if on { SEMIBOLD } else { MEDIUM },
+                if on { INK } else { dim(0.8 + 0.2 * hv) },
+                Align::Left,
+            );
+            // How many presets it holds.
+            cx.ui.label(
+                &presets::in_genre(g).count().to_string(),
+                Rect::new(row.right() - 40.0, row.y, 26.0, row.h),
+                12.0,
+                MEDIUM,
+                if on { alpha(INK, 0.6) } else { dim(0.42 + 0.2 * hv) },
+                Align::Right,
+            );
+            if hit.clicked {
+                if !on {
+                    cx.out.push(Action::SetGenre(g));
+                }
+                self.popover = Popover::None;
+            }
+        }
+        if moving {
+            cx.ui.set_clip(None);
+        }
+        cx.ui.alpha = outer;
+    }
+
     fn settings_popover(&mut self, cx: &mut Cx, base: Rect) {
         let outer = cx.ui.alpha;
         let r = self.popover_frame(cx, "pop-settings", base);
@@ -1492,12 +1690,11 @@ impl View {
         }
 
         // Updates, with the version and any news of a newer one on a line
-        // of its own below: a build from source has neither the switch nor
-        // anything to say.
+        // of its own below, which ends in a link to check at once, switch
+        // or no switch: a build from source has none of it.
         if cx.m.updates {
             y += 40.0;
             heading(cx, y + 3.0, "Update automatically", "");
-            cx.ui.text(cx.m.version_note, x, y + 30.0, 11.5, MEDIUM, dim(0.5));
             if cx.switch(
                 "update-switch",
                 Rect::new(r.right() - 18.0 - 40.0, y, 40.0, 24.0),
@@ -1505,6 +1702,25 @@ impl View {
             ) {
                 cx.out.push(Action::ToggleAutoUpdate);
             }
+            let size = 11.5;
+            let mut note = Rect::new(x, y + 30.0, w, 15.0);
+            let end = match cx.m.update_check {
+                UpdateCheck::Ready => Some("Check now"),
+                UpdateCheck::Checking => Some("Checking…"),
+                UpdateCheck::Installed => None,
+            };
+            if let Some(end) = end {
+                let end_w = cx.ui.text_width(end, size, MEDIUM);
+                let at = Rect::new(note.right() - end_w, note.y, end_w, note.h);
+                note.w -= end_w + 12.0;
+                if cx.m.update_check == UpdateCheck::Checking {
+                    cx.ui.label(end, at, size, MEDIUM, dim(0.5), Align::Left);
+                } else if cx.link("update-check", end, at, size, "") {
+                    cx.out.push(Action::CheckForUpdates);
+                }
+            }
+            cx.ui
+                .label(cx.m.version_note, note, size, MEDIUM, dim(0.5), Align::Left);
         }
         cx.ui.alpha = outer;
     }
@@ -1629,32 +1845,19 @@ fn voices_key(cx: &mut Cx, dock_top: f32) {
     }
 }
 
-/// The button that names the genre of presets on screen and steps to the
-/// next one.
-fn genre_button(cx: &mut Cx, r: Rect, name: &str) {
-    let wid = id("genre", 0);
-    let hit = cx.ui.interact(wid, r);
-    let (hv, pr) = cx.hover_anim(wid, &hit);
-    cx.ui.glass(r, 20.0, lens(hv, pr).frost(0.22));
-    cx.ui.label(
-        name,
-        Rect::new(r.x + 16.0, r.y, r.w - 46.0, r.h),
-        13.0,
-        SEMIBOLD,
-        dim(0.78 + 0.22 * hv),
-        Align::Center,
-    );
-    cx.ui.icon(
-        Icon::ChevronRight,
-        r.right() - 19.0,
-        r.cy(),
-        15.0,
-        dim(0.55 + 0.45 * hv),
-    );
-    cx.tip(wid, &hit, r, "Next genre (G)", true);
-    if hit.clicked {
-        cx.out.push(Action::StepGenre(1));
-    }
+/// The list of genres, open, hanging below the genre button `anchor`: as
+/// wide as the longest name needs, or as the button if that is wider.
+fn genre_list_rect(ui: &mut Ui, anchor: Rect) -> Rect {
+    let longest = GENRES
+        .iter()
+        .map(|g| ui.text_width(g.name, 13.5, SEMIBOLD))
+        .fold(0.0, f32::max);
+    Rect::new(
+        anchor.x,
+        anchor.bottom() + 8.0,
+        (longest + 90.0).max(anchor.w),
+        GENRE_PAD * 2.0 + GENRES.len() as f32 * GENRE_ROW - 2.0,
+    )
 }
 
 fn tooltip(ui: &mut Ui, tip: &str, anchor: Rect, below: bool, w: f32) {

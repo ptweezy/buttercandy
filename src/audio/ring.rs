@@ -10,7 +10,9 @@ fn atomic_buf(len: usize) -> Box<[AtomicU32]> {
     (0..len).map(|_| AtomicU32::new(0)).collect()
 }
 
-/// A wait-free "most recent N samples" window of mono audio.
+/// A wait-free "most recent N samples" window of the audio, as mid (the
+/// mono mix) and side (half the difference between left and right, which is
+/// zero for a mono source).
 ///
 /// Whichever thread is producing sound (playback, loopback capture, microphone)
 /// writes here; the render thread reads the newest window once per frame. A
@@ -18,6 +20,7 @@ fn atomic_buf(len: usize) -> Box<[AtomicU32]> {
 /// visualizer and is the price of never stalling the audio thread.
 pub struct Tap {
     buf: Box<[AtomicU32]>,
+    side: Box<[AtomicU32]>,
     mask: usize,
     written: AtomicU64,
     rate: AtomicU32,
@@ -29,6 +32,7 @@ impl Tap {
     pub fn new() -> Self {
         Self {
             buf: atomic_buf(Self::LEN),
+            side: atomic_buf(Self::LEN),
             mask: Self::LEN - 1,
             written: AtomicU64::new(0),
             rate: AtomicU32::new(48_000),
@@ -43,17 +47,20 @@ impl Tap {
         self.rate.load(Ordering::Relaxed)
     }
 
-    /// Push interleaved frames, downmixed to mono. Single writer at a time.
+    /// Push interleaved frames, as mid and side (the first two channels are
+    /// left and right). Single writer at a time.
     pub fn push_interleaved(&self, data: &[f32], channels: usize) {
         let channels = channels.max(1);
         let mut w = self.written.load(Ordering::Relaxed);
         for frame in data.chunks_exact(channels) {
-            let s = if channels == 1 {
-                frame[0]
+            let (mid, side) = if channels == 1 {
+                (frame[0], 0.0)
             } else {
-                (frame[0] + frame[1]) * 0.5
+                ((frame[0] + frame[1]) * 0.5, (frame[0] - frame[1]) * 0.5)
             };
-            self.buf[w as usize & self.mask].store(s.to_bits(), Ordering::Relaxed);
+            let at = w as usize & self.mask;
+            self.buf[at].store(mid.to_bits(), Ordering::Relaxed);
+            self.side[at].store(side.to_bits(), Ordering::Relaxed);
             w = w.wrapping_add(1);
         }
         self.written.store(w, Ordering::Release);
@@ -69,6 +76,16 @@ impl Tap {
             *o = f32::from_bits(self.buf[idx as usize & self.mask].load(Ordering::Relaxed));
         }
         w
+    }
+
+    /// Copy the side samples of the same window that [`Tap::latest`] copied
+    /// the mid of, when it returned `written`.
+    pub fn side_at(&self, written: u64, out: &mut [f32]) {
+        let n = out.len() as u64;
+        for (i, o) in out.iter_mut().enumerate() {
+            let idx = written.wrapping_sub(n - i as u64);
+            *o = f32::from_bits(self.side[idx as usize & self.mask].load(Ordering::Relaxed));
+        }
     }
 }
 
@@ -156,7 +173,10 @@ mod tests {
         assert_eq!(tap.latest(&mut out), 100);
         assert_eq!(out, [96.0, 97.0, 98.0, 99.0]);
         tap.push_interleaved(&[1.0, 3.0, 5.0, 7.0], 2);
-        tap.latest(&mut out);
+        let written = tap.latest(&mut out);
         assert_eq!(out, [98.0, 99.0, 2.0, 6.0]);
+        // Mono frames have no side; stereo ones half their difference.
+        tap.side_at(written, &mut out);
+        assert_eq!(out, [0.0, 0.0, -1.0, -1.0]);
     }
 }
