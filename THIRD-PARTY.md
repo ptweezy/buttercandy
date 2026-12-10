@@ -187,6 +187,14 @@ they rest on methods that other people worked out and published:
   spectral smoothness of A. P. Klapuri, "Multiple fundamental frequency
   estimation based on harmonicity and spectral smoothness", IEEE
   Transactions on Speech and Audio Processing 11 (2003), 804-816.
+- **Hearing the notes of the tune** (`src/audio/analysis.rs`). A note is
+  heard as partials arriving: each peak of the spectrum is measured, on a
+  logarithmic scale, against all the sound that stood within a vibrato's
+  reach of it a moment before, so that a note that wavers brings nothing
+  new. This is the maximum filter of S. Böck and G. Widmer, "Maximum filter
+  vibrato suppression for onset detection", Proceedings of the 16th
+  International Conference on Digital Audio Effects (DAFx-13), Maynooth
+  (2013), taken partial by partial rather than band by band.
 
 ## Libraries
 

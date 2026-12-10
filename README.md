@@ -166,7 +166,8 @@ or a **microphone**.
   of them. A key (`K`) shows what is being heard.
 - **Audio analysis** underneath: log-frequency spectrum with automatic gain,
   peak hold, band energies and a scrolling spectrogram; spectral-flux onsets
-  classified by the shape of the new sound; spectral centroid; chroma
+  classified by the shape of the new sound; the tune's notes, heard as new
+  partials arriving even under a held chord; spectral centroid; chroma
   (energy per pitch class) and the harmony's place on the circle of fifths;
   the tempo, the beat and the bar it falls in; the chord and the key; and
   where each pitch sits between the speakers, and how sharply.

@@ -46,6 +46,35 @@ const HEFT: f32 = 2.2;
 const KICK_MEMORY: f32 = 30.0;
 /// How long the tune has to keep a level for it to count, in seconds.
 const HOLD: f32 = 0.055;
+/// The range a note's partials are listened for in, Hz: above the low notes
+/// of the bass and of chords, and below where the hats' sizzle begins.
+const NOTE_HZ: (f32, f32) = (290.0, 4000.0);
+/// The knee of the scale a partial's rise is measured on, as a share of the
+/// whole mix's amplitude: a partial much louder than this counts by how
+/// many times over it grew, and one much quieter hardly counts.
+const NOTE_KNEE: f32 = 0.001;
+/// How many times what is usual around it (the middle of the bins from 3 to
+/// `AROUND` either side) a peak of the spectrum must stand to count as a
+/// partial at all, rather than a crest of noise; and to count in full.
+const PROMINENCE: (f32, f32) = (3.0, 6.0);
+const AROUND: usize = 20;
+/// How far a partial may wander and still be the one that was sounding, as
+/// a share of its frequency: a vibrato's reach, half a semitone either way.
+const WANDER: f32 = 0.03;
+/// How much a partial must rise on its own to count at all (on the log
+/// scale): many partials each rising a little are a swell, not a note.
+const NOTE_DEAD: f32 = 0.1;
+/// How much new tonal sound it takes at the least for a note (the sum of
+/// the partials' rises), on top of what is usual lately.
+const NOTE_LEAST: f32 = 0.6;
+/// The shortest time between two notes, in seconds.
+const NOTE_GAP: f32 = 0.05;
+/// How long ago the sound a note's partials are measured against stood, in
+/// seconds: as long as the trail the drums are measured against lags.
+const NOTE_LAG: f32 = 0.03;
+/// How fast the most that stood where a partial is falls away, in seconds.
+const NOTE_HOLD: f32 = 0.4;
+
 /// The voices a pending hit may turn out to belong to.
 const SNARE: u8 = 0;
 const HAT: u8 = 1;
@@ -101,6 +130,11 @@ pub struct Onset {
     hardest: f32,
     /// This frame's flux as a fraction of what it takes to trigger.
     nearness: f32,
+    /// The last frame's flux (kept for notes, which fire as it climbs).
+    was: f32,
+    /// Whether the new sound of the last note still stands out: the next
+    /// fires only once it has fallen back. (Kept for notes.)
+    sounding: bool,
     /// While set, the detector does not learn from what it hears: its sense
     /// of the band's level and of what is usual stays as it was. Used to keep
     /// the sizzle of a snare from becoming the hats' idea of loud.
@@ -156,6 +190,8 @@ impl Onset {
             since: AGE_CAP,
             hardest: 0.0,
             nearness: 0.0,
+            was: 0.0,
+            sounding: false,
             deaf: false,
             doubt: None,
             passed: (0.0, AGE_CAP),
@@ -204,6 +240,36 @@ impl Onset {
         self.nearness = flux / threshold;
         self.hardest *= (-dt * 0.15).exp();
         if flux > threshold && self.since > self.gap * (1.0 + 1.5 * reluctance) {
+            self.since = 0.0;
+            self.hardest = self.hardest.max(flux);
+            Some((flux / self.hardest).clamp(0.2, 1.0))
+        } else {
+            None
+        }
+    }
+
+    /// Judge a frame's new tonal sound (see [`tonal_flux`]) for a note,
+    /// against what has been usual lately. Returns how hard the note was
+    /// struck (0..1), if one was: on the frame the new sound first stands
+    /// out, as it climbs, and no sooner than `NOTE_GAP` after the last.
+    /// `keen` is as for [`Onset::probe`]. (The hits grow older by `tick`,
+    /// called each frame whether or not there was new sound.)
+    fn judge(&mut self, flux: f32, keen: f32, dt: f32) -> Option<f32> {
+        let a = 1.0 - (-dt / 0.9).exp();
+        self.mean += (flux - self.mean) * a;
+        self.var += ((flux - self.mean).powi(2) - self.var) * a;
+        let reluctance = 1.0 - keen.clamp(0.0, 1.0);
+        let threshold = self.mean + 0.5 * self.var.sqrt() + NOTE_LEAST * (1.0 + 0.5 * reluctance);
+        self.nearness = flux / threshold;
+        self.hardest *= (-dt * 0.15).exp();
+        let climbing = flux >= self.was;
+        self.was = flux;
+        // (A note whose sound comes in slowly stands out for a while, and
+        // may climb more than once as it does: it is still one note.)
+        let stands = flux > threshold;
+        let fire = stands && climbing && !self.sounding && self.since > NOTE_GAP;
+        self.sounding = stands && (self.sounding || fire);
+        if fire {
             self.since = 0.0;
             self.hardest = self.hardest.max(flux);
             Some((flux / self.hardest).clamp(0.2, 1.0))
@@ -312,6 +378,51 @@ fn spread(rise: &[f32], bin_hz: f32, lo: f32, hi: f32) -> f32 {
         return 0.0;
     }
     sum * sum / (band.len() as f32 * squares)
+}
+
+/// How much new tonal sound arrived: for each partial between `NOTE_HZ` (a
+/// peak of the spectrum `mags` that stands out from what is usual around
+/// it), how far the sound within a vibrato's reach of it (`now`) has risen
+/// above the most that stood there lately (`held`), on a log scale whose
+/// knee is `knee`; less `NOTE_DEAD`, and summed. A note brings partials
+/// where there were none, and counts for as many as it brings. A burst of
+/// noise brings none; a note that wavers keeps its sound within reach; a
+/// sound that swells back to where it was (the pump of a sidechain, a
+/// tremolo) brings nothing it did not hold lately; and the overtones of the
+/// bass note on the ladder `bass` are no note of the tune's. (After Böck and
+/// Widmer's SuperFlux, 2013, measured on partials rather than bands.)
+fn tonal_flux(mags: &[f32], now: &[f32], held: &[f32], bin_hz: f32, knee: f32, bass: &Ladder) -> f32 {
+    let k0 = ((NOTE_HZ.0 / bin_hz).round() as usize).max(AROUND + 1);
+    let k1 = ((NOTE_HZ.1 / bin_hz).round() as usize)
+        .min(mags.len().saturating_sub(AROUND + 1))
+        .min(now.len().min(held.len()).saturating_sub(1));
+    let log = |m: f32| (1.0 + m / knee).ln();
+    let mut around = [0.0f32; 2 * (AROUND - 2)];
+    let mut flux = 0.0;
+    for k in k0..=k1 {
+        let m = mags[k];
+        if m <= mags[k - 1] || m < mags[k + 1] {
+            continue;
+        }
+        for (i, d) in (3..=AROUND).enumerate() {
+            around[2 * i] = mags[k - d];
+            around[2 * i + 1] = mags[k + d];
+        }
+        let mid = around.len() / 2;
+        let usual = *around.select_nth_unstable_by(mid, f32::total_cmp).1;
+        let stands = m / usual.max(1e-12);
+        if stands < PROMINENCE.0 {
+            continue;
+        }
+        // (A crest that barely stands out may be one of noise, and counts
+        // for less the less it does.)
+        let sure = ((stands - PROMINENCE.0) / (PROMINENCE.1 - PROMINENCE.0)).min(1.0);
+        let hz = (k as f32 + crest(mags[k - 1], m, mags[k + 1])) * bin_hz;
+        let claim = bass.claim(hz, m, bin_hz);
+        let sound = (now[k] * now[k] - claim * claim).max(0.0).sqrt();
+        flux += ((log(sound) - log(held[k])) * sure - NOTE_DEAD).max(0.0);
+    }
+    flux
 }
 
 /// Where between its neighbors the crest of a spectral peak lies, in bins
@@ -722,6 +833,18 @@ pub struct Analysis {
     /// frame, the rise does not depend on the frame rate.
     trail: Vec<f32>,
     rise: Vec<f32>,
+    /// The sound within a vibrato's reach of each bin, as far up as notes
+    /// are listened for, in each of the last few frames; and how long ago
+    /// each was.
+    recent: std::collections::VecDeque<(f32, Vec<f32>)>,
+    /// (Those that have served, to be used again.)
+    spare: Vec<Vec<f32>>,
+    /// (A running sum of the spectrum's squares.)
+    squares: Vec<f64>,
+    /// What the partials of a note are measured against: the most of that
+    /// sound that stood at each bin a moment ago, or has since, falling
+    /// away slowly.
+    held: Vec<f32>,
     edges: Vec<f32>,
     shaped: Vec<f32>,
     smooth: Vec<f32>,
@@ -836,6 +959,10 @@ impl Analysis {
             cross: vec![(0.0, 0.0); BINS],
             trail: Vec::new(),
             rise: Vec::new(),
+            recent: std::collections::VecDeque::new(),
+            spare: Vec::new(),
+            squares: Vec::new(),
+            held: Vec::new(),
             edges: vec![0.0; BINS + 1],
             shaped: vec![0.0; BINS],
             smooth: vec![0.0; BINS],
@@ -900,6 +1027,8 @@ impl Analysis {
         }
         self.trail = vec![0.0; n / 2];
         self.rise = vec![0.0; n / 2];
+        self.recent.clear();
+        self.held.clear();
         let bin_hz = rate as f32 / n as f32;
         for (i, e) in self.edges.iter_mut().enumerate() {
             let f = F_MIN * (F_MAX / F_MIN).powf(i as f32 / BINS as f32);
@@ -1012,6 +1141,55 @@ impl Analysis {
             *rise = (m - *trail).max(0.0);
             *trail += (m - *trail) * follow;
         }
+        // What a note's partials are measured against (see `tonal_flux`):
+        // the sound within a vibrato's reach of each bin as it stood a moment
+        // ago (`NOTE_LAG`), and the most that has stood there since, falling
+        // away slowly. The moment ago is the sound as it was then, between
+        // the frames either side, and not a level that follows it: a
+        // follower smooths a waver more the faster the frames come, and would
+        // find more in it.
+        let last = self.mags.len() - 1;
+        let top = ((NOTE_HZ.1 * 1.1 * n as f32 / self.rate as f32) as usize).min(last - 1);
+        self.squares.clear();
+        self.squares.push(0.0);
+        let mut sum = 0.0f64;
+        for &m in &self.mags {
+            sum += (m * m) as f64;
+            self.squares.push(sum);
+        }
+        let mut widened = self.spare.pop().unwrap_or_default();
+        widened.clear();
+        let squares = &self.squares;
+        widened.extend((0..=top).map(|k| {
+            let reach = ((k as f32 * WANDER).round() as usize).max(2);
+            let (lo, hi) = (k.saturating_sub(reach), (k + reach).min(last));
+            ((squares[hi + 1] - squares[lo]).max(0.0) as f32).sqrt()
+        }));
+        for (age, _) in &mut self.recent {
+            *age += dt;
+        }
+        // (All but the youngest that is old enough have served.)
+        while self.recent.len() >= 2 && self.recent[1].0 >= NOTE_LAG {
+            let (_, old) = self.recent.pop_front().expect("two at least");
+            self.spare.push(old);
+        }
+        let fall = (-dt / NOTE_HOLD).exp();
+        self.held.resize(top + 1, 0.0);
+        match (self.recent.front(), self.recent.get(1)) {
+            (Some((older, a)), Some((younger, b))) if *older >= NOTE_LAG => {
+                let w = (older - NOTE_LAG) / (older - younger).max(1e-6);
+                for (k, h) in self.held.iter_mut().enumerate() {
+                    *h = (a[k] + (b[k] - a[k]) * w).max(*h * fall);
+                }
+            }
+            (Some((_, a)), _) => {
+                for (h, &s) in self.held.iter_mut().zip(a) {
+                    *h = s.max(*h * fall);
+                }
+            }
+            _ => self.held.iter_mut().for_each(|h| *h *= fall),
+        }
+        self.recent.push_back((0.0, widened));
         // The beat and the kick are the pulse of the music and always
         // count; reactivity only decides how many claps and hats do.
         let keen = self.reactivity;
@@ -1076,16 +1254,26 @@ impl Analysis {
 
         // Something arrived in the mids. With real weight there, it is a
         // snare or a clap if it is a burst of noise that reaches up into the
-        // top, and a note if it is a few clean partials. (With its weight
-        // elsewhere it is the edge of a hat or of a kick, and nothing.)
+        // top. (With its weight elsewhere it is the edge of a hat or of a
+        // kick, and nothing. Notes are listened for on their own, below.)
         let in_mids = mids >= 0.4 * top;
         let noisy = spread(&self.rise, bin_hz, 300.0, 3500.0) >= NOISY;
         self.note.tick(dt);
         if let Some(strength) = snare.probe(&self.mags, &self.rise, bin_hz, floor, keen, dt)
             && in_mids
+            && noisy
+            && top >= 0.15 * mids
         {
-            let voice = if noisy && top >= 0.15 * mids { SNARE } else { NOTE };
-            self.pending.push((voice, CONFIRM, strength, mids));
+            self.pending.push((SNARE, CONFIRM, strength, mids));
+        }
+        // A note: partials arriving in the mids, more than lately. (The
+        // bass note's ladder is found first: its overtones are no note.)
+        self.ladder.find(&self.mags, bin_hz, floor * 0.05, dt);
+        let knee = (self.loud * NOTE_KNEE).max(1e-6);
+        let now = &self.recent.back().expect("this frame's").1;
+        let flux = tonal_flux(&self.mags, now, &self.held, bin_hz, knee, &self.ladder);
+        if let Some(strength) = self.note.judge(flux, keen, dt) {
+            self.pending.push((NOTE, CONFIRM, strength, mids));
         }
         // Something arrived up high. It is a hat if it is noise, and not the
         // top of a snare (one just hit, or the mids are filling with noise
@@ -1116,7 +1304,12 @@ impl Analysis {
             if !looked {
                 self.born.find(&self.rise, bin_hz, floor * 0.05, dt);
             }
-            let of_bass = self.born.note().is_some() && self.born.weight(300.0, 3500.0) >= 0.5 * mids;
+            // (And brings its own register too: the partials of a chord may
+            // stand where the rungs of a ladder would, with nothing below.)
+            let above = self.born.weight(300.0, 3500.0);
+            let of_bass = self.born.note().is_some()
+                && above >= 0.5 * mids
+                && self.born.weight(0.0, BASS_TOP * 1.2) >= 0.25 * above;
             if of_bass {
                 self.pending.retain(|(voice, ..)| *voice != NOTE);
             }
@@ -1127,7 +1320,9 @@ impl Analysis {
                 return true;
             }
             // The click of a kick is a small thing beside the kick itself.
-            let click = kick_just_hit && (*voice == HAT || *weight < 0.1 * self.kick_weight);
+            // (A note is not one: a click brings no partials, and the tune's
+            // notes often fall with the kick.)
+            let click = kick_just_hit && (*voice == HAT || (*voice != NOTE && *weight < 0.1 * self.kick_weight));
             match *voice {
                 _ if click => {}
                 SNARE => {
@@ -1176,8 +1371,7 @@ impl Analysis {
         let k1 = ((4000.0 / bin_hz) as usize).min(last - 1);
         let mut classes = [0.0f32; 12];
         // The same, less what belongs to the bass: its overtones stand in
-        // this range too, and are no tune.
-        self.ladder.find(&self.mags, bin_hz, floor * 0.05, dt);
+        // this range too, and are no tune. (Its ladder was found above.)
         let mut tunes = [0.0f32; 12];
         // The tune: how much pitched sound there is above the bass, and
         // where on a log-frequency scale its weight lies.
@@ -1695,6 +1889,149 @@ pub(crate) mod tests {
         assert!(a.pitch > 0.4, "pitch {}", a.pitch);
     }
 
+    /// The frequency of a MIDI note, in Hz.
+    fn midi(note: f32) -> f32 {
+        440.0 * 2f32.powf((note - 69.0) / 12.0)
+    }
+
+    /// `seconds` of a sound worked out sample by sample, since a wavering
+    /// pitch has to be summed up as it goes: `voice(t)` gives its frequency
+    /// at each moment `t` and its level, and the sound is the first six
+    /// partials of a saw.
+    fn rendered(seconds: f32, voice: impl Fn(f32) -> (f32, f32)) -> Vec<f32> {
+        let mut phase = 0.0f64;
+        (0..(seconds * 48_000.0) as usize)
+            .map(|i| {
+                let (hz, level) = voice(i as f32 / 48_000.0);
+                phase += hz as f64 / 48_000.0;
+                let p = (phase.fract() as f32) * TAU;
+                level * (1..=6).map(|n| (p * n as f32).sin() / n as f32).sum::<f32>()
+            })
+            .collect()
+    }
+
+    /// Feeds a rendered sound to a fresh analyzer at 30 frames a second and
+    /// at each of `RATES` (a note is weighed in its first few frames, which
+    /// each cuts up differently), and gives how many notes it heard at each.
+    fn notes_heard(sound: &[f32]) -> Vec<(f32, f32)> {
+        std::iter::once(30.0)
+            .chain(RATES)
+            .map(|fps| {
+                let tap = Tap::new();
+                let mut a = Analysis::new();
+                // (As the app is set at first.)
+                a.reactivity = 0.5;
+                let seconds = sound.len() as f32 / 48_000.0;
+                feed_at(&tap, &mut a, seconds, fps, |t| {
+                    sound.get((t * 48_000.0).round() as usize).copied().unwrap_or(0.0)
+                });
+                (fps, a.note.count)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_legato_lead_is_heard_note_by_note() {
+        // A new note every 0.4 s, sliding from the last in 10 ms with no
+        // gap between, and wavering a third of a semitone either way six
+        // times a second as it is held.
+        const NOTES: [f32; 8] = [69.0, 72.0, 76.0, 74.0, 71.0, 67.0, 69.0, 64.0];
+        let lead = rendered(6.0, |t| {
+            let (step, p) = ((t / 0.4) as usize, t % 0.4);
+            let (from, to) = (NOTES[(step + 7) % 8], NOTES[step % 8]);
+            let slide = if step == 0 { 1.0 } else { smoothstep(0.0, 0.01, p) };
+            let waver = 0.33 * smoothstep(0.1, 0.25, p) * (TAU * 6.0 * t).sin();
+            (
+                midi(from + (to - from) * slide + waver),
+                0.15 * smoothstep(0.0, 0.02, t),
+            )
+        });
+        for (fps, notes) in notes_heard(&lead) {
+            assert!((14.0..=16.0).contains(&notes), "notes {notes} at {fps} fps");
+        }
+    }
+
+    #[test]
+    fn a_held_note_wavering_is_one_note() {
+        // Half a semitone either way six times a second, and swelling and
+        // fading by a third five times a second.
+        let held = rendered(4.0, |t| {
+            let waver = 0.5 * (TAU * 6.0 * t).sin();
+            let level = 0.15 * (1.0 + 0.3 * (TAU * 5.0 * t).sin()) * smoothstep(0.0, 0.02, t);
+            (midi(69.0 + waver), level)
+        });
+        // (A note may come near once or twice as it wavers, at a frame rate
+        // that catches it at its height: once at most.)
+        for (fps, notes) in notes_heard(&held) {
+            assert!((1.0..=2.0).contains(&notes), "held: notes {notes} at {fps} fps");
+        }
+        // A sung note: a whole semitone either way, five times a second.
+        let sung = rendered(4.0, |t| {
+            let waver = 1.0 * (TAU * 5.0 * t).sin() * smoothstep(0.2, 0.6, t);
+            (midi(64.0 + waver), 0.15 * smoothstep(0.0, 0.05, t))
+        });
+        for (fps, notes) in notes_heard(&sung) {
+            assert!((1.0..=2.0).contains(&notes), "sung: notes {notes} at {fps} fps");
+        }
+    }
+
+    #[test]
+    fn a_chord_struck_is_one_note() {
+        // Three notes struck together every 0.75 s, dying away as a piano's
+        // do; each chord shares a note with the next.
+        const CHORDS: [[f32; 3]; 4] = [
+            [60.0, 64.0, 67.0],
+            [60.0, 65.0, 69.0],
+            [62.0, 67.0, 71.0],
+            [60.0, 64.0, 69.0],
+        ];
+        let voices: Vec<Vec<f32>> = (0..3)
+            .map(|v| {
+                rendered(6.0, |t| {
+                    let (step, p) = ((t / 0.75) as usize, t % 0.75);
+                    (
+                        midi(CHORDS[step % 4][v]),
+                        0.08 * (-p * 2.5).exp() * smoothstep(0.0, 0.003, p),
+                    )
+                })
+            })
+            .collect();
+        let chords: Vec<f32> = (0..voices[0].len())
+            .map(|i| voices.iter().map(|v| v[i]).sum())
+            .collect();
+        for (fps, notes) in notes_heard(&chords) {
+            assert!((7.0..=9.0).contains(&notes), "notes {notes} at {fps} fps");
+        }
+    }
+
+    #[test]
+    fn a_swell_is_no_note() {
+        // A note held from the start; then a chord over it that swells in
+        // over a second and a half; then the chord ducking and swelling
+        // back twice a second, as a sidechain pumps it.
+        let held = rendered(6.0, |t| (midi(57.0), 0.12 * smoothstep(0.0, 0.02, t)));
+        let pad: Vec<Vec<f32>> = [64.0, 67.0, 71.0]
+            .iter()
+            .map(|&n| {
+                rendered(6.0, |t| {
+                    let pump = if t < 3.0 {
+                        1.0
+                    } else {
+                        1.0 - 0.72 * (-(t % 0.5) * 9.0).exp()
+                    };
+                    (midi(n), 0.06 * smoothstep(1.0, 2.5, t) * pump)
+                })
+            })
+            .collect();
+        let sound: Vec<f32> = (0..held.len())
+            .map(|i| held[i] + pad.iter().map(|v| v[i]).sum::<f32>())
+            .collect();
+        // (The held note is one; the chord swelling in may come near once.)
+        for (fps, notes) in notes_heard(&sound) {
+            assert!((1.0..=2.0).contains(&notes), "notes {notes} at {fps} fps");
+        }
+    }
+
     #[test]
     fn the_bass_line_is_what_the_kicks_leave() {
         let kick = |t: f32| {
@@ -1979,6 +2316,108 @@ pub(crate) mod tests {
             tap.push_interleaved(&audio, 2);
             a.update(Some(&tap), 1.0 / fps);
             each(frame, &a);
+        }
+    }
+
+    /// Scores the note detector on the demo track, whose every pluck of the
+    /// arpeggio is known. For each take: the plucks (and of them the firm
+    /// ones, at least half as hard as the hardest), how many of each a note
+    /// was heard for, how many notes were heard, and of those how many no
+    /// pluck accounts for (and of them how many came with an echo of one,
+    /// three sixteenths after it); then how long after its pluck a note is
+    /// told. A take with no tune has no plucks, and every note heard in it
+    /// is a mistake.
+    ///   cargo test --release --locked notes_of_the_demo -- --ignored --nocapture
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn notes_of_the_demo() {
+        const TAKES: [(&str, [bool; 5]); 5] = [
+            ("tune", [false, false, false, false, true]),
+            ("mix", [true; 5]),
+            ("drums", [true, true, true, false, false]),
+            ("bass", [false, false, false, true, false]),
+            ("no tune", [true, true, true, true, false]),
+        ];
+        let fps = std::env::var("BUTTERCANDY_FPS")
+            .ok()
+            .and_then(|fps| fps.parse().ok())
+            .unwrap_or(60.0f32);
+        let seconds = 101.0f32;
+        let step = 60.0 / 124.0 / 4.0;
+        for (name, voices) in TAKES {
+            let tap = Tap::new();
+            let mut a = Analysis::new();
+            a.reactivity = 0.5;
+            let mut synth = crate::audio::demo::DemoSynth::new(48_000);
+            synth.voices = voices;
+            let mut audio = Vec::new();
+            let mut played = 0;
+            let mut heard: Vec<f64> = Vec::new();
+            let mut count = 0.0;
+            for frame in 0..(seconds * fps) as usize {
+                let until = ((frame + 1) as f64 * 48_000.0 / fps as f64).round() as usize;
+                audio.resize((until - played) * 2, 0.0f32);
+                played = until;
+                synth.render(&mut audio);
+                tap.push_interleaved(&audio, 2);
+                a.update(Some(&tap), 1.0 / fps);
+                if a.note.count > count {
+                    heard.push((frame + 1) as f64 / fps as f64 - a.note.ages[0] as f64);
+                }
+                count = a.note.count;
+            }
+            let plucks: Vec<(f64, f32)> = if voices[4] {
+                synth
+                    .plucked
+                    .iter()
+                    .copied()
+                    .filter(|p| p.0 < seconds as f64 - 0.2)
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            // Each note heard is matched to the earliest pluck not yet
+            // matched in the 120 ms before it.
+            let mut taken = vec![false; plucks.len()];
+            let mut lags = Vec::new();
+            let (mut stray, mut echoes) = (0, 0);
+            for &h in &heard {
+                let found = (0..plucks.len()).find(|&i| !taken[i] && plucks[i].0 <= h && h - plucks[i].0 <= 0.12);
+                if let Some(i) = found {
+                    taken[i] = true;
+                    lags.push(h - plucks[i].0);
+                } else {
+                    stray += 1;
+                    let echo = plucks
+                        .iter()
+                        .any(|p| (h - p.0 - 3.0 * step) >= 0.0 && (h - p.0 - 3.0 * step) <= 0.12);
+                    echoes += echo as usize;
+                }
+            }
+            let firm = |i: &usize| plucks[*i].1 >= 0.5;
+            let firm_all = (0..plucks.len()).filter(firm).count();
+            let firm_heard = (0..plucks.len()).filter(|i| firm(i) && taken[*i]).count();
+            let caught = taken.iter().filter(|&&x| x).count();
+            lags.sort_by(f64::total_cmp);
+            let lag = |q: f64| {
+                lags.get(((lags.len() as f64 - 1.0) * q) as usize)
+                    .map_or(0.0, |l| l * 1000.0)
+            };
+            println!(
+                "{name:8} plucks {:4} heard {:4} ({:3.0}%), firm {:4} heard {:4} ({:3.0}%) | notes {:4}, {:4} no pluck's ({:3} echoes) | told after {:3.0}/{:3.0}/{:3.0} ms",
+                plucks.len(),
+                caught,
+                100.0 * caught as f32 / plucks.len().max(1) as f32,
+                firm_all,
+                firm_heard,
+                100.0 * firm_heard as f32 / firm_all.max(1) as f32,
+                heard.len(),
+                stray,
+                echoes,
+                lag(0.1),
+                lag(0.5),
+                lag(0.9),
+            );
         }
     }
 

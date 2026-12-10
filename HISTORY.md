@@ -1,5 +1,9 @@
 # History
 
+## 1.0.3
+
+- The analyzer hears the tune's notes far more often. It used to listen for a note as it listens for a drum, as a burst of new sound in the middle of the spectrum, and so missed nearly every note played under a held chord. Now a note is new partials arriving, each measured against all that sounded within a vibrato's reach of it a moment before: a note that wavers is still one note, a chord struck at once is one, and a sound pumped by a sidechain brings none. On the demo track it hears about a sixth of the arpeggio's notes under everything else, where it heard almost none, and over half of them with the tune alone, so every preset that answers each new note of the tune does so all through a song.
+
 ## 1.0.2
 
 - A third genre, the Diagrams: five presets in which where a thing is in the picture is a measurement of it, so the music can be read off the screen as well as felt.
