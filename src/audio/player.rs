@@ -1,11 +1,13 @@
 //! File playback: a decoder thread streams resampled stereo into a lock-free
-//! ring that the output callback drains.
+//! ring that the output callback drains. The demo synth plays through it
+//! too. Each piece decoded (or synthesised) is first heard by the scorer
+//! (ahead.rs), a few seconds before the speakers have it.
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use symphonia::core::audio::SampleBuffer;
@@ -18,6 +20,8 @@ use symphonia::core::probe::Hint;
 use symphonia::core::units::{Time, TimeBase};
 
 use super::AudioEvent;
+use super::ahead::{self, Hit, Score, Scorer};
+use super::demo::DemoSynth;
 use super::resample::Resampler;
 use super::ring::SpscRing;
 
@@ -49,13 +53,22 @@ pub struct PlayerShared {
     pub duration: AtomicU64,
     /// Output device sample rate.
     pub rate: AtomicU32,
+    /// How many frames the analyser's tap had been given when the callback
+    /// last honoured a flush: the frame of the tap the stream since begins
+    /// at.
+    pub origin: AtomicU64,
+    /// The score of the stream since the last flush, written by the decoder
+    /// thread as it decodes and read by the render thread (never by the
+    /// callback).
+    pub score: Mutex<Score>,
 }
 
 impl PlayerShared {
     pub fn new() -> Self {
         Self {
-            // About 1.4 s of stereo at 48 kHz.
-            ring: SpscRing::new(1 << 17),
+            // Room for over five seconds of stereo at 48 kHz, of which the
+            // decoder keeps `ahead::REACH` queued.
+            ring: SpscRing::new(1 << 20),
             flush: AtomicBool::new(false),
             eof: AtomicU64::new(0),
             finished: AtomicU64::new(0),
@@ -63,6 +76,20 @@ impl PlayerShared {
             base: AtomicU64::new(0),
             duration: AtomicU64::new(0),
             rate: AtomicU32::new(48_000),
+            origin: AtomicU64::new(0),
+            score: Mutex::new(Score::default()),
+        }
+    }
+
+    /// For the audio callback, before it takes anything from the ring: if
+    /// the decoder has asked, drop everything queued and restart the clock,
+    /// noting that the stream now begins at frame `tap_at` of the tap.
+    pub fn honour_flush(&self, tap_at: u64) {
+        if self.flush.load(Ordering::Acquire) {
+            self.ring.clear();
+            self.played.store(0, Ordering::Relaxed);
+            self.origin.store(tap_at, Ordering::Relaxed);
+            self.flush.store(false, Ordering::Release);
         }
     }
 
@@ -77,7 +104,12 @@ impl PlayerShared {
 }
 
 pub enum Cmd {
-    Load { id: u64, path: PathBuf },
+    Load {
+        id: u64,
+        path: PathBuf,
+    },
+    /// Play the demo from its start.
+    Demo,
     Seek(f64),
     Stop,
 }
@@ -284,8 +316,10 @@ impl Stream {
     }
 }
 
-/// Ask the audio callback to drop queued audio and restart its clock at `base`.
-fn flush(shared: &PlayerShared, base: f64) {
+/// Ask the audio callback to drop queued audio and restart its clock at
+/// `base`; then the score begins again. Returns whether the callback
+/// acknowledged in time (it does unless no output is running).
+fn flush(shared: &PlayerShared, base: f64, scorer: &mut Scorer) -> bool {
     shared.eof.store(0, Ordering::Relaxed);
     shared.finished.store(0, Ordering::Relaxed);
     shared.base.store(base.to_bits(), Ordering::Relaxed);
@@ -296,15 +330,66 @@ fn flush(shared: &PlayerShared, base: f64) {
     while shared.flush.load(Ordering::Acquire) && start.elapsed() < Duration::from_millis(250) {
         std::thread::sleep(Duration::from_millis(1));
     }
+    let acked = !shared.flush.load(Ordering::Acquire);
+    // The stream's frames are counted afresh, from the frame of the tap the
+    // callback had reached (if it said).
+    let rate = shared.rate.load(Ordering::Relaxed);
+    if scorer.rate() != rate {
+        *scorer = Scorer::new(rate);
+    }
+    scorer.begin();
+    let origin = acked.then(|| shared.origin.load(Ordering::Acquire));
+    if let Ok(mut score) = shared.score.lock() {
+        score.begin(origin);
+    }
+    acked
+}
+
+/// Hear a piece of the stream before it is queued, and write what was heard
+/// into the score.
+fn score(shared: &PlayerShared, scorer: &mut Scorer, piece: &[f32], hits: &mut Vec<Hit>) {
+    let rate = shared.rate.load(Ordering::Relaxed);
+    if scorer.rate() != rate {
+        // The output changed its rate under the stream: its frames no
+        // longer count the tap's, and the score waits for the next flush.
+        *scorer = Scorer::new(rate);
+        if let Ok(mut score) = shared.score.lock() {
+            score.begin(None);
+        }
+    }
+    if let Ok(score) = shared.score.lock() {
+        scorer.tune(score.sensitivity, score.reactivity);
+    }
+    hits.clear();
+    scorer.hear(piece, hits);
+    if let Ok(mut score) = shared.score.lock() {
+        score.hits.extend(hits.iter().copied());
+        score.heard = scorer.heard();
+        score.forget(shared.played.load(Ordering::Relaxed), rate);
+    }
+}
+
+/// What the decoder is playing.
+enum Playing {
+    File { id: u64, stream: Stream },
+    Demo(Box<DemoSynth>),
+}
+
+impl Playing {
+    fn done(&self) -> bool {
+        matches!(self, Playing::File { stream, .. } if stream.done)
+    }
 }
 
 pub fn run(shared: Arc<PlayerShared>, commands: Receiver<Cmd>, events: Sender<AudioEvent>) {
-    let mut current: Option<(u64, Stream)> = None;
+    let mut current: Option<Playing> = None;
     let mut chunk: Vec<f32> = Vec::with_capacity(1 << 15);
     let mut offset = 0;
+    let mut scorer = Scorer::new(shared.rate.load(Ordering::Relaxed));
+    let mut hits = Vec::new();
 
     loop {
-        let idle = current.as_ref().is_none_or(|(_, s)| s.done) && offset >= chunk.len();
+        let idle = current.as_ref().is_none_or(Playing::done) && offset >= chunk.len();
         let cmd = if idle {
             match commands.recv_timeout(Duration::from_millis(200)) {
                 Ok(cmd) => Some(cmd),
@@ -324,7 +409,7 @@ pub fn run(shared: Arc<PlayerShared>, commands: Receiver<Cmd>, events: Sender<Au
                 chunk.clear();
                 offset = 0;
                 current = None;
-                flush(&shared, 0.0);
+                flush(&shared, 0.0, &mut scorer);
                 let out_rate = shared.rate.load(Ordering::Relaxed);
                 let result = open(&path).and_then(|mut opened| {
                     let info = opened.info.clone();
@@ -336,7 +421,7 @@ pub fn run(shared: Arc<PlayerShared>, commands: Receiver<Cmd>, events: Sender<Au
                         shared
                             .duration
                             .store(info.duration.unwrap_or(0.0).to_bits(), Ordering::Relaxed);
-                        current = Some((id, stream));
+                        current = Some(Playing::File { id, stream });
                         let _ = events.send(AudioEvent::Loaded { id, info });
                         let art = art.as_deref().and_then(decode_art);
                         let _ = events.send(AudioEvent::Art { id, rgba: art });
@@ -347,13 +432,22 @@ pub fn run(shared: Arc<PlayerShared>, commands: Receiver<Cmd>, events: Sender<Au
                 }
                 continue;
             }
+            Some(Cmd::Demo) => {
+                chunk.clear();
+                offset = 0;
+                shared.duration.store(0f64.to_bits(), Ordering::Relaxed);
+                flush(&shared, 0.0, &mut scorer);
+                let rate = shared.rate.load(Ordering::Relaxed);
+                current = Some(Playing::Demo(Box::new(DemoSynth::new(rate))));
+                continue;
+            }
             Some(Cmd::Seek(seconds)) => {
-                if let Some((_, stream)) = current.as_mut()
+                if let Some(Playing::File { stream, .. }) = current.as_mut()
                     && let Some(actual) = stream.seek(seconds)
                 {
                     chunk.clear();
                     offset = 0;
-                    flush(&shared, actual);
+                    flush(&shared, actual, &mut scorer);
                 }
                 continue;
             }
@@ -361,15 +455,21 @@ pub fn run(shared: Arc<PlayerShared>, commands: Receiver<Cmd>, events: Sender<Au
                 chunk.clear();
                 offset = 0;
                 current = None;
-                flush(&shared, 0.0);
+                flush(&shared, 0.0, &mut scorer);
                 continue;
             }
             None => {}
         }
 
-        // Push whatever is left of the last decoded chunk.
+        // Push whatever is left of the last piece, keeping no more than
+        // `REACH` queued (the score reaches as far as is decoded).
         if offset < chunk.len() {
-            let n = shared.ring.push(&chunk[offset..]);
+            let rate = shared.rate.load(Ordering::Relaxed) as f64;
+            let most = ((ahead::REACH * rate) as usize * 2).min(shared.ring.capacity());
+            let room = most.saturating_sub(shared.ring.len());
+            let n = shared
+                .ring
+                .push(&chunk[offset..offset + room.min(chunk.len() - offset)]);
             offset += n;
             if offset < chunk.len() {
                 std::thread::sleep(Duration::from_millis(4));
@@ -377,24 +477,37 @@ pub fn run(shared: Arc<PlayerShared>, commands: Receiver<Cmd>, events: Sender<Au
             continue;
         }
 
-        let Some((id, stream)) = current.as_mut() else { continue };
-        if stream.done {
+        let Some(playing) = current.as_mut() else { continue };
+        if playing.done() {
             continue;
         }
         chunk.clear();
         offset = 0;
         let out_rate = shared.rate.load(Ordering::Relaxed);
-        match stream.pump(out_rate, &mut chunk) {
-            Ok(true) => {}
-            Ok(false) => {
-                stream.done = true;
-                shared.eof.store(*id, Ordering::Release);
+        match playing {
+            Playing::Demo(synth) => {
+                if synth.rate() != out_rate {
+                    // A new output, at another rate: the demo starts over at it.
+                    **synth = DemoSynth::new(out_rate);
+                }
+                chunk.resize(2048, 0.0);
+                synth.render(&mut chunk);
             }
-            Err(error) => {
-                stream.done = true;
-                shared.eof.store(*id, Ordering::Release);
-                let _ = events.send(AudioEvent::Failed { id: *id, error });
-            }
+            Playing::File { id, stream } => match stream.pump(out_rate, &mut chunk) {
+                Ok(true) => {}
+                Ok(false) => {
+                    stream.done = true;
+                    shared.eof.store(*id, Ordering::Release);
+                }
+                Err(error) => {
+                    stream.done = true;
+                    shared.eof.store(*id, Ordering::Release);
+                    let _ = events.send(AudioEvent::Failed { id: *id, error });
+                }
+            },
+        }
+        if !chunk.is_empty() {
+            score(&shared, &mut scorer, &chunk, &mut hits);
         }
     }
 }
@@ -432,13 +545,33 @@ mod tests {
         File::create(path).unwrap().write_all(&bytes).unwrap();
     }
 
+    /// `seconds` of the demo as a stereo 16-bit WAV at `RATE_IN`.
+    fn demo_wav(path: &Path, seconds: f32) {
+        let n = (RATE_IN as f32 * seconds) as u32;
+        let mut audio = vec![0.0f32; n as usize * 2];
+        DemoSynth::new(RATE_IN).render(&mut audio);
+        let mut bytes = Vec::with_capacity(44 + n as usize * 4);
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&(36 + n * 4).to_le_bytes());
+        bytes.extend_from_slice(b"WAVEfmt ");
+        bytes.extend_from_slice(&16u32.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes()); // PCM
+        bytes.extend_from_slice(&2u16.to_le_bytes()); // stereo
+        bytes.extend_from_slice(&RATE_IN.to_le_bytes());
+        bytes.extend_from_slice(&(RATE_IN * 4).to_le_bytes());
+        bytes.extend_from_slice(&4u16.to_le_bytes());
+        bytes.extend_from_slice(&16u16.to_le_bytes());
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&(n * 4).to_le_bytes());
+        for s in audio {
+            bytes.extend_from_slice(&((s.clamp(-1.0, 1.0) * 32_767.0) as i16).to_le_bytes());
+        }
+        File::create(path).unwrap().write_all(&bytes).unwrap();
+    }
+
     /// Stand in for the audio callback: honor flush requests, pull samples.
     fn pull(shared: &PlayerShared, out: &mut [f32]) -> usize {
-        if shared.flush.load(Ordering::Acquire) {
-            shared.ring.clear();
-            shared.played.store(0, Ordering::Relaxed);
-            shared.flush.store(false, Ordering::Release);
-        }
+        shared.honour_flush(0);
         let n = shared.ring.pop(out);
         shared.played.fetch_add((n / 2) as u64, Ordering::Relaxed);
         n
@@ -540,6 +673,132 @@ mod tests {
         drop(commands);
         decoder.join().unwrap();
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// Played from a file, the music's score lines up with what the analyser
+    /// hears of it as it plays, before a seek and after: the hits the scorer
+    /// heard ahead are where the analyser, hearing the played sound a frame
+    /// at a time, places them in the tap.
+    #[test]
+    fn the_score_lines_up_with_what_plays() {
+        use crate::audio::analysis::{AGE_CAP, Analysis};
+        use crate::audio::grid::SNARE_WAIT;
+        use crate::audio::ring::Tap;
+        use std::collections::HashSet;
+
+        let path = std::env::temp_dir().join(format!("buttercandy-score-test-{}.wav", std::process::id()));
+        // (Forty-four seconds of the demo: its clap comes in at 23.)
+        demo_wav(&path, 44.0);
+        let shared = Arc::new(PlayerShared::new());
+        shared.rate.store(RATE_OUT, Ordering::Relaxed);
+        let mut a = Analysis::new();
+        a.reactivity = 0.5;
+        shared.score.lock().unwrap().reactivity = 0.5;
+        let (commands, command_rx) = mpsc::channel();
+        let (events, _event_rx) = mpsc::channel();
+        let thread_shared = shared.clone();
+        let decoder = std::thread::spawn(move || run(thread_shared, command_rx, events));
+        commands
+            .send(Cmd::Load {
+                id: 1,
+                path: path.clone(),
+            })
+            .unwrap();
+
+        // The callback's part, sixty times a second's worth: what it plays
+        // goes to the tap, which the analyser hears; and what the score holds
+        // about where the analyser has heard to, read each time.
+        let tap = Tap::new();
+        tap.set_rate(RATE_OUT);
+        let rate = RATE_OUT as f64;
+        let mut buf = vec![0.0f32; (RATE_OUT / 60 * 2) as usize];
+        let mut heard: Vec<(usize, u64)> = Vec::new();
+        let mut scored: HashSet<(usize, u64)> = HashSet::new();
+        let mut counts = [0.0f32; 4];
+        let (mut sought, mut since) = (false, 0u64);
+        let start = Instant::now();
+        loop {
+            assert!(start.elapsed() < Duration::from_secs(60), "timed out");
+            shared.honour_flush(tap.written());
+            let n = shared.ring.pop(&mut buf);
+            if n == 0 {
+                std::thread::sleep(Duration::from_millis(1));
+                continue;
+            }
+            shared.played.fetch_add((n / 2) as u64, Ordering::Relaxed);
+            tap.push_interleaved(&buf[..n], 2);
+            a.update(Some(&tap), (n / 2) as f32 / RATE_OUT as f32);
+            let now = tap.written();
+            let onsets = [&a.onsets[0], &a.onsets[1], &a.onsets[2], &a.note];
+            for (v, o) in onsets.into_iter().enumerate() {
+                let new = (o.count - counts[v]).clamp(0.0, 4.0) as usize;
+                counts[v] = o.count;
+                let wait = if v == 0 { 0.0 } else { SNARE_WAIT };
+                for &age in o.ages.iter().take(new) {
+                    if age < AGE_CAP {
+                        heard.push((v, now - ((age + wait) as f64 * rate).round() as u64));
+                    }
+                }
+            }
+            if let Some(ahead) = shared.score.lock().unwrap().ahead(now, RATE_OUT) {
+                assert!(ahead.reach >= now, "the score is behind what plays");
+                scored.extend(ahead.hits.iter().map(|h| (h.voice, h.at)));
+            }
+            if sought {
+                since += (n / 2) as u64;
+                if since as f64 >= 16.0 * rate {
+                    break;
+                }
+            } else if shared.position() >= 36.0 {
+                commands.send(Cmd::Seek(24.0)).unwrap();
+                sought = true;
+            }
+        }
+        drop(commands);
+        decoder.join().unwrap();
+        let _ = std::fs::remove_file(&path);
+
+        // Where the seek began the stream again, in the tap; the analyser's
+        // hits are compared from four seconds in, and from a second past the
+        // seek (the jump in the sound is no hit of the music's).
+        let seek = shared.origin.load(Ordering::Relaxed) as f64;
+        let near = |v: usize, at: u64| {
+            scored
+                .iter()
+                .any(|&(w, s)| w == v && (s as f64 - at as f64).abs() <= 0.025 * rate)
+        };
+        // Two analysers, each hearing from where it began, now and then
+        // differ over a soft clap or hat (one in twelve or so), and seldom
+        // over a kick; but a score out of line with what plays would miss
+        // nearly every hit.
+        for (part, range) in [
+            ("before the seek", 4.0 * rate..seek - 0.2 * rate),
+            ("after it", seek + rate..f64::MAX),
+        ] {
+            let (mut all, mut all_found) = (0, 0);
+            for (v, name) in ["kicks", "snares", "hats"].iter().enumerate() {
+                let ours: Vec<u64> = heard
+                    .iter()
+                    .filter(|h| h.0 == v && range.contains(&(h.1 as f64)))
+                    .map(|h| h.1)
+                    .collect();
+                let found = ours.iter().filter(|&&at| near(v, at)).count();
+                println!("{part}: {found} of {} {name} heard were in the score", ours.len());
+                assert!(ours.len() >= 5, "{part}: only {} {name}", ours.len());
+                let least = if v == 0 { 0.9 } else { 2.0 / 3.0 };
+                assert!(
+                    found as f64 >= least * ours.len() as f64,
+                    "{part}: only {found} of {} {name} were in the score",
+                    ours.len()
+                );
+                all += ours.len();
+                all_found += found;
+            }
+            assert!(
+                all_found as f64 >= 0.85 * all as f64,
+                "{part}: only {all_found} of {all} hits were in the score"
+            );
+        }
     }
 
     #[test]

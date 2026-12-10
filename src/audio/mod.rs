@@ -1,7 +1,9 @@
 //! Audio I/O: file playback, the built-in demo synth, system-audio loopback
 //! and microphone capture. Whatever is sounding is mirrored into a [`Tap`]
-//! for the analyzer.
+//! for the analyzer. A file or the demo, played here, is also heard a few
+//! seconds before it sounds, and scored (ahead.rs).
 
+pub mod ahead;
 pub mod analysis;
 pub mod demo;
 mod fft;
@@ -19,7 +21,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{ErrorKind, FromSample, Sample, SampleFormat, SizedSample, StreamConfig};
 
-use demo::DemoSynth;
+use ahead::Ahead;
 use player::{Cmd, PlayerShared, TrackInfo};
 use ring::Tap;
 
@@ -51,35 +53,32 @@ pub enum Source {
 
 const MODE_SILENT: u8 = 0;
 const MODE_PLAYER: u8 = 1;
-const MODE_DEMO: u8 = 2;
 
 /// State the output callback reads.
 struct OutShared {
     mode: AtomicU8,
     paused: AtomicBool,
     volume: AtomicU32,
-    demo_restart: AtomicBool,
     failed: AtomicBool,
     player: Arc<PlayerShared>,
     tap: Arc<Tap>,
 }
 
 /// Fill `buf` (interleaved stereo) with whatever should be playing right now.
-fn render(shared: &OutShared, synth: &mut DemoSynth, buf: &mut [f32]) {
+fn render(shared: &OutShared, buf: &mut [f32]) {
     let p = &shared.player;
-    if p.flush.load(Ordering::Acquire) {
-        p.ring.clear();
-        p.played.store(0, Ordering::Relaxed);
-        p.flush.store(false, Ordering::Release);
-    }
+    p.honour_flush(shared.tap.written());
     let paused = shared.paused.load(Ordering::Relaxed);
     match shared.mode.load(Ordering::Relaxed) {
         MODE_PLAYER if !paused => {
             let n = p.ring.pop(buf);
             buf[n..].fill(0.0);
             p.played.fetch_add((n / 2) as u64, Ordering::Relaxed);
+            // Only what was played goes to the analyser (not the silence
+            // that fills out a short read), so that the tap counts the
+            // stream's frames, which the score is reckoned in.
             if n > 0 {
-                shared.tap.push_interleaved(buf, 2);
+                shared.tap.push_interleaved(&buf[..n], 2);
             }
             if n < buf.len() {
                 let eof = p.eof.load(Ordering::Acquire);
@@ -87,13 +86,6 @@ fn render(shared: &OutShared, synth: &mut DemoSynth, buf: &mut [f32]) {
                     p.finished.store(eof, Ordering::Release);
                 }
             }
-        }
-        MODE_DEMO if !paused => {
-            if shared.demo_restart.swap(false, Ordering::Relaxed) {
-                synth.restart();
-            }
-            synth.render(buf);
-            shared.tap.push_interleaved(buf, 2);
         }
         _ => buf.fill(0.0),
     }
@@ -108,7 +100,6 @@ where
     T: SizedSample + FromSample<f32>,
 {
     let channels = config.channels.max(1) as usize;
-    let mut synth = DemoSynth::new(config.sample_rate);
     let mut scratch = vec![0.0f32; 16384];
     let mut volume = 0.0f32;
     let on_error = shared.clone();
@@ -120,7 +111,7 @@ where
                 scratch.resize(frames * 2, 0.0);
             }
             let buf = &mut scratch[..frames * 2];
-            render(&shared, &mut synth, buf);
+            render(&shared, buf);
             let target = f32::from_bits(shared.volume.load(Ordering::Relaxed));
             for (frame, s) in data.chunks_exact_mut(channels).zip(buf.as_chunks::<2>().0) {
                 // Glide the gain so volume changes never click.
@@ -261,7 +252,6 @@ impl Engine {
             mode: AtomicU8::new(MODE_SILENT),
             paused: AtomicBool::new(false),
             volume: AtomicU32::new(0.6f32.to_bits()),
-            demo_restart: AtomicBool::new(false),
             failed: AtomicBool::new(false),
             player: player.clone(),
             tap: tap.clone(),
@@ -329,12 +319,13 @@ impl Engine {
     pub fn start_demo(&mut self) -> Result<(), String> {
         self.ensure_output()?;
         self.stop_capture();
-        let _ = self.commands.send(Cmd::Stop);
         self.tap.set_rate(self.out_rate);
-        self.shared.demo_restart.store(true, Ordering::Relaxed);
         self.shared.paused.store(false, Ordering::Relaxed);
-        self.shared.mode.store(MODE_DEMO, Ordering::Relaxed);
+        self.shared.mode.store(MODE_PLAYER, Ordering::Relaxed);
         self.source = Source::Demo;
+        // The demo plays from the decoder thread, as a file does, so that it
+        // is scored ahead of the speakers too.
+        let _ = self.commands.send(Cmd::Demo);
         Ok(())
     }
 
@@ -454,6 +445,20 @@ impl Engine {
     /// The tap to analyze, or `None` while nothing is sounding.
     pub fn active_tap(&self) -> Option<&Tap> {
         self.playing().then_some(&*self.tap)
+    }
+
+    /// What is known of the music about frame `now` of the tap (as far as
+    /// the analyser has heard), when it is a file or the demo, played here:
+    /// `None` for music from elsewhere. The listener's settings are handed
+    /// on for the scorer to hear with.
+    pub fn ahead(&self, now: u64, sensitivity: f32, reactivity: f32) -> Option<Ahead> {
+        let mut score = self.shared.player.score.lock().ok()?;
+        score.sensitivity = sensitivity;
+        score.reactivity = reactivity;
+        if !matches!(self.source, Source::Player | Source::Demo) {
+            return None;
+        }
+        score.ahead(now, self.out_rate)
     }
 
     /// Read tags for queued files off the main thread.

@@ -120,6 +120,16 @@ pub struct Grid {
 }
 
 impl Grid {
+    /// Sets the grid to what a recording says it was, for replaying one.
+    #[cfg(test)]
+    pub fn replay(&mut self, beats: f64, period: f32, tempo: f32, lock: f32, first: usize) {
+        self.beats = beats;
+        self.period = period as f64;
+        self.tempo = tempo;
+        self.lock = lock;
+        self.first = first;
+    }
+
     pub fn new() -> Self {
         Self {
             tempo: 120.0,

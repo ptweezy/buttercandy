@@ -24,7 +24,7 @@ use crate::stage::Stage;
 use crate::support::Support;
 use crate::ui::Input;
 use crate::ui::logo;
-use crate::ui::view::{Action, Model, Popover, TrackRow, UpdateCheck};
+use crate::ui::view::{Action, Grab, Model, Popover, TrackRow, UpdateCheck};
 use crate::update;
 
 pub enum UserEvent {
@@ -74,7 +74,7 @@ struct Running {
     display_hz: Option<u32>,
     display_checked: Instant,
     cursor_hidden: bool,
-    cursor_pointer: bool,
+    cursor_icon: CursorIcon,
     exit_at: Option<Instant>,
     window_shot: Option<String>,
     /// False for smoke-test runs, which must not touch the saved settings.
@@ -244,7 +244,7 @@ impl Running {
             display_hz: None,
             display_checked: Instant::now(),
             cursor_hidden: false,
-            cursor_pointer: false,
+            cursor_icon: CursorIcon::Default,
             exit_at: opts.exit_after.map(|s| Instant::now() + Duration::from_secs_f32(s)),
             window_shot: opts.window_shot.clone(),
             persist,
@@ -667,6 +667,7 @@ impl Running {
                     self.engine.stop();
                 }
             }
+            Action::Explore { drag, zoom, at } => self.stage.renderer.explore(drag, zoom, at),
             Action::GoHome => {
                 // The landing screen is what shows while nothing plays, the
                 // queue is closed and the controls are up. The queue itself
@@ -901,6 +902,9 @@ impl Running {
         self.audio_events();
 
         self.stage.analysis.update(self.engine.active_tap(), dt);
+        // What the music holds next, when it is played here.
+        let a = &self.stage.analysis;
+        self.stage.analysis.ahead = self.engine.ahead(a.heard_to(), a.sensitivity, a.reactivity);
 
         // Auto-cycle on a beat once the interval has passed (or shortly after,
         // if no beat comes).
@@ -953,6 +957,7 @@ impl Running {
                 ]
             },
             dropping: self.dropping,
+            explorable: self.stage.renderer.explorable(),
             updates: self.updater.is_some(),
             version_note: &self.version_note,
             update_check: self.update_check,
@@ -973,14 +978,17 @@ impl Running {
             self.window.set_cursor_visible(!hide);
             self.cursor_hidden = hide;
         }
-        let pointer = self.stage.ui.hovering;
-        if pointer != self.cursor_pointer {
-            self.window.set_cursor(if pointer {
-                CursorIcon::Pointer
-            } else {
-                CursorIcon::Default
-            });
-            self.cursor_pointer = pointer;
+        // A hand over anything clickable, and one ready to grab (or
+        // grabbing) over a picture whose camera can be turned.
+        let icon = match self.stage.view.grab {
+            Grab::Held => CursorIcon::Grabbing,
+            Grab::Ready => CursorIcon::Grab,
+            Grab::None if self.stage.ui.hovering => CursorIcon::Pointer,
+            Grab::None => CursorIcon::Default,
+        };
+        if icon != self.cursor_icon {
+            self.window.set_cursor(icon);
+            self.cursor_icon = icon;
         }
 
         match self.surface.get_current_texture() {

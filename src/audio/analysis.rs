@@ -6,6 +6,7 @@
 
 use std::f32::consts::{FRAC_PI_4, TAU};
 
+use super::ahead::Ahead;
 use super::fft::Fft;
 use super::grid::{self, Grid};
 use super::harmony::Harmony;
@@ -175,6 +176,18 @@ enum Low {
 }
 
 impl Onset {
+    /// How near this frame came to a hit: its flux as a fraction of what it
+    /// takes to trigger.
+    pub fn nearness(&self) -> f32 {
+        self.nearness
+    }
+
+    /// Sets how near this frame came to a hit, for replaying a recording.
+    #[cfg(test)]
+    pub fn set_nearness(&mut self, near: f32) {
+        self.nearness = near;
+    }
+
     fn new(lo_hz: f32, hi_hz: f32, gap: f32, decay: f32) -> Self {
         Self {
             pulse: 0.0,
@@ -809,6 +822,11 @@ pub struct Analysis {
     /// 1 while the source is stereo (its two channels differ at all), 0 for
     /// a mono one, like most microphones.
     pub stereo: f32,
+    /// What is known of the music about what has just been heard: the hits
+    /// lately and those still to come (ahead.rs). Set after each update, by
+    /// whoever plays the music, when it is a file or the demo played here;
+    /// `None` for music from elsewhere, heard only as it sounds.
+    pub ahead: Option<Ahead>,
 
     fft: Fft,
     rate: u32,
@@ -944,6 +962,7 @@ impl Analysis {
             width: 0.0,
             balance: 0.0,
             stereo: 0.0,
+            ahead: None,
             fft: Fft::new(4096),
             rate: 0,
             samples: Vec::new(),
@@ -1034,6 +1053,12 @@ impl Analysis {
             let f = F_MIN * (F_MAX / F_MIN).powf(i as f32 / BINS as f32);
             *e = (f / bin_hz).min((n / 2 - 1) as f32);
         }
+    }
+
+    /// How far into the tap it has heard: the count of frames the tap had
+    /// been given when it last heard something new.
+    pub fn heard_to(&self) -> u64 {
+        self.last_written
     }
 
     /// Advance by `dt` seconds. Pass `None` when nothing is playing.
@@ -2294,10 +2319,26 @@ pub(crate) mod tests {
     /// alone (numbered as the shaders number them). `each` sees the analyzer
     /// after every frame, with the number of that frame. (Presets' drivers
     /// are tested with it too.)
-    pub(crate) fn demo(solo: Option<usize>, seconds: f32, fps: f32, mut each: impl FnMut(usize, &Analysis)) {
+    pub(crate) fn demo(solo: Option<usize>, seconds: f32, fps: f32, each: impl FnMut(usize, &Analysis)) {
+        demo_with(solo, seconds, fps, false, each);
+    }
+
+    /// As `demo`, with the music known ahead, as when the demo is played
+    /// here: after each frame's update, the analysis is told what the
+    /// scorer heard of the demo about where it has heard to.
+    pub(crate) fn demo_ahead(solo: Option<usize>, seconds: f32, fps: f32, each: impl FnMut(usize, &Analysis)) {
+        demo_with(solo, seconds, fps, true, each);
+    }
+
+    fn demo_with(solo: Option<usize>, seconds: f32, fps: f32, ahead: bool, mut each: impl FnMut(usize, &Analysis)) {
+        use crate::audio::ahead::{self, Ahead, REACH};
         let tap = Tap::new();
         let mut a = Analysis::new();
         a.reactivity = 0.5;
+        let hits = ahead.then(|| {
+            let audio = ahead::tests::demo_audio(solo, seconds as f64 + REACH + 1.0);
+            ahead::score(&audio, 48_000, a.sensitivity, a.reactivity)
+        });
         let mut synth = crate::audio::demo::DemoSynth::new(48_000);
         match solo {
             // (Past the last voice: all of them but the bass.)
@@ -2315,6 +2356,10 @@ pub(crate) mod tests {
             synth.render(&mut audio);
             tap.push_interleaved(&audio, 2);
             a.update(Some(&tap), 1.0 / fps);
+            if let Some(hits) = &hits {
+                let now = tap.written();
+                a.ahead = Some(Ahead::of(hits, 1, now, now + (REACH * 48_000.0) as u64, 48_000));
+            }
             each(frame, &a);
         }
     }

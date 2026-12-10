@@ -44,6 +44,8 @@ pub struct Model<'a> {
     pub voices: [f32; 5],
     /// Files are being dragged over the window.
     pub dropping: bool,
+    /// The preset on screen has a camera the listener can turn.
+    pub explorable: bool,
     /// This build updates itself, so the settings offer to stop it.
     pub updates: bool,
     /// The version, and what the updater has done about a newer one.
@@ -95,6 +97,26 @@ pub enum Action {
     /// Stop what is playing and go back to the landing screen. The queue
     /// stays, so Space plays it again.
     GoHome,
+    /// Turn the camera of a preset that has one to turn (see
+    /// `Driver::explore`): the pointer dragged over the picture by `drag`
+    /// (window heights, right and down) or the wheel turned by `zoom` lines,
+    /// with the pointer `at` (from the middle, in half window heights, up
+    /// positive).
+    Explore {
+        drag: [f32; 2],
+        zoom: f32,
+        at: [f32; 2],
+    },
+}
+
+/// What the pointer over the picture does: nothing, or (on a preset whose
+/// camera the listener can turn) turn the camera, ready or under way.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Grab {
+    #[default]
+    None,
+    Ready,
+    Held,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -134,6 +156,10 @@ pub struct View {
     over_chrome: bool,
     /// The pointer should be hidden (chrome has faded out).
     pub hide_cursor: bool,
+    /// Where the pointer was the frame before, while it drags the picture
+    /// round; and what it does over the picture.
+    picture_drag: Option<(f32, f32)>,
+    pub grab: Grab,
     /// Where the genre button was drawn, for the list of genres to hang
     /// from; `None` while the top bar has no room for it.
     genre_anchor: Option<Rect>,
@@ -451,6 +477,8 @@ impl View {
             last_mouse: (-1.0, -1.0),
             over_chrome: false,
             hide_cursor: false,
+            picture_drag: None,
+            grab: Grab::None,
             genre_anchor: None,
         }
     }
@@ -540,6 +568,8 @@ impl View {
         };
         let pop = Rect::new(w - pad - pop_w, 70.0, pop_w, pop_h);
 
+        // A click that dismisses a popover does not also grab the picture.
+        let was_open = self.popover != Popover::None;
         // Clicking away from an open popover dismisses it.
         let top_buttons = Rect::new(actions_x - 48.0 * 3.0 - 24.0, 14.0, 48.0 * 4.0, 48.0);
         match self.popover {
@@ -630,6 +660,39 @@ impl View {
         let m_pos = input.mouse;
         self.over_chrome =
             m_pos.1 < 76.0 || dock.inset(-10.0).contains(m_pos) || (self.queue_open && queue.contains(m_pos));
+
+        // ---- the picture: dragged, it turns a camera that can be turned, and
+        // the wheel takes it nearer or further off ----------------------------
+        let free = m.explorable && m.source != Source::None && !m.dropping && self.popover == Popover::None;
+        let on_picture = free && input.inside && !self.over_chrome && !cx.ui.hovering && cx.ui.active.is_none();
+        if input.pressed && on_picture && !was_open {
+            self.picture_drag = Some(input.mouse);
+        }
+        if !input.down || !free {
+            self.picture_drag = None;
+        }
+        let at = [(2.0 * m_pos.0 - w) / h, (h - 2.0 * m_pos.1) / h];
+        if let Some(last) = self.picture_drag {
+            let drag = [(m_pos.0 - last.0) / h, (m_pos.1 - last.1) / h];
+            if drag != [0.0, 0.0] {
+                cx.out.push(Action::Explore { drag, zoom: 0.0, at });
+            }
+            self.picture_drag = Some(m_pos);
+        }
+        if input.scroll != 0.0 && on_picture {
+            cx.out.push(Action::Explore {
+                drag: [0.0; 2],
+                zoom: input.scroll,
+                at,
+            });
+        }
+        self.grab = if self.picture_drag.is_some() {
+            Grab::Held
+        } else if on_picture {
+            Grab::Ready
+        } else {
+            Grab::None
+        };
 
         // ---- always-visible layers ------------------------------------------
         voices_key(&mut cx, dock.y);
@@ -1730,7 +1793,7 @@ impl View {
         let t = cx.ui.anim_from(id("help-open", 0), 0.0, 1.0, 16.0);
         cx.ui.alpha = outer * t;
         cx.ui.rect(Rect::new(0.0, 0.0, w, h), 0.0, [0.0, 0.0, 0.0, 0.5]);
-        let keys: [(&str, &str); 19] = [
+        let keys: [(&str, &str); 21] = [
             ("Space", "Play / pause"),
             ("← →", "Previous / next preset"),
             ("1 – 9, 0", "Jump to a preset"),
@@ -1750,6 +1813,8 @@ impl View {
             ("K", "Voices key"),
             ("S", "Save a screenshot"),
             ("Esc", "Close / leave fullscreen"),
+            ("Drag", "Look around (Automata)"),
+            ("Wheel", "Zoom (Automata)"),
         ];
         let rows = keys.len().div_ceil(2);
         let cw = 560.0f32.min(w - 40.0);

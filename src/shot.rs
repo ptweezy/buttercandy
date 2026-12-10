@@ -6,6 +6,7 @@
 
 use crate::Opts;
 use crate::audio::Source;
+use crate::audio::ahead::{self, Ahead};
 use crate::audio::analysis::BINS;
 use crate::audio::demo::DemoSynth;
 use crate::audio::ring::Tap;
@@ -165,6 +166,17 @@ fn take(
     // The first frame captured, and the last.
     let first = skip + (o.seconds * fps).max(1.0) as usize - 1;
     let last = first + (shots - 1) * every;
+    // The demo is played here, so it is known ahead, as in the app: its
+    // score, heard all at once from a second synth playing the same.
+    let reach = (ahead::REACH * RATE as f64) as u64;
+    let hits = (!silent).then(|| {
+        let mut twin = DemoSynth::new(RATE);
+        twin.voices = synth.voices;
+        let mut all = vec![0.0f32; audio.len() * (last + 1) + reach as usize * 2];
+        twin.render(&mut all);
+        let a = &stage.analysis;
+        ahead::score(&all, RATE, a.sensitivity, a.reactivity)
+    });
     // Time the frames leading up to the first capture, less a few to let
     // the driver finish compiling the pipelines.
     let warm = skip + ((first - skip) / 8).min(10);
@@ -186,6 +198,10 @@ fn take(
             tap.push_interleaved(&audio, 2);
         }
         stage.analysis.update((!silent).then_some(&tap), dt);
+        if let Some(hits) = &hits {
+            let now = tap.written();
+            stage.analysis.ahead = Some(Ahead::of(hits, 1, now, now + reach, RATE));
+        }
         if i < skip {
             continue;
         }
@@ -232,6 +248,7 @@ fn take(
                     ]
                 },
                 dropping: state == "drop",
+                explorable: false,
                 // As a release build shows them.
                 updates: true,
                 version_note: &version_note,

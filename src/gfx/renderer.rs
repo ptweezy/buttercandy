@@ -953,6 +953,20 @@ impl Renderer {
         }
     }
 
+    /// Whether the listener can move the camera of the preset on screen.
+    pub fn explorable(&self) -> bool {
+        self.drivers[self.preset()].as_ref().is_some_and(|d| d.explorable())
+    }
+
+    /// The listener moved the camera of the preset on screen (see
+    /// `Driver::explore`).
+    pub fn explore(&mut self, drag: [f32; 2], zoom: f32, at: [f32; 2]) {
+        let preset = self.preset();
+        if let Some(d) = &mut self.drivers[preset] {
+            d.explore(drag, zoom, at);
+        }
+    }
+
     pub fn preset_available(&self, index: usize) -> bool {
         self.preset_pipelines.get(index).is_some_and(|p| p.is_some())
     }

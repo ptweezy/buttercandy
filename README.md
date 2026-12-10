@@ -17,6 +17,8 @@ or a **microphone**.
 
 ![The five Diagrams](docs/diagrams.jpg)
 
+![Orchestrion, the first of the Automata](docs/automata.jpg)
+
 ![The nine Classics](docs/presets.jpg)
 
 ## Features
@@ -28,10 +30,10 @@ or a **microphone**.
     more, with a queue, seeking, tags and cover art. Drop files or folders on
     the window.
   - *Microphone / line-in*.
-- **Twenty-five presets** that show what the music is doing, not just how
-  loud it is, in four genres: the *Liquidic* presets, the *Fractals*, the
-  *Diagrams* and the nine *Classics*. Presets cross-dissolve, and can
-  auto-cycle on the beat within their genre.
+- **Twenty-six presets** that show what the music is doing, not just how
+  loud it is, in five genres: the *Liquidic* presets, the *Fractals*, the
+  *Diagrams*, the *Automata* and the nine *Classics*. Presets
+  cross-dissolve, and can auto-cycle on the beat within their genre.
 - **The Liquidic presets** keep a record of the song. Each voice works one
   tool of a real craft, and what it leaves stays in the picture until what
   is played next pushes it aside.
@@ -128,6 +130,52 @@ or a **microphone**.
     joined to its return by an arch, so a chorus heard three times is
     joined three ways and a loop is a chain of arches; under the line, a
     lane for each voice shows what it did.
+- **The Automata** are machines that play the music in front of you, so
+  that what plays a hit is seen on its way before the hit and lands on it.
+  When the song is a file or the demo track, played by buttercandy, the
+  machine hears it three seconds before you do, and sends something for
+  every hit. Music from system audio or the microphone can only be heard
+  as it plays, so there the machine learns the patterns of the drums as
+  the song goes, each as it repeats every beat, bar, two bars or four, and
+  sends for the hits it foresees. A hit it could not foresee, a beater
+  plays at once; whatever was sent for a hit that never comes lands dark.
+  - *Orchestrion*: a brass clockwork band on a mirror-black round stage at
+    a night concert, under a curtain lit in a color that glides with the
+    chords, with spotlight beams in the haze that widen with the stereo mix
+    and a follow spot on each instrument while it plays. Cannons on the
+    crown of its tower throw glowing balls at the drums, each timed to land
+    on its hit: the mortar lobs one high onto a hammered copper kettledrum
+    for the kick, the gun fires one down across to the snare, and a turret
+    round the crown hops pellets onto a ring of cymbals for the hats; the
+    gun and the turret swing to where the snare and the hats sit between
+    the speakers. A dotted line of light runs ahead of each ball along the
+    path it will take. The drums' hits to come (or, when they are guessed,
+    the patterns learned) are pinned to a barrel that turns once every two
+    bars, and each pin passes its cannon as it fires. The hammers under the
+    bars of a marimba winding up the tower play the tune's notes as they
+    sound, and a carriage on the funnel's rim glides round to stay under
+    the tune, or, when the song is known ahead, to be under each note's bar
+    before the note comes: on the off-beat after each note, its mortar
+    spits a ball up onto the bar that note's hammer played, to come down on
+    it and ring it a beat or two later (and the barrel takes a pin for it
+    as it goes). The carriage feeds itself:
+    its ladle dips into the funnel for a ball rolling round the edge, swings
+    it up and tips it onto a tray that runs down to the mortar. An organ of
+    twelve pipes at the back lights and puffs the chord, with a gold crown
+    on the pipe of the key; along the front of the stage, the strings of a
+    long fretted bass blur as they ring. Every ball is solid steel and
+    moves like it: spent balls bounce off what they struck into a funnel at
+    the tower's foot, knock into one another and roll round it, faster as
+    they sink, ride a lift of turning rods up the glass column to a globe
+    on the crown that feeds the cannons, and while the globe is full run
+    down a spiral round the column and out along a chute that drops them
+    into the funnel's edge, to roll round it past the carriage like a
+    roulette ball. A governor, gears and a flywheel
+    turn with the tempo, and lamps in the stage's rim chase the beat. The
+    camera holds one view of the whole machine, from a little above the
+    front, looking down onto both drums and into the funnel. Drag the
+    picture to look round the machine yourself; a while after you let go,
+    the camera turns back to its view.
 - **The Classics** are the scenes buttercandy began with: in each one, every
   voice of the music has something of its own to move.
   - *Skyline*: the spectrum as a city on water. The kick rings the water,
@@ -311,6 +359,10 @@ shortcuts:
 | `?` | Shortcut reference |
 | `Esc` | Close a panel / leave fullscreen |
 
+In the Automata, drag the picture to look round the machine, and turn the
+wheel to move nearer to what is under the pointer. Leave it for a while and
+the camera turns back to its view.
+
 Settings (preset, palette, volume, sensitivity, reactivity, glow, auto-cycle,
 graphics quality, target frame rate, updates) are saved to the platform config
 directory, e.g. `%APPDATA%\buttercandy\settings.json`.
@@ -383,18 +435,24 @@ Retina copy), laid out by [packaging/macos/dmg.json](packaging/macos/dmg.json).
 ```text
             ┌────────────┐   ┌─────────┐
  files ───> │  decoder   │──>│  ring   │──┐
-            │  thread    │   └─────────┘  │   ┌──────────────┐
-            └────────────┘                ├──>│ output       │──> speakers
- demo synth ──────────────────────────────┘   │ callback     │
-                                              └──────┬───────┘
- system audio / mic ──> capture callback ────────────┤
-                                                     v
-                                               ┌──────────┐
-                                               │   tap    │  newest N samples
-                                               └────┬─────┘
-                                                    v
- FFT -> spectrum, peaks, bands, onsets, chroma, spectrogram    (once per frame)
-                                                    v
+ demo  ───> │  thread    │   └─────────┘  │   ┌──────────────┐
+ synth      └─────┬──────┘                └──>│ output       │──> speakers
+                  │                           │ callback     │
+                  v                           └──────┬───────┘
+            ┌────────────┐                           │
+            │  scorer    │ 3 s before it sounds      │
+            └─────┬──────┘                           │
+                  │  system audio / mic ──> capture ─┤
+                  │                                  v
+                  │                            ┌──────────┐
+                  │                            │   tap    │  newest N samples
+                  │                            └────┬─────┘
+                  v                                 v
+          score of the hits  FFT -> spectrum, peaks, bands, onsets, chroma,
+          to come              spectrogram                (once per frame)
+                  │                                 │
+                  └──────────────────┬──────────────┘
+                                     v
    preset (HDR, feedback) -> bloom -> composite -> blurred backdrop
                                                     v
                                      blit + interface -> screen
@@ -402,7 +460,7 @@ Retina copy), laid out by [packaging/macos/dmg.json](packaging/macos/dmg.json).
 
 | Path | What lives there |
 | --- | --- |
-| `src/audio/` | The engine (`mod.rs`), decoder thread and seeking (`player.rs`), polyphase resampler, FFT, analysis, demo synth and the lock-free buffers. |
+| `src/audio/` | The engine (`mod.rs`), decoder thread and seeking (`player.rs`), polyphase resampler, FFT, analysis, the scorer that hears files and the demo ahead (`ahead.rs`), demo synth and the lock-free buffers. |
 | `src/gfx/` | wgpu setup, the visualizer pipeline (`renderer.rs`), the preset table, preset drivers and all WGSL (`shaders/`). |
 | `src/ui/` | The UI toolkit (`mod.rs`), text shaping and glyph atlas, icon and logo rasterizers, its renderer, and the interface itself (`view.rs`). |
 | `src/stage.rs` | Analysis + visualizer + interface, shared by the app and headless mode. |
@@ -461,7 +519,11 @@ that place the voices the same way in all of them. A diagram goes in the
 Diagrams genre, whose presets get `src/gfx/shaders/diagram.wgsl` in the same
 way: its rules (position is data; the paper is quiet, and fades when there
 is nothing to measure) and a dot-matrix font for the few labels a diagram
-has.
+has. A machine goes in the Automata genre, whose presets get
+`src/gfx/shaders/automata.wgsl` in the same way: its rules (what plays a hit
+is seen on its way before the hit and lands on it; what was sent for a hit
+that never comes lands dark) and the parts of a small ray tracer, for scenes
+built of plain solids.
 
 A shader has 32-bit floats and no memory. A preset that needs more can have a
 *driver* (`src/gfx/driver.rs`): a piece of Rust that runs once a frame and
@@ -471,14 +533,21 @@ and works their orbits out in 64 bits. Most of the Diagrams have one, to
 remember what a shader cannot: Groove's keeps the last sixteen bars of hits,
 Loom's follows partials from moment to moment, and Refrain's keeps six
 minutes of the music's summary, which it goes on hearing while another
-preset is on screen.
+preset is on screen. Orchestrion's (`src/gfx/orchestrion.rs`) flies every
+ball in the machine, so that each lands on the hit it was fired for: a hit
+the score holds when the song is played here (`src/audio/ahead.rs`), and
+otherwise one it foresees from the patterns of the drums it learns with
+`src/gfx/conductor.rs`.
 
 A preset can also keep hidden state (`stateful` in the preset table). Instead
 of `scene` it defines `state`, four numbers a pixel that are kept from frame
 to frame and never shown, and `show`, which makes the picture from them in a
 second pass. Jawbreaker keeps where each pixel lies in the set, which is slow
 to work out and does not depend on the music, and paints the voices over it
-afresh every frame.
+afresh every frame. Orchestrion keeps the light of each pixel averaged over
+the frames, each frame's ray through a different place in the pixel and
+followed as the camera moves, so that thin rods and far edges stand still,
+and blurs what is out of focus as it shows them.
 
 ## Tests
 
@@ -487,10 +556,10 @@ cargo test
 ```
 
 covers the DSP (FFT, resampler, onsets, chroma, the synth), the player thread
-end to end (load, sample-accurate seek, end of stream), file-name parsing, the
-icon rasterizer, Jawbreaker's dive (its 32-bit loop against plain 64-bit
-iteration), and validates every shader with naga, all without a GPU or an
-audio device.
+end to end (load, sample-accurate seek, end of stream, and the score it hears
+ahead lining up with what plays), file-name parsing, the icon rasterizer,
+Jawbreaker's dive (its 32-bit loop against plain 64-bit iteration), and
+validates every shader with naga, all without a GPU or an audio device.
 
 ## Releases
 

@@ -46,6 +46,18 @@ pub trait Driver {
     /// Take a different path from the one every run starts on. The windowed
     /// app calls this once; headless runs do not, so they repeat exactly.
     fn shuffle(&mut self, _seed: u64) {}
+
+    /// Whether the listener can move the preset's camera, with `explore`.
+    fn explorable(&self) -> bool {
+        false
+    }
+
+    /// The listener moved the camera: `drag` is how far the pointer moved
+    /// while held over the picture (in window heights, right and down),
+    /// `zoom` how far the wheel turned (lines, away from the listener
+    /// positive), and `at` where the pointer is (from the middle of the
+    /// window, in half its height, up positive).
+    fn explore(&mut self, _drag: [f32; 2], _zoom: f32, _at: [f32; 2]) {}
 }
 
 /// The driver of the preset called `id`, if it has one.
@@ -59,6 +71,7 @@ pub fn for_preset(id: &str) -> Option<Box<dyn Driver>> {
         "tonnetz" => Some(Box::new(super::tonnetz::Walk::new())),
         "loom" => Some(Box::new(super::loom::Threads::new())),
         "refrain" => Some(Box::new(super::refrain::Form::new())),
+        "orchestrion" => Some(Box::new(super::orchestrion::Machine::new())),
         _ => None,
     }
 }

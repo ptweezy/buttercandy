@@ -13,13 +13,15 @@ pub const GENRES: &[Genre] = &[
     Genre { name: "Liquidic" },
     Genre { name: "Fractals" },
     Genre { name: "Diagrams" },
+    Genre { name: "Automata" },
     Genre { name: "Classics" },
 ];
 
 pub const LIQUIDIC: usize = 0;
 pub const FRACTALS: usize = 1;
 pub const DIAGRAMS: usize = 2;
-pub const CLASSICS: usize = 3;
+pub const AUTOMATA: usize = 3;
+pub const CLASSICS: usize = 4;
 
 pub struct Preset {
     pub id: &'static str,
@@ -112,6 +114,11 @@ pub const PRESETS: &[Preset] = &[
     preset!(DIAGRAMS, "loom", "Loom", "lagoon"),
     preset!(DIAGRAMS, "soundstage", "Soundstage", "synthwave"),
     preset!(DIAGRAMS, "refrain", "Refrain", "jellybean"),
+    Preset {
+        stateful: true,
+        state_layers: 2,
+        ..preset!(AUTOMATA, "orchestrion", "Orchestrion", "buttercandy")
+    },
     preset!(CLASSICS, "skyline", "Skyline", "ember"),
     preset!(CLASSICS, "corona", "Corona", "aurora"),
     preset!(CLASSICS, "wormhole", "Wormhole", "lagoon"),
@@ -127,6 +134,7 @@ pub const FULLSCREEN: &str = include_str!("shaders/fullscreen.wgsl");
 const HEADER: &str = include_str!("shaders/preset_header.wgsl");
 const FRACTAL: &str = include_str!("shaders/fractal.wgsl");
 const DIAGRAM: &str = include_str!("shaders/diagram.wgsl");
+const MACHINE: &str = include_str!("shaders/automata.wgsl");
 const FOOTER: &str = include_str!("shaders/preset_footer.wgsl");
 const MAIN: &str = include_str!("shaders/preset_main.wgsl");
 const STATE: &str = include_str!("shaders/preset_state.wgsl");
@@ -135,12 +143,13 @@ const SHOW: &str = include_str!("shaders/preset_show.wgsl");
 /// The complete shader module source for a preset's body. The body goes
 /// first (WGSL does not mind the order of declarations) so that the line
 /// numbers in a compile error are the line numbers of the preset's own file.
-/// The fractals and the diagrams also get what their genre shares, and a
-/// preset that keeps state gets the two passes that go with it.
+/// The fractals, the diagrams and the automata also get what their genre
+/// shares, and a preset that keeps state gets the two passes that go with it.
 pub fn assemble(body: &str, preset: &Preset) -> String {
     let shared = match preset.genre {
         FRACTALS => FRACTAL,
         DIAGRAMS => DIAGRAM,
+        AUTOMATA => MACHINE,
         _ => "",
     };
     let passes = match (preset.stateful, preset.state_layers) {

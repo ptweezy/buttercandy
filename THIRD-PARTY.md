@@ -26,6 +26,12 @@ their own.
   functions by Inigo Quilez,
   <https://iquilezles.org/articles/distfunctions2d/>. Copyright (c) Inigo
   Quilez. MIT License (below).
+- **Ray intersections** (`iCylinder`, `iCone` and `sphereShadow` in
+  `src/gfx/shaders/automata.wgsl`) are adapted from the ray-surface
+  intersectors and sphere functions by Inigo Quilez,
+  <https://iquilezles.org/articles/intersectors/> and
+  <https://iquilezles.org/articles/spherefunctions/>. Copyright (c) Inigo
+  Quilez. MIT License (below).
 - **Tone mapping** (`aces` in `src/gfx/shaders/post.wgsl`) is the ACES filmic
   curve fit by Krzysztof Narkowicz,
   <https://knarkowicz.wordpress.com/2016/01/06/aces-filmic-tone-mapping-curve/>,
@@ -53,8 +59,9 @@ SOFTWARE.
 
 ## Methods
 
-The fractal and Liquidic presets and the analyzer copy no one's code, but
-they rest on methods that other people worked out and published:
+The fractal and Liquidic presets, the Automata and the analyzer copy no
+one's code beyond what is listed above, but they rest on methods that other
+people worked out and published:
 
 - **Deep zooms of the Mandelbrot set** (`src/gfx/jawbreaker.rs` and
   `src/gfx/shaders/presets/jawbreaker.wgsl`). Iterating each pixel's
@@ -178,6 +185,57 @@ they rest on methods that other people worked out and published:
   R. D. Deegan, O. Bakajin, T. F. Dupont, G. Huber, S. R. Nagel and
   T. A. Witten, "Capillary flow as the cause of ring stains from dried
   liquid drops", Nature 389 (1997), 827-829.
+- **The machine** (`src/gfx/shaders/automata.wgsl` and
+  `src/gfx/shaders/presets/orchestrion.wgsl`) is lit with the microfacet
+  highlight known as GGX, from B. Walter, S. R. Marschner, H. Li and
+  K. E. Torrance, "Microfacet models for refraction through rough surfaces",
+  Eurographics Symposium on Rendering (2007), whose distribution
+  T. S. Trowbridge and K. P. Reitz first gave in "Average irregularity
+  representation of a rough surface for ray reflection", Journal of the
+  Optical Society of America 65 (1975), 531-536. Its roughness is squared as
+  in B. Burley, "Physically-based shading at Disney", SIGGRAPH course notes
+  (2012), its shadowing is Smith's in the form of B. Karis, "Real shading in
+  Unreal Engine 4", SIGGRAPH course notes (2013), and how much light a surface
+  mirrors is Schlick's approximation, as for the crystals. A highlight on a
+  surface that curves faster than a pixel can show is widened to cover the
+  pixel, so that it does not flicker, after Y. Tokuyoshi and A. S. Kaplanyan,
+  "Improved geometric specular antialiasing", ACM SIGGRAPH Symposium on
+  Interactive 3D Graphics and Games (2019). Brushed and turned metal stretches
+  its highlight with the anisotropic form of the same distribution in Burley's
+  notes, and the hammered copper's dimples are the cells of S. Worley, "A
+  cellular texture basis function", SIGGRAPH (1996), 291-294. Its edges are
+  smoothed over the frames as in B. Karis, "High quality temporal
+  supersampling", SIGGRAPH course Advances in Real-Time Rendering in Games
+  (2014): each frame's rays pass through a different place in the pixel, along
+  the sequence of J. H. Halton, "On the efficiency of certain quasi-random
+  sequences of points in evaluating multi-dimensional integrals", Numerische
+  Mathematik 2 (1960), 84-90, what was kept is followed to where it has moved,
+  and glints are blended with the weights Karis gives so that they do not
+  flicker. What is out of focus is blurred by the circle a thin lens spreads a
+  point into, from M. Potmesil and I. Chakravarty, "A lens and aperture camera
+  model for synthetic image generation", Computer Graphics 15(3) (SIGGRAPH
+  1981), 297-305, gathered from samples on the golden-angle spiral of
+  H. Vogel, "A better way to construct the sunflower head", Mathematical
+  Biosciences 44 (1979), 179-189, with what lies nearer laid over what lies
+  behind as in J. Jimenez, "Next generation post processing in Call of Duty:
+  Advanced Warfare", SIGGRAPH course Advances in Real-Time Rendering in Games
+  (2014), whose interleaved gradient noise turns the samples from pixel to
+  pixel. The light its haze scatters from each lamp is the inverse square
+  summed along the ray in closed form, as in B. Sun, R. Ramamoorthi,
+  S. G. Narasimhan and S. K. Nayar, "A practical analytic single scattering
+  model for real time rendering", ACM Transactions on Graphics 24(3) (2005),
+  1040-1049, without its fading, and sent on more forward than aside as in
+  L. G. Henyey and J. L. Greenstein, "Diffuse radiation in the Galaxy",
+  Astrophysical Journal 93 (1941), 70-83.
+- **The balls** of the machine (`src/gfx/balls.rs`) move by position-based
+  dynamics, from M. Müller, B. Heidelberger, M. Hennix and J. Ratcliff,
+  "Position based dynamics", Journal of Visual Communication and Image
+  Representation 18(2) (2007), 109-118, taken in many small steps as in
+  M. Macklin, K. Storey, M. Lu, P. Terdiman, N. Chentanez, S. Jeschke and
+  M. Müller, "Small steps in physics simulation", ACM SIGGRAPH/Eurographics
+  Symposium on Computer Animation (2019): each step moves them on, pushes
+  every overlap apart, and then corrects the speeds that leaves for how
+  steel bounces.
 - **Telling the bass from the tune and the kick** (`src/audio/analysis.rs`).
   A bass note's overtones are found with a harmonic sieve, after
   H. Duifhuis, L. F. Willems and R. J. Sluyter, "Measurement of pitch in

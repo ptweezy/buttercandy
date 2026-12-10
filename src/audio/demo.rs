@@ -340,18 +340,9 @@ impl DemoSynth {
         }
     }
 
-    /// Start the arrangement over without reallocating (safe on the audio thread).
-    pub fn restart(&mut self) {
-        self.step = 0;
-        self.until_step = 0.0;
-        self.pad_target = 0.0;
-        self.kick_age = 10.0;
-        self.bass_age = 10.0;
-        self.riser_age = 100.0;
-        self.crash_age = 100.0;
-        for p in &mut self.plucks {
-            p.on = false;
-        }
+    /// The sample rate it plays at.
+    pub fn rate(&self) -> u32 {
+        self.sr as u32
     }
 
     #[inline]

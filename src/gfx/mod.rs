@@ -1,11 +1,15 @@
 //! GPU plumbing shared by the visualizer and the interface.
 
+mod balls;
+mod camera;
+mod conductor;
 pub mod driver;
 mod groove;
 mod humbug;
 mod jawbreaker;
 mod lollipop;
 mod loom;
+mod orchestrion;
 mod pearl;
 pub mod presets;
 mod refrain;
