@@ -3,8 +3,9 @@
 Ear candy for your eyes: a modern music visualizer in the spirit of the old Windows
 Media Player visualizations
 
-**Download for [Windows][windows-amd64], [macOS][macos] or [Linux][linux-amd64].**
-ARM64 builds and setup steps are under [Installing](#installing).
+**Download for Windows ([x64][windows-amd64] · [ARM64][windows-arm64]),
+macOS ([universal][macos]) or Linux ([x64][linux-amd64] · [ARM64][linux-arm64]).**
+Setup steps are under [Installing](#installing).
 
 ![The landing screen](docs/hero.jpg)
 
@@ -17,6 +18,8 @@ or a **microphone**.
 
 ![The five Diagrams](docs/diagrams.jpg)
 
+![Marcus's Duel, the first Collaboration](docs/collaboration.jpg)
+
 ![The nine Classics](docs/presets.jpg)
 
 ## Features
@@ -28,10 +31,10 @@ or a **microphone**.
     more, with a queue, seeking, tags and cover art. Drop files or folders on
     the window.
   - *Microphone / line-in*.
-- **Twenty-five presets** that show what the music is doing, not just how
-  loud it is, in four genres: the *Liquidic* presets, the *Fractals*, the
-  *Diagrams* and the nine *Classics*. Presets cross-dissolve, and can
-  auto-cycle on the beat within their genre.
+- **Twenty-six presets** that show what the music is doing, not just how
+  loud it is, in five genres: the *Liquidic* presets, the *Fractals*, the
+  *Diagrams*, the *Collaboration* presets and the nine *Classics*. Presets
+  cross-dissolve, and can auto-cycle on the beat within their genre.
 - **The Liquidic presets** keep a record of the song. Each voice works one
   tool of a real craft, and what it leaves stays in the picture until what
   is played next pushes it aside.
@@ -128,6 +131,48 @@ or a **microphone**.
     joined to its return by an arch, so a chorus heard three times is
     joined three ways and a loop is a chain of arches; under the line, a
     lane for each voice shows what it did.
+- **The Collaboration presets** are made together with friends, and each
+  carries its friend's name.
+  - *Marcus's Duel*, made with Marcus: two stick figures of light fight in a
+    dark cube whose walls are tiled with facets, with a smaller cube floating
+    in an opening at the back and a smaller one inside that. Every blow is
+    wound up early enough for its fist, foot or blade to arrive as the drum
+    sounds, and is held where it lands: for an instant the two of them all but
+    stop, the one struck already thrown back, before the fight goes on. To be
+    early enough, the fight has to know that the drum is coming. When the song
+    is a file or the demo track, played by buttercandy, it hears the music
+    three seconds before you do, and has a blow for every hit. Music from
+    system audio or the microphone can only be heard as it plays, so there it
+    learns the patterns of the drums as the song goes, each as it repeats
+    every beat, bar, two bars or four, and strikes for the hits it foresees. A
+    hit it could not foresee is answered at once, and a blow thrown for a hit
+    that never comes lands dark. The kick is the leader's blow: it flashes
+    where it lands, with a short ring of light and splinters thrown the way it
+    was going, and the room bumps with it, its walls pushed outward behind the
+    fighters and the cubes within a moment after. The snare is the other's
+    answer, with a straight crack of light, or, where both drums sound, the
+    two strike at once and meet. The hats are flicks of a hand; the bass line
+    fills the floor with light, and holds the room swollen for as long as it
+    plays; and each note of the tune sends a mote into the cube at the back,
+    which rides up and down with the pitch. The fight is in phrases of eight
+    bars, each in a style of its own: fists, feet, both, in the air, with
+    blades, and with blasts of light thrown early enough to arrive on the
+    kick. What a blow does comes of the combination being worked through: it
+    is met by a guard, or lands, or sends the other sliding, into the air to
+    be struck there on the next kick, or onto its back; and one driven back to
+    a wall hops up onto it and springs off over the blow. What the music was a
+    moment ago flows out along the facets from the innermost cube, low notes
+    down the middle of each face and high ones at its corners, in the color of
+    the chord. And the room rolls with the phrases: on the kick two beats
+    before a new one the two crouch and jump, the whole room turns a quarter
+    under them while they turn over in the air, and they come down on what was
+    a wall as the first kick of the phrase lands. It goes the same way round
+    each time until a drop turns it back, the room rolling on the drop too.
+    When the song is known ahead, the last few kicks before the drums fall
+    silent are all met by a guard that gives ground, until the last of them,
+    when the one that gave it sends the other the length of the room in slow
+    motion; and while no drum plays, they bow and show their forms, a move to
+    each note.
 - **The Classics** are the scenes buttercandy began with: in each one, every
   voice of the music has something of its own to move.
   - *Skyline*: the spectrum as a city on water. The kick rings the water,
@@ -164,12 +209,19 @@ or a **microphone**.
   push, a snare a crack, hats a sparkle, bass a swell, the tune a glide) and
   its own place in the picture. Learn it in one preset and it holds in all
   of them. A key (`K`) shows what is being heard.
-- **Audio analysis** underneath: log-frequency spectrum with automatic gain,
-  peak hold, band energies and a scrolling spectrogram; spectral-flux onsets
-  classified by the shape of the new sound; spectral centroid; chroma
-  (energy per pitch class) and the harmony's place on the circle of fifths;
-  the tempo, the beat and the bar it falls in; the chord and the key; and
-  where each pitch sits between the speakers, and how sharply.
+- **Audio analysis** underneath, which takes the music in five milliseconds
+  at a time whatever the frame rate, so that every display is shown the same
+  hits: log-frequency spectrum with automatic gain, peak hold, band energies
+  and a scrolling spectrogram; spectral-flux onsets, the kick told by rule
+  and the snare and hi-hats by a small net taught on drums the project makes
+  up itself; the tune's notes, heard as new partials arriving even under a
+  held chord, each with its pitch; spectral centroid; chroma (energy per
+  pitch class) and the harmony's place on the circle of fifths; the tempo,
+  the beat where the music has it, and bars of three or of four; the chord
+  and the key; the form of the song (which part of it is playing, whether it
+  is building up, the beat coming back); and where each pitch sits between
+  the speakers, and how sharply. A music file is heard through as it is
+  loaded, so its beats, its bars and its changes of part are known ahead.
 - **Custom interface**: every panel, icon and glyph is drawn by one shader:
   liquid glass that refracts the visuals behind it, with lit, bevelled edges;
   vector icons; system fonts with full Unicode fallback. It fades out when
@@ -382,18 +434,24 @@ Retina copy), laid out by [packaging/macos/dmg.json](packaging/macos/dmg.json).
 ```text
             ┌────────────┐   ┌─────────┐
  files ───> │  decoder   │──>│  ring   │──┐
-            │  thread    │   └─────────┘  │   ┌──────────────┐
-            └────────────┘                ├──>│ output       │──> speakers
- demo synth ──────────────────────────────┘   │ callback     │
-                                              └──────┬───────┘
- system audio / mic ──> capture callback ────────────┤
-                                                     v
-                                               ┌──────────┐
-                                               │   tap    │  newest N samples
-                                               └────┬─────┘
-                                                    v
- FFT -> spectrum, peaks, bands, onsets, chroma, spectrogram    (once per frame)
-                                                    v
+ demo  ───> │  thread    │   └─────────┘  │   ┌──────────────┐
+ synth      └─────┬──────┘                └──>│ output       │──> speakers
+                  │                           │ callback     │
+                  v                           └──────┬───────┘
+            ┌────────────┐                           │
+            │  scorer    │ 3 s before it sounds      │
+            └─────┬──────┘                           │
+                  │  system audio / mic ──> capture ─┤
+                  │                                  v
+                  │                            ┌──────────┐
+                  │                            │   tap    │  newest N samples
+                  │                            └────┬─────┘
+                  v                                 v
+          score of the hits  FFT -> spectrum, peaks, bands, onsets, chroma,
+          to come              spectrogram       (every 5 ms of the music)
+                  │                                 │
+                  └──────────────────┬──────────────┘
+                                     v
    preset (HDR, feedback) -> bloom -> composite -> blurred backdrop
                                                     v
                                      blit + interface -> screen
@@ -401,7 +459,7 @@ Retina copy), laid out by [packaging/macos/dmg.json](packaging/macos/dmg.json).
 
 | Path | What lives there |
 | --- | --- |
-| `src/audio/` | The engine (`mod.rs`), decoder thread and seeking (`player.rs`), polyphase resampler, FFT, analysis, demo synth and the lock-free buffers. |
+| `src/audio/` | The engine (`mod.rs`), decoder thread and seeking (`player.rs`), polyphase resampler, FFT, analysis (`analysis.rs`, with the drum net in `drums.rs`, the beat and the bars in `grid.rs` and the song's form in `form.rs`), the scorer that hears files and the demo ahead (`ahead.rs`), the survey that hears a whole file as it is loaded (`survey.rs`), demo synth and the lock-free buffers. Also what the analyzer is measured with: a test band (`band.rs`) and its judge (`judge.rs`), the made-up kits the drum net is taught on (`kit.rs`, `train.rs`) and the scoring against marked recordings (`real.rs`). |
 | `src/gfx/` | wgpu setup, the visualizer pipeline (`renderer.rs`), the preset table, preset drivers and all WGSL (`shaders/`). |
 | `src/ui/` | The UI toolkit (`mod.rs`), text shaping and glyph atlas, icon and logo rasterizers, its renderer, and the interface itself (`view.rs`). |
 | `src/stage.rs` | Analysis + visualizer + interface, shared by the app and headless mode. |
@@ -410,6 +468,15 @@ Retina copy), laid out by [packaging/macos/dmg.json](packaging/macos/dmg.json).
 
 The audio callbacks never lock, block or allocate: samples cross threads
 through atomics-backed ring buffers (`src/audio/ring.rs`).
+
+When a file is loaded, a second analyzer on a thread of its own hears it
+from end to end, some thirty times faster than it plays
+(`src/audio/survey.rs`), and writes down its beats, its bars, where it goes
+from one part to another and where the beat comes back. The picture reads
+that against where in the file the sound it has just heard lies, so it has
+the song's time from the first second and after every seek, and knows what
+is coming. The demo, system audio and the microphone have no survey and are
+heard only as they sound.
 
 ### Writing a preset
 
@@ -431,6 +498,17 @@ the scenery. Also there:
 - per hit of each drum voice: a count to seed randomness, the ages of the
   last four hits (so a ripple knows how far it has traveled, and the one
   before it fades out rather than vanishing) and how hard each was;
+- per note of the tune, its pitch as well: `noteHeight(k)`, where it sits
+  from low to high, and `noteClass(k)`, which note of the scale it is;
+- the grid the music is played on: `uTempo`, `uBeatPhase`, `uBarPhase`,
+  `uBars`, `uBeatOfBar`, `uMeter` (three or four beats to the bar) and
+  `uLock`, how sure of it the analyzer is;
+- the form of the song: `uPart`, a number for the part that is playing,
+  which is the same each time the part comes round; `uPartN` and `uPartAge`,
+  how many changes of part there have been and how long since the last;
+  `uBuild`, how much the music is building up; `uDropAge` and `uDropN`, the
+  beat coming back after a break; and, when the music is a file, `uPartIn`
+  and `uDropIn`, the seconds until the next change and the next drop;
 - slow, structural signals for the scenery: `uEnergy` (breakdown or full),
   `uCentroid` (brightness), `uHarmony` (where the chord sits);
 - `prev(uv)`, the previous frame, for feedback;
@@ -470,7 +548,13 @@ and works their orbits out in 64 bits. Most of the Diagrams have one, to
 remember what a shader cannot: Groove's keeps the last sixteen bars of hits,
 Loom's follows partials from moment to moment, and Refrain's keeps six
 minutes of the music's summary, which it goes on hearing while another
-preset is on screen.
+preset is on screen. The driver of Marcus's Duel (`src/gfx/duel.rs`) plans its
+fight a moment ahead, so that each blow lands on the hit it was struck for: a
+hit the score holds when the song is played here (`src/audio/ahead.rs`), and
+otherwise one it foresees from the patterns of the drums it learns with
+`src/gfx/conductor.rs`. It picks each blow from a library of moves
+(`src/gfx/kata.rs`) and poses two jointed figures (`src/gfx/figure.rs`) so
+that the limb a blow is struck with arrives on the hit.
 
 A preset can also keep hidden state (`stateful` in the preset table). Instead
 of `scene` it defines `state`, four numbers a pixel that are kept from frame
@@ -486,10 +570,26 @@ cargo test
 ```
 
 covers the DSP (FFT, resampler, onsets, chroma, the synth), the player thread
-end to end (load, sample-accurate seek, end of stream), file-name parsing, the
-icon rasterizer, Jawbreaker's dive (its 32-bit loop against plain 64-bit
-iteration), and validates every shader with naga, all without a GPU or an
-audio device.
+end to end (load, sample-accurate seek, end of stream, and the score it hears
+ahead lining up with what plays), file-name parsing, the icon rasterizer,
+Jawbreaker's dive (its 32-bit loop against plain 64-bit iteration), and
+validates every shader with naga, all without a GPU or an audio device.
+
+The analyzer is also scored, by tests that run only when asked for:
+
+```bash
+cargo test --release scoreboard -- --ignored --nocapture
+```
+
+hears a test band of twelve made-up songs whose every hit, note, beat and
+chord is known (`src/audio/band.rs`) and says how much of each it heard,
+how late and how steadily; `BUTTERCANDY_FPS=60,144,240` hears them as
+displays of those frame rates do. `real_drums`, `real_beats` and
+`real_songs` score it the same way against recordings that people marked by
+hand. Those are not in the repository: `src/audio/real.rs` says which they
+are and where it looks for them, and a set that is not there is skipped.
+`teach_the_drums` teaches the drum net again from the made-up kits and
+writes `src/audio/drums.bin`.
 
 ## Releases
 
@@ -517,7 +617,9 @@ update signing key, an ML-DSA-87 key pair: its public half in
 to make it and how to check a release with it, and its private half in the
 `UPDATE_SIGNING_KEY` secret. With a
 `HOMEBREW_TAP_TOKEN` secret, each release also moves the Homebrew cask in
-`ptweezy/homebrew-tap` on to its disk image.
+`ptweezy/homebrew-tap` on to its disk image. With a `WINGET_TOKEN` secret,
+each release is also sent to winget, as a pull request to
+`microsoft/winget-pkgs` for the package `ptweezy.buttercandy`.
 
 ## Not yet
 

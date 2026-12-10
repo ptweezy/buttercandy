@@ -1,5 +1,17 @@
 # History
 
+## 1.0.3
+
+- A fifth genre, Collaboration, for presets made with friends, each named for its friend.
+  - Marcus's Duel, made with Marcus, is two stick figures of light fighting in a dark cube. Every blow lands as its drum sounds, and the room rolls a quarter turn every eight bars.
+- The analyzer hears much more of the music, and hears the same on every display, whatever its refresh rate.
+  - The tune's notes, each with its pitch, even under a held chord.
+  - Far more of the snares and hi-hats, told by a small net taught on drums buttercandy makes up itself.
+  - The beat as it sounds, bars of three as well as of four, and the first beat of the bar more often.
+  - The form of a song: which part is playing, whether it has come before, a build-up, and the beat coming back after a break.
+  - A music file is heard through as it loads, so its beat and bars are known from its first second.
+  - No preset draws the pitch of the notes or the form of the song yet: both are there for presets to come.
+
 ## 1.0.2
 
 - A third genre, the Diagrams: five presets in which where a thing is in the picture is a measurement of it, so the music can be read off the screen as well as felt.

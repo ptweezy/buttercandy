@@ -53,12 +53,14 @@ fn loadGlobals() {
   uStepDt = min(uDt, 1.0 / 60.0) / uSteps;
   uNoteAges = G.note_ages;
   uNoteHits = G.note_hits;
+  uNotePitches = G.note_pitches;
   uTempo = G.i.x;
   uBeatPhase = G.i.y;
   uBarPhase = G.i.z;
   uLock = G.i.w;
   uBars = G.j.x;
   uBeatOfBar = G.j.y;
+  uMeter = max(G.j.z, 1.0);
   uChordRoot = G.k.x;
   uChordMinor = G.k.y;
   uChordSure = G.k.z;
@@ -72,5 +74,13 @@ fn loadGlobals() {
   uWidth = G.n.x;
   uBalance = G.n.y;
   uStereo = G.n.z;
+  uDropN = G.n.w;
+  uDropAge = G.j.w;
+  uPart = G.o.x;
+  uPartN = G.o.y;
+  uPartAge = G.o.z;
+  uBuild = G.o.w;
+  uPartIn = G.l.w;
+  uDropIn = G.m.w;
   uDrive = G.drive;
 }

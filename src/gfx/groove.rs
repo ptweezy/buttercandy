@@ -16,7 +16,7 @@
 
 use super::driver::{DATA_LEN, Driver, PARAMS};
 use crate::audio::analysis::{Analysis, Onset};
-use crate::audio::grid::SNARE_WAIT;
+use crate::audio::grid::WAITS;
 
 /// Slots to a beat, and in all: sixteen bars of four beats.
 const PER_BEAT: f64 = 16.0;
@@ -121,15 +121,14 @@ impl Driver for Record {
         here[2] = here[2].max(sound[2]);
         here[3] = sound[3];
 
-        // New hits, placed where they were heard. A snare, a hat or a note
-        // is told a moment after it sounds; a kick at once.
+        // New hits, placed where they were heard. (No voice is told quite
+        // as long after it sounds as another.)
         let period = grid.period().max(0.1) as f64;
         for (v, onset) in voices.iter().enumerate() {
             let new = (onset.count - self.counts[v]).clamp(0.0, 4.0) as usize;
             self.counts[v] = onset.count;
-            let wait = if v == 0 { 0.0 } else { SNARE_WAIT };
             for k in 0..new {
-                let beat = beats - (onset.ages[k] + wait) as f64 / period;
+                let beat = beats - (onset.ages[k] + WAITS[v]) as f64 / period;
                 self.note(v, beat, onset.hits[k]);
             }
         }

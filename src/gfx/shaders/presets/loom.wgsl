@@ -109,7 +109,7 @@ fn scene(uv: vec2f) -> vec3f {
   let beatLen = 60.0 / max(uTempo, 30.0);
   let beatsAgo = secAgo / beatLen - uBeatPhase;
   let nearBeat = round(beatsAgo);
-  let isBar = fmod(uBeatOfBar - nearBeat, 4.0) < 0.5;
+  let isBar = fmod(uBeatOfBar - nearBeat, uMeter) < 0.5;
   let beatRule = ink(abs(beatsAgo - nearBeat) * beatLen / SHOWN * REED * 2.0 * uRes.x / uRes.y, select(0.35, 0.6, isBar) * px, px);
   let sure = sstep(0.1, 0.6, uLock);
   col += paperInk(0.15) * beatRule * select(0.35, 0.8, isBar) * sure * select(0.0, 1.0, uv.x < reed);

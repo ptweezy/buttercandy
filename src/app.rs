@@ -901,13 +901,22 @@ impl Running {
         self.audio_events();
 
         self.stage.analysis.update(self.engine.active_tap(), dt);
+        // What the music holds next, when it is played here.
+        let a = &self.stage.analysis;
+        self.stage.analysis.ahead = self.engine.ahead(a.heard_to(), a.sensitivity, a.reactivity);
+        // And its time and form, where it is a file heard through already.
+        let known = self.engine.known(self.stage.analysis.heard_to());
+        self.stage.analysis.follow(known);
 
         // Auto-cycle on a beat once the interval has passed (or shortly after,
         // if no beat comes).
         let cycle = self.settings.auto_cycle as f32;
         if cycle > 0.0 {
             let elapsed = self.stage.time - self.last_cycle;
-            if elapsed > cycle && (self.stage.analysis.beat.pulse > 0.95 || elapsed > cycle + 3.0) {
+            // (A beat that has only just been told: within this frame, or
+            // the burst of sound it arrived in.)
+            let on_beat = self.stage.analysis.beat.ages[0] < dt + 0.03;
+            if elapsed > cycle && (on_beat || elapsed > cycle + 3.0) {
                 self.step_preset(1, false);
             }
         }

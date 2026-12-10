@@ -66,25 +66,24 @@ impl Tap {
         self.written.store(w, Ordering::Release);
     }
 
-    /// Copy the newest `out.len()` samples, oldest first. Returns the running
-    /// sample count so callers can tell whether anything new has arrived.
-    pub fn latest(&self, out: &mut [f32]) -> u64 {
-        let w = self.written.load(Ordering::Acquire);
-        let n = out.len() as u64;
-        for (i, o) in out.iter_mut().enumerate() {
-            let idx = w.wrapping_sub(n - i as u64);
-            *o = f32::from_bits(self.buf[idx as usize & self.mask].load(Ordering::Relaxed));
-        }
-        w
+    /// How many frames have been pushed so far, all told.
+    pub fn written(&self) -> u64 {
+        self.written.load(Ordering::Acquire)
     }
 
-    /// Copy the side samples of the same window that [`Tap::latest`] copied
-    /// the mid of, when it returned `written`.
-    pub fn side_at(&self, written: u64, out: &mut [f32]) {
-        let n = out.len() as u64;
-        for (i, o) in out.iter_mut().enumerate() {
-            let idx = written.wrapping_sub(n - i as u64);
-            *o = f32::from_bits(self.side[idx as usize & self.mask].load(Ordering::Relaxed));
+    /// Hand `each` the frames from `from` up to `to` (counts of frames
+    /// pushed), oldest first, each as mid and side. They should be among
+    /// the newest `LEN`: older ones have been written over.
+    pub fn each(&self, from: u64, to: u64, mut each: impl FnMut(f32, f32)) {
+        let mut at = from;
+        while at != to {
+            let i = at as usize & self.mask;
+            let (mid, side) = (
+                self.buf[i].load(Ordering::Relaxed),
+                self.side[i].load(Ordering::Relaxed),
+            );
+            each(f32::from_bits(mid), f32::from_bits(side));
+            at = at.wrapping_add(1);
         }
     }
 }
@@ -106,6 +105,11 @@ impl SpscRing {
             head: AtomicUsize::new(0),
             tail: AtomicUsize::new(0),
         }
+    }
+
+    /// How many samples it holds when full.
+    pub fn capacity(&self) -> usize {
+        self.buf.len()
     }
 
     pub fn len(&self) -> usize {
@@ -169,14 +173,18 @@ mod tests {
         let tap = Tap::new();
         let data: Vec<f32> = (0..100).map(|i| i as f32).collect();
         tap.push_interleaved(&data, 1);
-        let mut out = [0.0; 4];
-        assert_eq!(tap.latest(&mut out), 100);
-        assert_eq!(out, [96.0, 97.0, 98.0, 99.0]);
+        let newest = |tap: &Tap| {
+            let (mut mids, mut sides) = (Vec::new(), Vec::new());
+            tap.each(tap.written() - 4, tap.written(), |mid, side| {
+                mids.push(mid);
+                sides.push(side);
+            });
+            (mids, sides)
+        };
+        assert_eq!(tap.written(), 100);
+        assert_eq!(newest(&tap).0, [96.0, 97.0, 98.0, 99.0]);
         tap.push_interleaved(&[1.0, 3.0, 5.0, 7.0], 2);
-        let written = tap.latest(&mut out);
-        assert_eq!(out, [98.0, 99.0, 2.0, 6.0]);
         // Mono frames have no side; stereo ones half their difference.
-        tap.side_at(written, &mut out);
-        assert_eq!(out, [0.0, 0.0, -1.0, -1.0]);
+        assert_eq!(newest(&tap), (vec![98.0, 99.0, 2.0, 6.0], vec![0.0, 0.0, -1.0, -1.0]));
     }
 }

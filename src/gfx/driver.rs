@@ -59,6 +59,7 @@ pub fn for_preset(id: &str) -> Option<Box<dyn Driver>> {
         "tonnetz" => Some(Box::new(super::tonnetz::Walk::new())),
         "loom" => Some(Box::new(super::loom::Threads::new())),
         "refrain" => Some(Box::new(super::refrain::Form::new())),
+        "duel" => Some(Box::new(super::duel::Duel::new())),
         _ => None,
     }
 }

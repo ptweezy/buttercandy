@@ -1,0 +1,552 @@
+//! Hearing a whole file before it is played. When a file is loaded, a
+//! second analyzer (the surveyor, on a thread of its own) hears it from
+//! end to end as fast as it can, some thirty times faster than it plays,
+//! and writes down where every beat falls, which beats begin bars, where
+//! the song goes from one part to another, and where the beat comes back
+//! (`Song`). The render thread reads that against where in the file the
+//! sound it has just heard lies (`Song::at`), and so knows the music's
+//! time from the file's first second and after every seek, rather than
+//! five seconds on; knows a change of part when it happens, rather than
+//! a bar later; and knows how long it is until the next.
+//!
+//! What the surveyor writes is what the render thread's own analyzer
+//! would have found, hearing the same sound the same way; but with the
+//! whole song to go by, a bar begins where it does for most of the bars
+//! around; and the song's beginning, which a grid hears before it has
+//! hold of the music, is counted backwards: a second grid is told the
+//! song's first minute from where the first had hold back to the song's
+//! first second, and its beats are the song's from where the two agree.
+//!
+//! Music from elsewhere (what the system plays, the microphone) and the
+//! demo have no survey, and are heard only as they sound.
+
+use super::analysis::{AGE_CAP, Analysis, PACE};
+use super::form::Form;
+use super::grid::{self, Grid, Hop, WAITS};
+use super::ring::Tap;
+
+/// How often the surveyor looks at what its analyzer has heard, in seconds.
+const STEP: f64 = 0.01;
+/// How firmly the grid must hold the music, and for how many beats
+/// running at one tempo (each as long as the middle one of them, to
+/// within `STEADY`), before its beats are written down, and the song's
+/// beginning with them.
+const HELD: f32 = 0.3;
+const RUN: usize = 16;
+const STEADY: f64 = 0.06;
+/// How many beats later the song's beginning is written again, for good,
+/// the grid having had hold of the music that much longer.
+const AGAIN: i64 = 48;
+/// For how long into a song what the grid is told is kept, for counting
+/// its beginning back, in seconds: a song with no steady beat by then
+/// has its beats from where one begins.
+const KEEP: f64 = 120.0;
+/// A grid told music backwards counts each beat this long after (in the
+/// music's own time) a grid told it forwards does, in seconds: measured,
+/// and the same to within a few milliseconds from song to song.
+const BACK: f64 = 0.088;
+/// How near a beat counted backwards must be to one counted forwards to
+/// be the same beat, in beats; how many running must be, for the two
+/// counts to be joined there; and how many beats the grid told the music
+/// backwards is given to get hold of it before any of its are looked at.
+const SAME: f64 = 0.1;
+const JOIN: usize = 8;
+const COLD: usize = 8;
+/// How much longer or shorter than the beats after it a beat counted
+/// backwards may be, as a share of them, and still be the music's.
+const SLIP: f64 = 0.12;
+/// How many beats before and after a beat say where its bar begins.
+const AROUND: (usize, usize) = (24, 48);
+/// How many beats before it is told a change of part happened (see
+/// form.rs: the bar that was weighed, and the beat after it).
+const TOLD_AFTER: usize = 5;
+
+/// What is known of a moment of a song that was heard through before.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Known {
+    /// Its time: the beat, the tempo, the bar.
+    pub time: grid::Known,
+    /// Which part of the song it is in, how many changes of part there
+    /// were before it, and how long ago the last one was, in seconds
+    /// (capped at [`AGE_CAP`], as all these are).
+    pub part: usize,
+    pub changes: f32,
+    pub age: f32,
+    /// How long until the next change of part, in seconds (`AGE_CAP` if
+    /// there is none, or none known yet).
+    pub next_in: f32,
+    /// How many times the beat had come back, how long ago the last time
+    /// was, and how long until the next.
+    pub drops: f32,
+    pub drop_age: f32,
+    pub drop_in: f32,
+}
+
+/// A song as the surveyor heard it.
+#[derive(Default)]
+pub struct Song {
+    /// Which file it is of (the player's id for it; 0 for none).
+    pub id: u64,
+    /// How far into the file it has been heard, in seconds, and whether
+    /// to its end.
+    pub heard: f64,
+    pub done: bool,
+    /// When each beat falls, in seconds into the file; how firmly the
+    /// grid held it; and its bar as the grid had it then: beats to the
+    /// bar, and which beat (counted from the first here) begins one.
+    beats: Vec<f64>,
+    held: Vec<f32>,
+    bars: Vec<(u8, u8)>,
+    /// Where the song goes over to another part (when, and which); and
+    /// where the beat comes back.
+    parts: Vec<(f64, usize)>,
+    drops: Vec<f64>,
+    /// How many times the beats were written anew from the first.
+    revised: u32,
+}
+
+impl Song {
+    pub fn new(id: u64) -> Self {
+        Self { id, ..Self::default() }
+    }
+
+    /// Take what `other` (the same song, heard further) has more of.
+    pub fn take(&mut self, other: &Song) {
+        self.heard = other.heard;
+        self.done = other.done;
+        if self.revised != other.revised {
+            self.revised = other.revised;
+            self.beats.clear();
+            self.held.clear();
+            self.bars.clear();
+        }
+        self.beats.extend_from_slice(&other.beats[self.beats.len()..]);
+        self.held.extend_from_slice(&other.held[self.held.len()..]);
+        self.bars.extend_from_slice(&other.bars[self.bars.len()..]);
+        self.parts.extend_from_slice(&other.parts[self.parts.len()..]);
+        self.drops.extend_from_slice(&other.drops[self.drops.len()..]);
+    }
+
+    /// What is known of the moment `seconds` into the file: `None` where
+    /// the song has no beat, or has not been heard that far.
+    pub fn at(&self, seconds: f64) -> Option<Known> {
+        let n = self.beats.len();
+        if n < 4 {
+            return None;
+        }
+        // (Before the first beat written down, the song has none.)
+        if seconds < 2.0 * self.beats[0] - self.beats[1] {
+            return None;
+        }
+        let i = self
+            .beats
+            .partition_point(|b| *b <= seconds)
+            .saturating_sub(1)
+            .min(n - 2);
+        // The tempo about here: over the two beats either side.
+        let (from, to) = (i.saturating_sub(2), (i + 3).min(n - 1));
+        let period = (self.beats[to] - self.beats[from]) / (to - from) as f64;
+        let beats = i as f64 + (seconds - self.beats[i]) / (self.beats[i + 1] - self.beats[i]);
+        // (Past the last beat written down: only while the surveyor may
+        // yet come to it, or the song is ending.)
+        if seconds > self.beats[n - 1] + 2.0 * period || !(0.2..=2.0).contains(&period) {
+            return None;
+        }
+        // The bar, as most of the beats around have it.
+        let mut votes = [0u32; 8];
+        let (from, to) = (i.saturating_sub(AROUND.0), (i + AROUND.1).min(n - 1));
+        for &(meter, first) in &self.bars[from..=to] {
+            votes[(meter as usize - 3) * 4 + first as usize] += 1;
+        }
+        let most = (0..8).max_by_key(|&v| votes[v]).unwrap_or(4);
+        let time = grid::Known {
+            beats,
+            period: period as f32,
+            lock: self.held[i],
+            meter: 3 + most / 4,
+            first: most % 4,
+        };
+        let until = |t: f64| ((t - seconds) as f32).min(AGE_CAP);
+        let since = |t: f64| ((seconds - t) as f32).min(AGE_CAP);
+        let part = self.parts.partition_point(|p| p.0 <= seconds);
+        let drop = self.drops.partition_point(|d| *d <= seconds);
+        Some(Known {
+            time,
+            part: part.checked_sub(1).map_or(0, |p| self.parts[p].1),
+            changes: part as f32,
+            age: part.checked_sub(1).map_or(AGE_CAP, |p| since(self.parts[p].0)),
+            next_in: self.parts.get(part).map_or(AGE_CAP, |p| until(p.0)),
+            drops: drop as f32,
+            drop_age: drop.checked_sub(1).map_or(AGE_CAP, |d| since(self.drops[d])),
+            drop_in: self.drops.get(drop).map_or(AGE_CAP, |d| until(*d)),
+        })
+    }
+}
+
+/// Writes a song down from what a grid and a form make of it as it is
+/// heard.
+pub struct Scribe {
+    /// When the grid was last looked at, and its count then.
+    last: (f64, f64),
+    /// While the song's beginning may yet be written (again): what the
+    /// grid was told at every hop since the song began.
+    hops: Option<Vec<Hop>>,
+    /// The beats the grid counted, when and which: all of them while the
+    /// hops are kept, and after that the last `RUN` and one.
+    counted: Vec<(f64, i64)>,
+    /// The grid's count of the song's first beat, once its beats are
+    /// written down; and the count at which the song's beginning is to
+    /// be written again.
+    first: Option<i64>,
+    again: Option<i64>,
+    /// The form's counts when last looked at.
+    changes: f32,
+    drops: f32,
+}
+
+/// The beats of a song's beginning as a grid counts them that is told
+/// `hops`, its beginning, from last to first: when each falls, in seconds
+/// into the song, the earliest first.
+fn back(hops: &[Hop]) -> Vec<f64> {
+    let mut grid = Grid::new();
+    let (mut last, mut beats) = (0.0f64, Vec::new());
+    for (i, hop) in hops.iter().rev().enumerate() {
+        grid.hear(hop, PACE as f32);
+        let now = grid.heard();
+        if now.floor() > last.floor() {
+            let part = (now.floor() - last) / (now - last).max(1e-9);
+            beats.push((hops.len() as f64 - (i as f64 + part)) * PACE - BACK);
+        }
+        last = now;
+    }
+    beats.reverse();
+    beats
+}
+
+/// The analyzer that hears a file through.
+pub struct Surveyor {
+    analysis: Analysis,
+    tap: Tap,
+    rate: u32,
+    /// Frames to a step; frames heard, and at which the next step is.
+    step: u64,
+    fed: u64,
+    next: u64,
+    scribe: Scribe,
+}
+
+impl Surveyor {
+    pub fn new(rate: u32) -> Self {
+        let tap = Tap::new();
+        tap.set_rate(rate);
+        let step = (STEP * rate as f64).round().max(1.0) as u64;
+        let mut analysis = Analysis::new();
+        analysis.hops = Some(Vec::new());
+        Self {
+            analysis,
+            tap,
+            rate,
+            step,
+            fed: 0,
+            next: step,
+            scribe: Scribe::new(),
+        }
+    }
+
+    /// Hear `frames` more of the file (interleaved stereo), writing what
+    /// is found in them into `song`.
+    pub fn hear(&mut self, frames: &[f32], song: &mut Song) {
+        let mut rest = &frames[..frames.len() & !1];
+        while !rest.is_empty() {
+            let n = (((self.next - self.fed) * 2) as usize).min(rest.len());
+            self.tap.push_interleaved(&rest[..n], 2);
+            self.fed += (n / 2) as u64;
+            rest = &rest[n..];
+            if self.fed >= self.next {
+                self.analysis
+                    .update(Some(&self.tap), self.step as f32 / self.rate as f32);
+                let seconds = self.fed as f64 / self.rate as f64;
+                match (&mut self.analysis.hops, self.scribe.keeping()) {
+                    (Some(hops), true) => hops.drain(..).for_each(|hop| self.scribe.keep(hop)),
+                    _ => self.analysis.hops = None,
+                }
+                self.scribe
+                    .look(seconds, &self.analysis.grid, &self.analysis.form, song);
+                self.next += self.step;
+            }
+        }
+        song.heard = self.fed as f64 / self.rate as f64;
+    }
+}
+
+impl Scribe {
+    pub fn new() -> Self {
+        Self {
+            last: (0.0, 0.0),
+            hops: Some(Vec::new()),
+            counted: Vec::new(),
+            first: None,
+            again: None,
+            changes: 0.0,
+            drops: 0.0,
+        }
+    }
+
+    /// Whether what the grid is told at each hop is still wanted (`keep`).
+    pub fn keeping(&self) -> bool {
+        self.hops.is_some()
+    }
+
+    /// What the grid was told at the song's next hop.
+    pub fn keep(&mut self, hop: Hop) {
+        if let Some(hops) = &mut self.hops {
+            hops.push(hop);
+        }
+    }
+
+    /// Write down what the grid and the form have found since they were
+    /// last looked at, `seconds` into the song now.
+    pub fn look(&mut self, seconds: f64, grid: &Grid, form: &Form, song: &mut Song) {
+        let now = (seconds, grid.heard());
+        let last = std::mem::replace(&mut self.last, now);
+        // Each beat begun since: when the count passed a whole number.
+        for count in last.1.floor() as i64 + 1..=now.1.floor() as i64 {
+            let at = last.0 + (count as f64 - last.1) / (now.1 - last.1) * (now.0 - last.0);
+            // (The grid may count a beat over again, having jumped.)
+            if self.counted.last().is_some_and(|b| at <= b.0 || count <= b.1) {
+                continue;
+            }
+            if self.hops.is_none() && self.counted.len() > RUN {
+                self.counted.remove(0);
+            }
+            self.counted.push((at, count));
+            if let Some(first) = self.first {
+                song.beats.push(at);
+                song.held.push(grid.lock);
+                song.bars.push(bar(grid, first));
+            }
+            // Whether the song's beats are to be written down from its
+            // beginning: the first time the grid has kept one tempo for
+            // `RUN` beats, and once more a while later.
+            let due = match self.first {
+                None => true,
+                Some(_) => self.hops.is_some() && self.again.is_some_and(|again| count >= again),
+            };
+            if due && grid.lock >= HELD && self.steady() {
+                self.write(grid, song);
+            }
+        }
+        if self.hops.is_some() && seconds > KEEP {
+            self.hops = None;
+        }
+        // A change of part is told a bar and a beat after it happened.
+        if form.changes > self.changes {
+            self.changes = form.changes;
+            let began = song.beats.len().checked_sub(1 + TOLD_AFTER).map(|i| song.beats[i]);
+            song.parts
+                .push((began.unwrap_or((now.0 - form.age as f64).max(0.0)), form.part));
+        }
+        // And the beat coming back, with the kick it comes back on.
+        if form.drops > self.drops {
+            self.drops = form.drops;
+            song.drops.push(now.0 - (form.drop_age + WAITS[0]) as f64);
+        }
+    }
+}
+
+impl Scribe {
+    /// Whether the grid has kept one tempo for its last `RUN` beats.
+    fn steady(&self) -> bool {
+        let Some(from) = self.counted.len().checked_sub(RUN + 1) else {
+            return false;
+        };
+        let mut took: Vec<f64> = self.counted[from..].windows(2).map(|w| w[1].0 - w[0].0).collect();
+        took.sort_by(f64::total_cmp);
+        took[RUN - 1] - took[0] <= 2.0 * STEADY * took[RUN / 2]
+    }
+
+    /// Write the song's beats down from its beginning to now, the grid
+    /// having kept one tempo for its last `RUN` beats.
+    fn write(&mut self, grid: &Grid, song: &mut Song) {
+        let n = self.counted.len();
+        let run = n - 1 - RUN;
+        let period = (self.counted[n - 1].0 - self.counted[run].0) / RUN as f64;
+        // The song's beginning as a grid counts it that is told it from
+        // here backwards; and where that count and the grid's own are
+        // joined: at the last beats running that both have, leaving out
+        // those the second grid counted before it had hold itself.
+        let back = self.hops.as_deref().map(back).unwrap_or_default();
+        let same = |at: f64| {
+            let i = back.partition_point(|b| *b < at);
+            [i.checked_sub(1), Some(i)]
+                .into_iter()
+                .flatten()
+                .filter_map(|i| back.get(i))
+                .any(|b| (b - at).abs() < SAME * period)
+        };
+        let (mut join, mut running) = (None, 0);
+        for i in (0..n.saturating_sub(COLD)).rev() {
+            running = if same(self.counted[i].0) { running + 1 } else { 0 };
+            if running == JOIN {
+                join = Some(i);
+                break;
+            }
+        }
+        let again = self.first.is_some();
+        let (early, from): (Vec<f64>, usize) = match join {
+            // The beats counted backwards, from the join back for as
+            // long as each comes as long before the next as those after
+            // it did (where one does not, the second grid has lost the
+            // beat, or gone over to another); and before those, down to
+            // the song's first second, a few counted back at their tempo.
+            Some(i) => {
+                let (mut next, mut took) = (self.counted[i].0, self.counted[i + 1].0 - self.counted[i].0);
+                let mut early = Vec::new();
+                let before = next - 0.5 * period;
+                for &at in back.iter().rev().filter(|at| **at < before) {
+                    let gap = next - at;
+                    if at < 0.0 || (gap / took - 1.0).abs() > SLIP {
+                        break;
+                    }
+                    took += (gap - took) * 0.25;
+                    early.push(at);
+                    next = at;
+                }
+                for _ in 0..RUN {
+                    next -= took;
+                    if next < 0.0 {
+                        break;
+                    }
+                    early.push(next);
+                }
+                early.reverse();
+                (early, i)
+            }
+            // The two do not agree. A second writing leaves the first as
+            // it is.
+            None if again => {
+                self.hops = None;
+                self.again = None;
+                self.counted.drain(..run);
+                return;
+            }
+            // A first is of the grid's own steady beats, and (where the
+            // song has only just begun) the few before them, counted back
+            // at their tempo.
+            None => {
+                let at = self.counted[run].0;
+                let before = if self.hops.is_some() {
+                    ((at / period) as usize).min(RUN)
+                } else {
+                    0
+                };
+                ((1..=before).rev().map(|k| at - k as f64 * period).collect(), run)
+            }
+        };
+        let first = self.counted[from].1 - early.len() as i64;
+        song.revised += 1;
+        song.beats.clear();
+        song.held.clear();
+        song.bars.clear();
+        for at in early.into_iter().chain(self.counted[from..].iter().map(|b| b.0)) {
+            song.beats.push(at);
+            song.held.push(grid.lock);
+            song.bars.push(bar(grid, first));
+        }
+        // Once more, a while on; and after that (or where nothing is
+        // kept to write it from) never again.
+        self.first = Some(first);
+        self.again = (!again && self.hops.is_some()).then(|| self.counted[n - 1].1 + AGAIN);
+        if self.again.is_none() {
+            self.hops = None;
+            self.counted.drain(..run);
+        }
+    }
+}
+
+/// A beat's bar as the grid has it now: the beats to the bar, and which
+/// beat of the song's begins one, where the song's first beat is the
+/// grid's count `first`.
+fn bar(grid: &Grid, first: i64) -> (u8, u8) {
+    let meter = grid.meter() as i64;
+    (meter as u8, (grid.first() as i64 - first).rem_euclid(meter) as u8)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audio::band;
+
+    /// A song of the band's, surveyed whole.
+    fn surveyed(name: &str) -> (band::Track, Song) {
+        let track = band::song(name);
+        let mut surveyor = Surveyor::new(band::RATE);
+        let mut song = Song::new(1);
+        for piece in track.audio.chunks(4096) {
+            surveyor.hear(piece, &mut song);
+        }
+        song.done = true;
+        (track, song)
+    }
+
+    #[test]
+    fn a_songs_beats_are_known_from_its_first_second() {
+        let (track, song) = surveyed("house");
+        let truth = &track.truth;
+        // Half a second in, where a grid hearing it for the first time
+        // has nothing yet: the beat, the tempo and the bar.
+        for seconds in [0.5, 1.0, 2.5, 20.0, 40.0] {
+            let known = song
+                .at(seconds)
+                .unwrap_or_else(|| panic!("nothing known at {seconds} s"));
+            let time = known.time;
+            assert!(
+                (60.0 / time.period - 124.0).abs() < 1.5,
+                "tempo {} at {seconds} s",
+                60.0 / time.period
+            );
+            assert_eq!(time.meter, 4);
+            // How far the count is from a whole number, where a beat falls.
+            let beat = truth.beats.iter().copied().find(|b| *b >= seconds).unwrap();
+            let on = song.at(beat).unwrap().time.beats;
+            assert!((on - on.round()).abs() < 0.12, "the beat at {beat:.2} s is at {on:.2}");
+            // And a bar's first beat is one.
+            let first = truth.downbeats.iter().copied().find(|b| *b >= seconds).unwrap();
+            let k = song.at(first + 0.01).unwrap().time;
+            let of_bar = (k.beats.round() as i64 - k.first as i64).rem_euclid(k.meter as i64);
+            assert_eq!(
+                of_bar, 0,
+                "the bar at {first:.2} s begins on beat {of_bar} of the grid's"
+            );
+        }
+        // Past its end, nothing.
+        assert_eq!(song.at(truth.seconds + 5.0), None);
+    }
+
+    #[test]
+    fn a_drop_is_known_before_it_comes() {
+        let (track, song) = surveyed("edm");
+        for &drop in &track.truth.drops {
+            let before = song.at(drop - 2.0).expect("known before the drop");
+            assert!(
+                (before.drop_in - 2.0).abs() < 0.1,
+                "{} s before the drop at {drop:.1}",
+                before.drop_in
+            );
+            let after = song.at(drop + 1.0).expect("known after the drop");
+            assert!(
+                (after.drop_age - 1.0).abs() < 0.1,
+                "{} s after the drop at {drop:.1}",
+                after.drop_age
+            );
+            assert_eq!(after.drops, before.drops + 1.0);
+        }
+        // And a change of part, when it happens: within a beat or two,
+        // where hearing it as it plays tells it a bar late.
+        let changes: Vec<f64> = track.truth.sections.iter().skip(1).map(|s| s.0).collect();
+        let near = |t: f64| changes.iter().any(|c| (t - c).abs() < 1.2);
+        let told: Vec<f64> = song.parts.iter().map(|p| p.0).collect();
+        assert!(told.len() >= 3, "{told:?}");
+        assert!(told.iter().all(|t| near(*t)), "{told:?} are not all of {changes:?}");
+    }
+}

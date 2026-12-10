@@ -57,6 +57,12 @@ name: CI
 #                        touched. A fine-grained token for that repository
 #                        alone, with Contents: Read and write, is enough;
 #                        give buttercandy its own rather than share one.
+#   WINGET_TOKEN         optional: a token whose account sends each release
+#                        to winget, as a pull request to
+#                        microsoft/winget-pkgs from that account's fork (the
+#                        package is <owner>.buttercandy). Unset, or with
+#                        unsigned Windows builds, nothing is sent. A classic
+#                        token with the public_repo scope.
 
 on:
   push:
@@ -825,3 +831,86 @@ jobs:
           git add Casks/buttercandy.rb
           git commit -m "buttercandy $NEW"
           git push origin HEAD
+
+  # Offer the new exes through winget: write the package's manifests and send
+  # them to microsoft/winget-pkgs as a pull request, which Microsoft's checks
+  # (and, for a package's first version, a moderator) then let in. The files
+  # come from the published release, so the manifests describe what its URLs
+  # serve. Skipped without a token, and when the Windows builds are unsigned.
+  winget:
+    needs: [version, release, sign-windows]
+    if: needs.version.outputs.release == 'true'
+    runs-on: windows-latest   # wingetcreate is a Windows program
+    timeout-minutes: 20
+    env:
+      NEW: ${{ needs.version.outputs.new }}
+      GH_REPO: ${{ github.repository }}
+      PACKAGE: ${{ github.repository_owner }}.buttercandy
+    steps:
+      - name: Look for the winget token
+        id: token
+        env:
+          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+          SIGNED: ${{ needs.sign-windows.outputs.signed }}
+        run: |
+          if [ -z "${WINGET_TOKEN:-}" ]; then
+            echo "::warning::WINGET_TOKEN is not set; the release is not sent to winget."
+            echo "set=false" >> "$GITHUB_OUTPUT"
+          elif [ "$SIGNED" != "true" ]; then
+            echo "::warning::The Windows builds are not signed; the release is not sent to winget."
+            echo "set=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "set=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.token.outputs.set == 'true'
+        with:
+          persist-credentials: false
+      - name: Download the published exes
+        if: steps.token.outputs.set == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release download "$NEW" --dir dist --pattern SHA256SUMS \
+            --pattern buttercandy-windows-amd64.exe \
+            --pattern buttercandy-windows-arm64.exe
+          cd dist
+          grep -E 'buttercandy-windows-(amd64|arm64)\.exe$' SHA256SUMS > windows.sums
+          test "$(wc -l < windows.sums)" -eq 2
+          sha256sum -c windows.sums
+      - name: Write the manifests
+        if: steps.token.outputs.set == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          amd64="$(grep 'amd64\.exe$' dist/windows.sums | cut -d' ' -f1)"
+          arm64="$(grep 'arm64\.exe$' dist/windows.sums | cut -d' ' -f1)"
+          # The day the release was published, in UTC.
+          published="$(gh release view "$NEW" --json publishedAt --jq .publishedAt)"
+          bash .github/scripts/winget_manifests.sh "$NEW" "$amd64" "$arm64" \
+            "$GITHUB_REPOSITORY" "${published%%T*}" manifests
+          cat manifests/*.yaml
+      - name: Send the manifests to winget-pkgs
+        if: steps.token.outputs.set == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+        run: |
+          set -euo pipefail
+          # winget-pkgs titles a package's first pull request differently.
+          # Its folders are manifests/<first letter>/<owner>/<name>.
+          owner="${PACKAGE%%.*}"
+          letter="$(printf '%s' "${owner:0:1}" | tr 'A-Z' 'a-z')"
+          kind="New version"
+          if ! gh api "repos/microsoft/winget-pkgs/contents/manifests/$letter/$owner/buttercandy" --silent 2>/dev/null; then
+            kind="New package"
+          fi
+          # The limits make a stalled download fail, so the retries cover it.
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o wingetcreate.exe \
+            --connect-timeout 20 --speed-limit 1024 --speed-time 30 \
+            https://github.com/microsoft/winget-create/releases/latest/download/wingetcreate.exe
+          ./wingetcreate.exe submit manifests \
+            --no-open --token "$WINGET_TOKEN" \
+            --prtitle "$kind: $PACKAGE version $NEW"

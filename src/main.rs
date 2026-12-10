@@ -35,9 +35,9 @@ buttercandy [options] [files or folders...]
                        light-show, ink-drop, watercolor), a fractal
                        (jawbreaker, gumball, gingerbread, lollipop, humbug,
                        rock-candy, pearl), a diagram (groove, tonnetz,
-                       loom, soundstage, refrain) or a classic (skyline,
-                       corona, wormhole, synthgrid, ribbon, kaleido,
-                       sprinkles, gumdrop, sugarplum)
+                       loom, soundstage, refrain), a collaboration (duel)
+                       or a classic (skyline, corona, wormhole, synthgrid,
+                       ribbon, kaleido, sprinkles, gumdrop, sugarplum)
   --palette <id>       start with a palette: buttercandy, aurora, synthwave,
                        ember, lagoon, sherbet, toxic, noir, bubblegum, citrus,
                        peppermint, caramel, jellybean, moonlight, frost,

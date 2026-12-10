@@ -45,6 +45,7 @@ struct Globals {
     snare_hits: [f32; 4],
     hat_hits: [f32; 4],
     note_hits: [f32; 4],
+    note_pitches: [f32; 4],
     h: [f32; 4],
     i: [f32; 4],
     j: [f32; 4],
@@ -52,6 +53,7 @@ struct Globals {
     l: [f32; 4],
     m: [f32; 4],
     n: [f32; 4],
+    o: [f32; 4],
     drive: [[f32; 4]; PARAMS],
 }
 
@@ -1234,9 +1236,10 @@ impl Renderer {
             snare_hits: mid.hits,
             hat_hits: high.hits,
             note_hits: analysis.note.hits,
+            note_pitches: analysis.note_pitch,
             h: [analysis.note.pulse * react, analysis.note.count, 0.0, 0.0],
             i: [grid.tempo, grid.beat, grid.bar, grid.lock],
-            j: [grid.bars, grid.beat_of_bar, 0.0, 0.0],
+            j: [grid.bars, grid.beat_of_bar, grid.meter() as f32, analysis.form.drop_age],
             k: [
                 chords.chord.root as f32,
                 chords.chord.minor as u8 as f32,
@@ -1247,15 +1250,21 @@ impl Renderer {
                 chords.before.root as f32,
                 chords.before.minor as u8 as f32,
                 chords.bass.map_or(-1.0, |pc| pc as f32),
-                0.0,
+                analysis.form.next_in,
             ],
             m: [
                 chords.key.root as f32,
                 chords.key.minor as u8 as f32,
                 chords.key_sure,
-                0.0,
+                analysis.form.drop_in,
             ],
-            n: [analysis.width, analysis.balance, analysis.stereo, 0.0],
+            n: [analysis.width, analysis.balance, analysis.stereo, analysis.form.drops],
+            o: [
+                analysis.form.part as f32,
+                analysis.form.changes,
+                analysis.form.age,
+                analysis.form.build,
+            ],
             drive: [[0.0; 4]; PARAMS],
         };
 

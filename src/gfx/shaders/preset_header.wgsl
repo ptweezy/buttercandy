@@ -65,13 +65,15 @@ struct Globals {
   snare_hits: vec4f,
   hat_hits: vec4f,
   note_hits: vec4f,
+  note_pitches: vec4f,
   h: vec4f, // note pulse, note count, steps this frame, this step
   i: vec4f, // grid: tempo, beat phase, bar phase, lock
-  j: vec4f, // bars, beat of the bar, unused
+  j: vec4f, // bars, beat of the bar, beats to the bar, seconds since the last drop
   k: vec4f, // chord: root, minor, sure, seconds held
-  l: vec4f, // the chord before: root, minor; the bass note; unused
-  m: vec4f, // key: tonic, minor, sure; unused
-  n: vec4f, // stereo: width, balance, stereo; unused
+  l: vec4f, // the chord before: root, minor; the bass note; seconds to the next part
+  m: vec4f, // key: tonic, minor, sure; seconds to the next drop
+  n: vec4f, // stereo: width, balance, stereo; drops so far
+  o: vec4f, // the form: part, changes of part, seconds since the last, build
   drive: array<vec4f, 10>,
 }
 
@@ -172,9 +174,12 @@ var<private> uTempo: f32;
 // beat when the grid changes its mind about which beat comes first.
 var<private> uBeatPhase: f32;
 var<private> uBarPhase: f32;
-// Bars so far (a whole number), and which beat of the bar this is, 0 to 3.
+// Bars so far (a whole number), which beat of the bar this is (from 0), and
+// how many beats the bar has: four, or three once the music has shown
+// itself to go in threes.
 var<private> uBars: f32;
 var<private> uBeatOfBar: f32;
+var<private> uMeter: f32;
 // How firmly the grid has hold of the music, 0..1: near 0 when there is no
 // steady beat to find (silence, idle, a rubato piano, a drone), and above
 // about 0.5 once the beat is plain. Fade whatever stands on the grid by it.
@@ -201,20 +206,52 @@ var<private> uKeySure: f32;
 var<private> uWidth: f32;
 var<private> uBalance: f32;
 var<private> uStereo: f32;
+// The form of the music. Which part of the song is playing, a whole number:
+// the parts are numbered as they are first heard (0, 1, 2...), and a part
+// that comes round again (a chorus) has the number it had. Hash it for a
+// look the picture comes back to with the music. How many times the music
+// has gone from one part to another (hash it for a look it never comes
+// back to), and seconds since it last did (10 = long ago or never). A
+// change is told a bar or so after it happens, and only when the sound
+// has plainly changed and stayed changed: every twenty seconds or so in a
+// pop song, and not at every section a listener would name.
+var<private> uPart: f32;
+var<private> uPartN: f32;
+var<private> uPartAge: f32;
+// How much the music is building up, 0..1: getting brighter and busier
+// from beat to beat, as before a drop. Smooth, and 0 again once it drops.
+var<private> uBuild: f32;
+// The beat coming back: seconds since the first kick after two bars with
+// next to none (a drop, or the band coming in again; 10 = long ago or
+// never), and how many times it has. Told with that kick, like uKick.
+var<private> uDropAge: f32;
+var<private> uDropN: f32;
+// What is coming, when the music is a file (which is heard through when it
+// is loaded): seconds until the next change of part, and until the beat
+// next comes back. 10 when that is ten seconds off or more, when there is
+// none, and for any other music, which is heard only as it sounds. A file
+// also has its beat and bars from its first second, and its changes of
+// part when they happen rather than a bar after.
+var<private> uPartIn: f32;
+var<private> uDropIn: f32;
 
 // Where something heard `age` seconds ago is on the grid, in bars since the
 // grid began counting: the whole part is which bar, the fraction where in it.
 fn barAt(age: f32) -> f32 {
-  return uBars + uBarPhase - age * uTempo / 240.0;
+  return uBars + uBarPhase - age * uTempo / (60.0 * uMeter);
 }
-// The same for hit k of each voice. A snare, a hat or a note is told a
-// moment after it sounds (it waits to be sure what it is), so it is placed
-// that much earlier, where it was heard, beside the kicks.
-const TOLD: f32 = 0.02;
-fn kickBar(k: i32) -> f32 { return barAt(uKickAges[k]); }
+// The same for hit k of each voice. A hit is told a moment after it sounds
+// (it waits to be sure what it is: a snare `TOLD` seconds, and each of the
+// others its own time), so it is placed that much earlier, where it sounded.
+// (The grid's `WAITS`.)
+const TOLD: f32 = 0.021;
+const TOLD_KICK: f32 = 0.03;
+const TOLD_HAT: f32 = 0.022;
+const TOLD_NOTE: f32 = 0.06;
+fn kickBar(k: i32) -> f32 { return barAt(uKickAges[k] + TOLD_KICK); }
 fn snareBar(k: i32) -> f32 { return barAt(uSnareAges[k] + TOLD); }
-fn hatBar(k: i32) -> f32 { return barAt(uHatAges[k] + TOLD); }
-fn noteBar(k: i32) -> f32 { return barAt(uNoteAges[k] + TOLD); }
+fn hatBar(k: i32) -> f32 { return barAt(uHatAges[k] + TOLD_HAT); }
+fn noteBar(k: i32) -> f32 { return barAt(uNoteAges[k] + TOLD_NOTE); }
 
 // A preset may have a companion in Rust (src/gfx/driver.rs) that runs once a
 // frame and works out what a shader cannot: these are the forty numbers
@@ -297,6 +334,13 @@ var<private> uNote: f32;
 var<private> uNoteN: f32;
 var<private> uNoteAges: vec4f;
 var<private> uNoteHits: vec4f;
+// And which note each of those four was: its pitch as a MIDI note number
+// with its fraction (60 is middle C, 69 the A above it, 12 to the octave),
+// or 0 where the pitch could not be told. It may move by a semitone or so
+// in the note's first eighth of a second, as a voice slides up to its
+// note. Of notes struck together it is one of them, usually the highest;
+// about one in ten is told an octave off. See noteHeight and noteClass.
+var<private> uNotePitches: vec4f;
 // The bass line, 0..1: how much held bass there is, with the kicks taken out.
 var<private> uBassLine: f32;
 // The tune, 0..1: how much melody and harmony there is.
@@ -329,6 +373,21 @@ fn hatEnv(k: i32) -> f32 {
 // A note of the TUNE: a pluck, ringing for a third of a second.
 fn noteEnv(k: i32) -> f32 {
   return hitEnv(uNoteAges[k], uNoteHits[k], 0.02, 0.14);
+}
+// Where note k of the tune sits, 0..1 from the A two octaves below the A
+// above middle C to the A two octaves above it: a tune that climbs,
+// climbs. And 0.5 where its pitch could not be told.
+fn noteHeight(k: i32) -> f32 {
+  let p = uNotePitches[k];
+  return select(0.5, clamp((p - 45.0) / 48.0, 0.0, 1.0), p > 0.0);
+}
+// Which of the twelve notes of the scale it is, 0..1 and CYCLIC, a fifth at
+// a time as uHarmony goes round: the same note in any octave is the same
+// value, and notes that sound well together are close. For a hue. (And
+// uHarmony where its pitch could not be told.)
+fn noteClass(k: i32) -> f32 {
+  let p = uNotePitches[k];
+  return select(uHarmony, fract(round(p) * 7.0 / 12.0), p > 0.0);
 }
 // All four hits of a voice at once, for when the hits need not be told
 // apart: a smooth 0..1 that never jumps down when a new hit arrives.

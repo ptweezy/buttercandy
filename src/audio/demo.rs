@@ -283,6 +283,10 @@ pub struct DemoSynth {
     delay_idx: usize,
     delay_lp: [f32; 2],
     reverb: [Reverb; 2],
+    /// Every pluck of the arpeggio so far: when it was played (seconds from
+    /// the start) and how hard. What the analyser's notes are scored by.
+    #[cfg(test)]
+    pub plucked: Vec<(f64, f32)>,
 }
 
 impl DemoSynth {
@@ -331,21 +335,14 @@ impl DemoSynth {
             delay_idx: 0,
             delay_lp: [0.0; 2],
             reverb: [Reverb::new(sr, 0), Reverb::new(sr, 23)],
+            #[cfg(test)]
+            plucked: Vec::new(),
         }
     }
 
-    /// Start the arrangement over without reallocating (safe on the audio thread).
-    pub fn restart(&mut self) {
-        self.step = 0;
-        self.until_step = 0.0;
-        self.pad_target = 0.0;
-        self.kick_age = 10.0;
-        self.bass_age = 10.0;
-        self.riser_age = 100.0;
-        self.crash_age = 100.0;
-        for p in &mut self.plucks {
-            p.on = false;
-        }
+    /// The sample rate it plays at.
+    pub fn rate(&self) -> u32 {
+        self.sr as u32
     }
 
     #[inline]
@@ -449,6 +446,11 @@ impl DemoSynth {
             p.pan = if step.is_multiple_of(2) { 0.3 } else { 0.7 };
             p.cutoff = sec.cutoff;
             p.on = true;
+            #[cfg(test)]
+            self.plucked.push((
+                step as f64 * self.step_len as f64 / self.sr as f64,
+                accent * sec.arp.min(1.0),
+            ));
         }
     }
 

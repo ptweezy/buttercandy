@@ -53,8 +53,9 @@ SOFTWARE.
 
 ## Methods
 
-The fractal and Liquidic presets and the analyzer copy no one's code, but
-they rest on methods that other people worked out and published:
+The fractal and Liquidic presets, Marcus's Duel and the analyzer copy no
+one's code, but they rest on methods that other people worked out and
+published:
 
 - **Deep zooms of the Mandelbrot set** (`src/gfx/jawbreaker.rs` and
   `src/gfx/shaders/presets/jawbreaker.wgsl`). Iterating each pixel's
@@ -178,6 +179,11 @@ they rest on methods that other people worked out and published:
   R. D. Deegan, O. Bakajin, T. F. Dupont, G. Huber, S. R. Nagel and
   T. A. Witten, "Capillary flow as the cause of ring stains from dried
   liquid drops", Nature 389 (1997), 827-829.
+- **The fighters** of Marcus's Duel (`src/gfx/figure.rs` and
+  `src/gfx/duel.rs`) pass from one move into the next by carrying over what
+  was left of the last motion and letting it die away, the idea of D. Bollo,
+  "Inertialization: high-performance animation transitions in Gears of War",
+  Game Developers Conference (2018).
 - **Telling the bass from the tune and the kick** (`src/audio/analysis.rs`).
   A bass note's overtones are found with a harmonic sieve, after
   H. Duifhuis, L. F. Willems and R. J. Sluyter, "Measurement of pitch in
@@ -187,6 +193,57 @@ they rest on methods that other people worked out and published:
   spectral smoothness of A. P. Klapuri, "Multiple fundamental frequency
   estimation based on harmonicity and spectral smoothness", IEEE
   Transactions on Speech and Audio Processing 11 (2003), 804-816.
+- **Hearing the notes of the tune** (`src/audio/analysis.rs`). A note is
+  heard as partials arriving: each peak of the spectrum is measured, on a
+  logarithmic scale, against all the sound that stood within a vibrato's
+  reach of it a moment before, so that a note that wavers brings nothing
+  new. This is the maximum filter of S. Böck and G. Widmer, "Maximum filter
+  vibrato suppression for onset detection", Proceedings of the 16th
+  International Conference on Digital Audio Effects (DAFx-13), Maynooth
+  (2013), taken partial by partial rather than band by band.
+- **Hearing the snare and the hi-hats** (`src/audio/drums.rs`). A small
+  net, written and taught here (`src/audio/train.rs`), says from the last
+  twentieth of a second of the sound which drum was struck. It was taught
+  only on drums and music that this project makes up (`src/audio/kit.rs`),
+  and on no recording. Its weights were found with the Adam rule of
+  D. P. Kingma and J. Ba, "Adam: a method for stochastic optimization",
+  International Conference on Learning Representations (2015).
+- **The test band** (`src/audio/band.rs`), which the analyzer is scored
+  against, plucks its strings as in K. Karplus and A. Strong, "Digital
+  synthesis of plucked-string and drum timbres", Computer Music Journal 7
+  (1983), no. 2, 43-55.
+
+## Recordings the analyzer is measured against
+
+The analyzer is also scored against recordings whose drum hits, beats, bars,
+sections or melody people marked by hand (`src/audio/real.rs`). None of the
+recordings or their markings is in this repository or in buttercandy,
+nothing in buttercandy was learned from them, and the tests that use them
+are skipped where they are not on the machine. They are:
+
+- **IDMT-SMT-Drums**: C. Dittmar and D. Gärtner, "Real-time transcription
+  and separation of drum recordings based on NMF decomposition",
+  Proceedings of the 17th International Conference on Digital Audio Effects
+  (DAFx-14), Erlangen (2014).
+- **MDB Drums**: C. Southall, C.-W. Wu, A. Lerch and J. Hockman, "MDB Drums:
+  an annotated subset of MedleyDB for automatic drum transcription",
+  late-breaking session of the 18th International Society for Music
+  Information Retrieval Conference (ISMIR), Suzhou (2017).
+- **The Ballroom set**: F. Gouyon, A. Klapuri, S. Dixon, M. Alonso,
+  G. Tzanetakis, C. Uhle and P. Cano, "An experimental comparison of audio
+  tempo induction algorithms", IEEE Transactions on Audio, Speech, and
+  Language Processing 14 (2006), 1832-1844, with the beats and bars marked
+  by F. Krebs, S. Böck and G. Widmer, "Rhythmic pattern modeling for beat
+  and downbeat tracking in musical audio", Proceedings of the 14th
+  International Society for Music Information Retrieval Conference (ISMIR),
+  Curitiba (2013).
+- **The RWC Music Database, Popular Music**: M. Goto, H. Hashiguchi,
+  T. Nishimura and R. Oka, "RWC Music Database: popular, classical, and jazz
+  music databases", Proceedings of the 3rd International Conference on Music
+  Information Retrieval (ISMIR), Paris (2002), 287-288, with the **AIST
+  Annotation**: M. Goto, "AIST Annotation for the RWC Music Database",
+  Proceedings of the 7th International Conference on Music Information
+  Retrieval (ISMIR), Victoria (2006), 359-360.
 
 ## Libraries
 

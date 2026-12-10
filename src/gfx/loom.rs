@@ -25,7 +25,7 @@
 
 use super::driver::{DATA_LEN, Driver, PARAMS};
 use crate::audio::analysis::Analysis;
-use crate::audio::grid::SNARE_WAIT;
+use crate::audio::grid::WAITS;
 
 /// Moments a second, and how many are kept.
 pub const RATE: f32 = 60.0;
@@ -288,9 +288,8 @@ impl Driver for Threads {
         for (v, onset) in voices.iter().enumerate() {
             let new = (onset.count - self.counts[v]).clamp(0.0, 4.0) as usize;
             self.counts[v] = onset.count;
-            let wait = if v == 0 { 0.0 } else { SNARE_WAIT };
             for k in 0..new {
-                let ago = ((onset.ages[k] + wait) * RATE).round() as usize;
+                let ago = ((onset.ages[k] + WAITS[v]).max(0.0) * RATE).round() as usize;
                 if ago + 1 < MOMENTS && ago < self.head {
                     let at = self.head - ago;
                     let t = self.texel(at, PEAKS);
