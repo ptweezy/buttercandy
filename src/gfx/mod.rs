@@ -1,9 +1,13 @@
 //! GPU plumbing shared by the visualizer and the interface.
 
+mod conductor;
 pub mod driver;
+mod duel;
+mod figure;
 mod groove;
 mod humbug;
 mod jawbreaker;
+mod kata;
 mod lollipop;
 mod loom;
 mod pearl;

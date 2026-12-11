@@ -17,6 +17,8 @@ or a **microphone**.
 
 ![The five Diagrams](docs/diagrams.jpg)
 
+![Marcus's Duel, the first Collaboration](docs/collaboration.jpg)
+
 ![The nine Classics](docs/presets.jpg)
 
 ## Features
@@ -28,10 +30,10 @@ or a **microphone**.
     more, with a queue, seeking, tags and cover art. Drop files or folders on
     the window.
   - *Microphone / line-in*.
-- **Twenty-five presets** that show what the music is doing, not just how
-  loud it is, in four genres: the *Liquidic* presets, the *Fractals*, the
-  *Diagrams* and the nine *Classics*. Presets cross-dissolve, and can
-  auto-cycle on the beat within their genre.
+- **Twenty-six presets** that show what the music is doing, not just how
+  loud it is, in five genres: the *Liquidic* presets, the *Fractals*, the
+  *Diagrams*, the *Collaboration* presets and the nine *Classics*. Presets
+  cross-dissolve, and can auto-cycle on the beat within their genre.
 - **The Liquidic presets** keep a record of the song. Each voice works one
   tool of a real craft, and what it leaves stays in the picture until what
   is played next pushes it aside.
@@ -128,6 +130,48 @@ or a **microphone**.
     joined to its return by an arch, so a chorus heard three times is
     joined three ways and a loop is a chain of arches; under the line, a
     lane for each voice shows what it did.
+- **The Collaboration presets** are made together with friends, and each
+  carries its friend's name.
+  - *Marcus's Duel*, made with Marcus: two stick figures of light fight in a
+    dark cube whose walls are tiled with facets, with a smaller cube floating
+    in an opening at the back and a smaller one inside that. Every blow is
+    wound up early enough for its fist, foot or blade to arrive as the drum
+    sounds, and is held where it lands: for an instant the two of them all but
+    stop, the one struck already thrown back, before the fight goes on. To be
+    early enough, the fight has to know that the drum is coming. When the song
+    is a file or the demo track, played by buttercandy, it hears the music
+    three seconds before you do, and has a blow for every hit. Music from
+    system audio or the microphone can only be heard as it plays, so there it
+    learns the patterns of the drums as the song goes, each as it repeats
+    every beat, bar, two bars or four, and strikes for the hits it foresees. A
+    hit it could not foresee is answered at once, and a blow thrown for a hit
+    that never comes lands dark. The kick is the leader's blow: it flashes
+    where it lands, with a short ring of light and splinters thrown the way it
+    was going, and the room bumps with it, its walls pushed outward behind the
+    fighters and the cubes within a moment after. The snare is the other's
+    answer, with a straight crack of light, or, where both drums sound, the
+    two strike at once and meet. The hats are flicks of a hand; the bass line
+    fills the floor with light, and holds the room swollen for as long as it
+    plays; and each note of the tune sends a mote into the cube at the back,
+    which rides up and down with the pitch. The fight is in phrases of eight
+    bars, each in a style of its own: fists, feet, both, in the air, with
+    blades, and with blasts of light thrown early enough to arrive on the
+    kick. What a blow does comes of the combination being worked through: it
+    is met by a guard, or lands, or sends the other sliding, into the air to
+    be struck there on the next kick, or onto its back; and one driven back to
+    a wall hops up onto it and springs off over the blow. What the music was a
+    moment ago flows out along the facets from the innermost cube, low notes
+    down the middle of each face and high ones at its corners, in the color of
+    the chord. And the room rolls with the phrases: on the kick two beats
+    before a new one the two crouch and jump, the whole room turns a quarter
+    under them while they turn over in the air, and they come down on what was
+    a wall as the first kick of the phrase lands. It goes the same way round
+    each time until a drop turns it back, the room rolling on the drop too.
+    When the song is known ahead, the last few kicks before the drums fall
+    silent are all met by a guard that gives ground, until the last of them,
+    when the one that gave it sends the other the length of the room in slow
+    motion; and while no drum plays, they bow and show their forms, a move to
+    each note.
 - **The Classics** are the scenes buttercandy began with: in each one, every
   voice of the music has something of its own to move.
   - *Skyline*: the spectrum as a city on water. The kick rings the water,
@@ -383,18 +427,24 @@ Retina copy), laid out by [packaging/macos/dmg.json](packaging/macos/dmg.json).
 ```text
             ┌────────────┐   ┌─────────┐
  files ───> │  decoder   │──>│  ring   │──┐
-            │  thread    │   └─────────┘  │   ┌──────────────┐
-            └────────────┘                ├──>│ output       │──> speakers
- demo synth ──────────────────────────────┘   │ callback     │
-                                              └──────┬───────┘
- system audio / mic ──> capture callback ────────────┤
-                                                     v
-                                               ┌──────────┐
-                                               │   tap    │  newest N samples
-                                               └────┬─────┘
-                                                    v
- FFT -> spectrum, peaks, bands, onsets, chroma, spectrogram    (once per frame)
-                                                    v
+ demo  ───> │  thread    │   └─────────┘  │   ┌──────────────┐
+ synth      └─────┬──────┘                └──>│ output       │──> speakers
+                  │                           │ callback     │
+                  v                           └──────┬───────┘
+            ┌────────────┐                           │
+            │  scorer    │ 3 s before it sounds      │
+            └─────┬──────┘                           │
+                  │  system audio / mic ──> capture ─┤
+                  │                                  v
+                  │                            ┌──────────┐
+                  │                            │   tap    │  newest N samples
+                  │                            └────┬─────┘
+                  v                                 v
+          score of the hits  FFT -> spectrum, peaks, bands, onsets, chroma,
+          to come              spectrogram                (once per frame)
+                  │                                 │
+                  └──────────────────┬──────────────┘
+                                     v
    preset (HDR, feedback) -> bloom -> composite -> blurred backdrop
                                                     v
                                      blit + interface -> screen
@@ -402,7 +452,7 @@ Retina copy), laid out by [packaging/macos/dmg.json](packaging/macos/dmg.json).
 
 | Path | What lives there |
 | --- | --- |
-| `src/audio/` | The engine (`mod.rs`), decoder thread and seeking (`player.rs`), polyphase resampler, FFT, analysis, demo synth and the lock-free buffers. |
+| `src/audio/` | The engine (`mod.rs`), decoder thread and seeking (`player.rs`), polyphase resampler, FFT, analysis, the scorer that hears files and the demo ahead (`ahead.rs`), demo synth and the lock-free buffers. |
 | `src/gfx/` | wgpu setup, the visualizer pipeline (`renderer.rs`), the preset table, preset drivers and all WGSL (`shaders/`). |
 | `src/ui/` | The UI toolkit (`mod.rs`), text shaping and glyph atlas, icon and logo rasterizers, its renderer, and the interface itself (`view.rs`). |
 | `src/stage.rs` | Analysis + visualizer + interface, shared by the app and headless mode. |
@@ -471,7 +521,13 @@ and works their orbits out in 64 bits. Most of the Diagrams have one, to
 remember what a shader cannot: Groove's keeps the last sixteen bars of hits,
 Loom's follows partials from moment to moment, and Refrain's keeps six
 minutes of the music's summary, which it goes on hearing while another
-preset is on screen.
+preset is on screen. The driver of Marcus's Duel (`src/gfx/duel.rs`) plans its
+fight a moment ahead, so that each blow lands on the hit it was struck for: a
+hit the score holds when the song is played here (`src/audio/ahead.rs`), and
+otherwise one it foresees from the patterns of the drums it learns with
+`src/gfx/conductor.rs`. It picks each blow from a library of moves
+(`src/gfx/kata.rs`) and poses two jointed figures (`src/gfx/figure.rs`) so
+that the limb a blow is struck with arrives on the hit.
 
 A preset can also keep hidden state (`stateful` in the preset table). Instead
 of `scene` it defines `state`, four numbers a pixel that are kept from frame
@@ -487,10 +543,10 @@ cargo test
 ```
 
 covers the DSP (FFT, resampler, onsets, chroma, the synth), the player thread
-end to end (load, sample-accurate seek, end of stream), file-name parsing, the
-icon rasterizer, Jawbreaker's dive (its 32-bit loop against plain 64-bit
-iteration), and validates every shader with naga, all without a GPU or an
-audio device.
+end to end (load, sample-accurate seek, end of stream, and the score it hears
+ahead lining up with what plays), file-name parsing, the icon rasterizer,
+Jawbreaker's dive (its 32-bit loop against plain 64-bit iteration), and
+validates every shader with naga, all without a GPU or an audio device.
 
 ## Releases
 

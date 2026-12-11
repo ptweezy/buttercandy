@@ -66,6 +66,11 @@ impl Tap {
         self.written.store(w, Ordering::Release);
     }
 
+    /// How many frames have been pushed so far, all told.
+    pub fn written(&self) -> u64 {
+        self.written.load(Ordering::Acquire)
+    }
+
     /// Copy the newest `out.len()` samples, oldest first. Returns the running
     /// sample count so callers can tell whether anything new has arrived.
     pub fn latest(&self, out: &mut [f32]) -> u64 {
@@ -106,6 +111,11 @@ impl SpscRing {
             head: AtomicUsize::new(0),
             tail: AtomicUsize::new(0),
         }
+    }
+
+    /// How many samples it holds when full.
+    pub fn capacity(&self) -> usize {
+        self.buf.len()
     }
 
     pub fn len(&self) -> usize {

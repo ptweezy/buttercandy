@@ -53,8 +53,9 @@ SOFTWARE.
 
 ## Methods
 
-The fractal and Liquidic presets and the analyzer copy no one's code, but
-they rest on methods that other people worked out and published:
+The fractal and Liquidic presets, Marcus's Duel and the analyzer copy no
+one's code, but they rest on methods that other people worked out and
+published:
 
 - **Deep zooms of the Mandelbrot set** (`src/gfx/jawbreaker.rs` and
   `src/gfx/shaders/presets/jawbreaker.wgsl`). Iterating each pixel's
@@ -178,6 +179,11 @@ they rest on methods that other people worked out and published:
   R. D. Deegan, O. Bakajin, T. F. Dupont, G. Huber, S. R. Nagel and
   T. A. Witten, "Capillary flow as the cause of ring stains from dried
   liquid drops", Nature 389 (1997), 827-829.
+- **The fighters** of Marcus's Duel (`src/gfx/figure.rs` and
+  `src/gfx/duel.rs`) pass from one move into the next by carrying over what
+  was left of the last motion and letting it die away, the idea of D. Bollo,
+  "Inertialization: high-performance animation transitions in Gears of War",
+  Game Developers Conference (2018).
 - **Telling the bass from the tune and the kick** (`src/audio/analysis.rs`).
   A bass note's overtones are found with a harmonic sieve, after
   H. Duifhuis, L. F. Willems and R. J. Sluyter, "Measurement of pitch in

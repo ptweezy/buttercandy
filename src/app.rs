@@ -901,6 +901,9 @@ impl Running {
         self.audio_events();
 
         self.stage.analysis.update(self.engine.active_tap(), dt);
+        // What the music holds next, when it is played here.
+        let a = &self.stage.analysis;
+        self.stage.analysis.ahead = self.engine.ahead(a.heard_to(), a.sensitivity, a.reactivity);
 
         // Auto-cycle on a beat once the interval has passed (or shortly after,
         // if no beat comes).

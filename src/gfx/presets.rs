@@ -13,13 +13,16 @@ pub const GENRES: &[Genre] = &[
     Genre { name: "Liquidic" },
     Genre { name: "Fractals" },
     Genre { name: "Diagrams" },
+    Genre { name: "Collaboration" },
     Genre { name: "Classics" },
 ];
 
 pub const LIQUIDIC: usize = 0;
 pub const FRACTALS: usize = 1;
 pub const DIAGRAMS: usize = 2;
-pub const CLASSICS: usize = 3;
+/// Presets made together with a friend, each carrying the friend's name.
+pub const COLLABORATION: usize = 3;
+pub const CLASSICS: usize = 4;
 
 pub struct Preset {
     pub id: &'static str,
@@ -112,6 +115,7 @@ pub const PRESETS: &[Preset] = &[
     preset!(DIAGRAMS, "loom", "Loom", "lagoon"),
     preset!(DIAGRAMS, "soundstage", "Soundstage", "synthwave"),
     preset!(DIAGRAMS, "refrain", "Refrain", "jellybean"),
+    preset!(COLLABORATION, "duel", "Marcus's Duel", "synthwave"),
     preset!(CLASSICS, "skyline", "Skyline", "ember"),
     preset!(CLASSICS, "corona", "Corona", "aurora"),
     preset!(CLASSICS, "wormhole", "Wormhole", "lagoon"),
