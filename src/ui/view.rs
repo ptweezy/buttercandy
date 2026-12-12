@@ -7,6 +7,8 @@ use super::icons::Icon;
 use super::logo::{self, Logo};
 use super::{Align, BOLD, CLEAR, Color, Glass, Hit, MEDIUM, REGULAR, Rect, SEMIBOLD, Ui, alpha, hex, id, mix, white};
 use crate::audio::Source;
+use crate::audio::ear::{self, Ear};
+use crate::audio::mind::WHO;
 use crate::gfx::about;
 use crate::gfx::presets::{self, GENRES, PRESETS};
 use crate::palette::PALETTES;
@@ -43,6 +45,8 @@ pub struct Model<'a> {
     /// How strongly each voice the analyzer listens for is sounding, 0..1:
     /// kick, snare, hats, bass line, tune.
     pub voices: [f32; 5],
+    /// What the ear believes of the music, for the ear readout.
+    pub ear: Ear,
     /// Files are being dragged over the window.
     pub dropping: bool,
     /// This build updates itself, so the settings offer to stop it.
@@ -689,6 +693,7 @@ impl View {
 
         // ---- always-visible layers ------------------------------------------
         voices_key(&mut cx, dock.y, sheet.as_ref().map(|s| s.rect), landing);
+        ear_readout(&mut cx, dock.y, w);
         cx.ui.alpha = 1.0;
         self.draw_toasts(&mut cx, w, dock.y, dt);
         if m.dropping {
@@ -1913,7 +1918,7 @@ impl View {
         let t = cx.ui.anim_from(id("help-open", 0), 0.0, 1.0, 16.0);
         cx.ui.alpha = outer * t;
         cx.ui.rect(Rect::new(0.0, 0.0, w, h), 0.0, [0.0, 0.0, 0.0, 0.5]);
-        let keys: [(&str, &str); 20] = [
+        let keys: [(&str, &str); 21] = [
             ("Space", "Play / pause"),
             ("← →", "Previous / next preset"),
             ("1 – 9, 0", "Jump to a preset"),
@@ -1932,6 +1937,7 @@ impl View {
             ("H", "Hide / show controls"),
             ("K", "Voices key"),
             ("I", "About this preset"),
+            ("E", "Ear readout"),
             ("S", "Save a screenshot"),
             ("Esc", "Close / leave fullscreen"),
         ];
@@ -2031,6 +2037,122 @@ fn voices_key(cx: &mut Cx, dock_top: f32, sheet: Option<Rect>, landing: bool) {
             dim(0.58 + 0.42 * level),
             Align::Left,
         );
+    }
+}
+
+/// The ear readout: what the app believes of the music at this moment, in
+/// words. Which song this is and how far through, whether it is ending,
+/// which part is playing, what the music is about to do, its tempo and
+/// its key. It is there to hold the ear against what one hears oneself,
+/// so it says only what the analyzer believes, right or wrong, and dims
+/// what it is unsure of. It sits at the right edge, across from the voices
+/// key, and stays up when the rest of the interface fades away.
+fn ear_readout(cx: &mut Cx, dock_top: f32, w: f32) {
+    const NAMES: [&str; 14] = [
+        "Song", "Through", "Ending", "Part", "Next", "Build", "Tempo", "Beat", "Feel", "Key", "Chord", "Energy",
+        "Playing", "",
+    ];
+    let shown = cx
+        .ui
+        .anim(id("ear-readout", 0), cx.m.settings.show_ear as u32 as f32, 14.0);
+    if shown < 0.004 {
+        return;
+    }
+    cx.ui.alpha = shown;
+    let e = cx.m.ear;
+    let (row, pad, named) = (24.0, 14.0, 66.0);
+    let (pw, ph) = (284.0, row * NAMES.len() as f32 + pad * 2.0);
+    let r = Rect::new(
+        w - 16.0 - pw + (1.0 - shown) * 12.0,
+        ((76.0 + dock_top - ph) * 0.5).max(84.0),
+        pw,
+        ph,
+    );
+    cx.ui.glass(r, 24.0, pane());
+    let (a1, a2) = (cx.a1, cx.a2);
+    let (x, right) = (r.x + pad + named, r.right() - pad);
+    let at = |i: usize| r.y + pad + row * (i as f32 + 0.5);
+    // How plainly a thing is said goes by how sure the ear is of it.
+    let said = |sure: f32| dim(0.42 + 0.58 * sure.clamp(0.0, 1.0));
+    let live = e.live as u32 as f32;
+
+    for (i, name) in NAMES.iter().enumerate() {
+        let line = Rect::new(r.x + pad, at(i) - 9.0, named, 18.0);
+        cx.ui.label(name, line, 11.5, MEDIUM, dim(0.5), Align::Left);
+    }
+    let words = |cx: &mut Cx, i: usize, from: f32, text: &str, color: Color| {
+        let line = Rect::new(from, at(i) - 9.0, right - from, 18.0);
+        cx.ui.label(text, line, 12.5, MEDIUM, color, Align::Left);
+    };
+    // A level: a track with as much of it lit as `level` says.
+    let meter = |cx: &mut Cx, i: usize, level: f32, wide: f32| {
+        let track = Rect::new(x, at(i) - 2.5, wide, 5.0);
+        cx.ui.rect(track, 2.5, white(0.12));
+        let lit = Rect::new(x, track.y, wide * level.clamp(0.0, 1.0), 5.0);
+        if lit.w > 0.5 {
+            cx.ui.gradient(lit, 2.5, a1, a2, false);
+        }
+    };
+    // A lamp with its middle `along` the row, lit by `level`.
+    let lamp = |cx: &mut Cx, i: usize, along: f32, level: f32, color: Color| {
+        let level = level.clamp(0.0, 1.0);
+        let d = 8.0 + 2.5 * level;
+        let spot = Rect::new(along - d * 0.5, at(i) - d * 0.5, d, d);
+        cx.ui.shadow(spot, d, 8.0, alpha(color, 0.8 * level));
+        cx.ui
+            .rect(spot, d, mix(alpha(color, 0.25), mix(color, white(1.0), 0.3), level));
+    };
+
+    // The song, and how long it has been playing.
+    let song = match e.song {
+        0 => "–".to_owned(),
+        n => format!("{n}  ·  {}", ear::clock(e.song_for)),
+    };
+    words(cx, 0, x, &song, said(live));
+    // How far through it, and whether it is ending.
+    match e.through.filter(|_| e.live) {
+        Some(through) => {
+            meter(cx, 1, through, 84.0);
+            words(cx, 1, x + 92.0, &format!("{:.0}%", through * 100.0), said(0.6));
+        }
+        None => words(cx, 1, x, "–", said(0.0)),
+    }
+    lamp(cx, 2, x + 5.0, e.ending * live, a2);
+    if e.ending * live >= 0.5 {
+        words(cx, 2, x + 18.0, "soon", said(e.ending));
+    }
+    // The part, and what the music is about to do.
+    let part = format!("{}  ·  {}", e.part_name(), ear::clock(e.part_for));
+    words(cx, 3, x, &part, said(live));
+    let each = (right - x) / 3.0;
+    for (k, name) in ear::NEXT.iter().enumerate() {
+        let level = e.next[k] * live;
+        let left = x + 1.5 * each * k as f32;
+        lamp(cx, 4, left + 5.0, level, a1);
+        let line = Rect::new(left + 14.0, at(4) - 9.0, 1.5 * each - 14.0, 18.0);
+        cx.ui.label(name, line, 11.5, MEDIUM, said(level), Align::Left);
+    }
+    meter(cx, 5, e.build * live, right - x);
+    // The grid: its tempo and its bar, and which beat of the bar this is.
+    let tempo = format!("{:.0}  ·  {}", e.tempo, e.meter_name());
+    words(cx, 6, x, &tempo, said(e.lock * live));
+    for beat in 0..e.meter.clamp(1, 8) {
+        let on = (beat == e.beat) as u32 as f32 * e.lock.clamp(0.0, 1.0) * live;
+        lamp(cx, 7, x + 5.0 + 16.0 * beat as f32, on, if beat == 0 { a2 } else { a1 });
+    }
+    words(cx, 8, x, e.feel.name(), said(e.lock * live));
+    // The key, the chord, and how full the sound is.
+    words(cx, 9, x, &e.key_name(), said(e.key_sure * live));
+    words(cx, 10, x, &e.chord.name(), said(0.7 * live));
+    meter(cx, 11, e.energy * live, right - x);
+    // Who is playing: a lamp for each kind of instrument the mind can
+    // tell, two to a row.
+    for (k, &who) in ear::SHOWN.iter().enumerate() {
+        let level = e.playing[who] * live;
+        let (i, left) = (12 + k / 2, x + 1.5 * each * (k % 2) as f32);
+        lamp(cx, i, left + 5.0, level, a1);
+        let line = Rect::new(left + 14.0, at(i) - 9.0, 1.5 * each - 14.0, 18.0);
+        cx.ui.label(WHO[who], line, 11.5, MEDIUM, said(level), Align::Left);
     }
 }
 

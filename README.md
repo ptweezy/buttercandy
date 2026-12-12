@@ -63,8 +63,9 @@ or a **microphone**.
   at a time whatever the frame rate, so that every display is shown the same
   hits: log-frequency spectrum with automatic gain, peak hold, band energies
   and a scrolling spectrogram; spectral-flux onsets, the kick told by rule
-  and the snare and hi-hats by a small net taught on drums the project makes
-  up itself; the tune's notes, heard as new partials arriving even under a
+  and the snare and hi-hats by a small net taught on kits as people play
+  them, alone and under a whole band; the tune's notes, heard as new
+  partials arriving even under a
   held chord, each with its pitch; spectral centroid; chroma (energy per
   pitch class) and the harmony's place on the circle of fifths; the tempo,
   the beat where the music has it, and bars of three or of four; the chord
@@ -73,6 +74,18 @@ or a **microphone**.
   where each pitch sits between the speakers, and how sharply. A music file
   is heard through as it is loaded, so its beats, its bars and its changes
   of part are known ahead.
+- **It knows where the song is going.** A second small net, the mind,
+  listens to the music a second at a time and says what it makes of the
+  song: that this one is about to end, how far through it the music is,
+  that it is about to lift, and whether drums, a bass, strings or a synth
+  are playing. In music from system audio or a microphone, where nothing
+  says what is playing, it also tells when another song has begun, however
+  the last gave way to it (played on, faded across, skipped or cut), and
+  tells a pause from a change of song. It was taught on songs laid one
+  after another in every way music follows music, where the truth is known
+  for free. The ear readout (`E`) lists everything the analyzer believes
+  at this moment, dimmed where it is unsure, so you can hold it against
+  what you hear.
 - **Custom interface**: every panel, icon and glyph is drawn by one shader:
   liquid glass that refracts the visuals behind it, with lit, bevelled edges;
   vector icons; system fonts with full Unicode fallback. It fades out when
@@ -206,6 +219,7 @@ shortcuts:
 | `-` `=` | React less / more to the music |
 | `K` | Show the key: which voice is which color, and what is playing |
 | `I` | About the preset on screen: what it is, and where the idea came from |
+| `E` | Show the ear readout: what the analyzer believes of the song |
 | `C` | Auto-cycle presets |
 | `↑` `↓` | Volume |
 | `N` `B` | Next / previous track |
@@ -274,9 +288,9 @@ cargo run --release -- --shot wallpaper.png --preset synthgrid --palette synthwa
 ```
 
 `--ui <state>` also draws the interface (`hero`, `demo`, `player`, `queue`,
-`palette`, `settings`, `genres`, `help`, `drop`, `key`, `about`), `--oldest`
-draws it as the oldest system buttercandy runs on has it, `--skip` and
-`--seconds` choose the moment, `--silent` renders the idle animation, and
+`palette`, `settings`, `genres`, `help`, `drop`, `key`, `about`, `ear`),
+`--oldest` draws it as the oldest system buttercandy runs on has it, `--skip`
+and `--seconds` choose the moment, `--silent` renders the idle animation, and
 `--track song.flac` renders to a sound file of yours instead of the demo.
 `--sheet 3x2 --every 0.8` saves a contact sheet of successive frames,
 `--sheet palettes` the same moment in every palette and `--sheet presets`
@@ -318,7 +332,8 @@ Retina copy), laid out by [packaging/macos/dmg.json](packaging/macos/dmg.json).
 
 | Path | What lives there |
 | --- | --- |
-| `src/audio/` | The engine (`mod.rs`), decoder thread and seeking (`player.rs`, with `id3.rs` for the ID3 tags symphonia will not read), polyphase resampler, FFT, analysis (`analysis.rs`, with the drum net in `drums.rs`, the beat and the bars in `grid.rs` and the song's form in `form.rs`), the scorer that hears files and the demo ahead (`ahead.rs`), the survey that hears a whole file as it is loaded (`survey.rs`) and finds its beats and bars in the whole of it (`whole.rs`), demo synth and the lock-free buffers. Also what the analyzer is measured with: a test band (`band.rs`) and its judge (`judge.rs`), the made-up kits the drum net is taught on (`kit.rs`, `train.rs`) and the scoring against marked recordings (`real.rs`). |
+| `src/audio/` | The engine (`mod.rs`), decoder thread and seeking (`player.rs`, with `id3.rs` for the ID3 tags symphonia will not read), polyphase resampler, FFT, analysis (`analysis.rs`, with the drum net in `drums.rs`, the beat and the bars in `grid.rs`, the song's form in `form.rs`, the kind of beat in `feel.rs`, and the net that weighs up the song in `mind.rs`, from the looks of `looks.rs`; `ear.rs` gathers what is believed for the readout), the scorer that hears files and the demo ahead (`ahead.rs`), the survey that hears a whole file as it is loaded (`survey.rs`) and finds its beats and bars in the whole of it (`whole.rs`), demo synth and the lock-free buffers. Also what the analyzer is measured with: a test band (`band.rs`) and its judge (`judge.rs`), the made-up kits the drum net is taught on (`kit.rs`, `train.rs`), the scoring against marked recordings (`real.rs`, and `changes.rs` for one song following another), and what writes out the music as the nets are taught it (`teach.rs`). |
+| `teach/` | The scripts that teach the nets, with PyTorch; not needed to build or run buttercandy. See [teach/README.md](teach/README.md). |
 | `src/gfx/` | wgpu setup, the visualizer pipeline (`renderer.rs`), the preset table and each preset's story (`about.rs`), preset drivers and all WGSL (`shaders/`). |
 | `src/ui/` | The UI toolkit (`mod.rs`), text shaping and glyph atlas, icon and logo rasterizers, its renderer, and the interface itself (`view.rs`). |
 | `src/stage.rs` | Analysis + visualizer + interface, shared by the app and headless mode. |
@@ -458,10 +473,13 @@ chord is known (`src/audio/band.rs`) and says how much of each it heard,
 how late and how steadily; `BUTTERCANDY_FPS=60,144,240` hears them as
 displays of those frame rates do. `real_drums`, `real_beats` and
 `real_songs` score it the same way against recordings that people marked by
-hand. Those are not in the repository: `src/audio/real.rs` says which they
-are and where it looks for them, and a set that is not there is skipped.
-`teach_the_drums` teaches the drum net again from the made-up kits and
-writes `src/audio/drums.bin`.
+hand. `song_changes` plays those recordings one after another in every
+way a song follows a song (played on, faded, skipped, cut, sought, paused)
+and says how many of the changes were told, how soon, and how many songs
+were told where none began. Those are not in the repository:
+`src/audio/real.rs` says which they are and where it looks for them, and a
+set that is not there is skipped. Both nets are taught by the scripts in
+[teach/](teach/README.md).
 
 ## Releases
 

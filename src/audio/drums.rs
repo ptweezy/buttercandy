@@ -9,9 +9,11 @@
 //! says how likely it is that each drum was struck `DELAY` ago.
 //!
 //! The net was taught on drums this project makes up itself (kit.rs: kits
-//! of every kind drawn at random, alone and in made-up music) by train.rs,
-//! which wrote `drums.bin`; and it is checked against real recordings that
-//! people marked by hand (real.rs), none of which it was taught on.
+//! of every kind drawn at random, alone and in made-up music) and on kits
+//! as people play them, alone and under a whole band (the sets are named
+//! in THIRD-PARTY.md), by `teach/teach_drums.py`, which wrote `drums.bin`;
+//! and it is checked against real recordings that people marked by hand
+//! (real.rs), none of which it was taught on.
 
 use super::fft::Fft;
 

@@ -3,6 +3,12 @@
 //!
 //!   cargo test --release --locked teach_the_drums -- --ignored --nocapture
 //!
+//! (The net that is kept was taught by `teach/teach_drums.py`, on these
+//! made-up pieces and on recordings of kits as well, and hears the world's
+//! snares better for it. This teaches one on the made-up pieces alone,
+//! which needs nothing but this repository; `write_made_up_lessons`, below,
+//! writes the pieces out for that script.)
+//!
 //! It then says how well the net hears made-up pieces it was not taught on
 //! and, if they are there (see real.rs), the real recordings, at each of
 //! several measures of how sure it has to be. `BUTTERCANDY_CLIPS` is how
@@ -15,9 +21,7 @@
 //! The same pieces in the same order teach the same net: nothing here is
 //! left to chance but by the seeds written down. (On one machine, that is:
 //! the work is shared out among its cores, and with another number of them
-//! the sums are taken in another order.) The net that is kept was taught
-//! before the last small changes to this code, so teaching it again gives
-//! one that hears as well, to within a point or two, and not the same file.
+//! the sums are taken in another order.)
 
 use super::analysis::PACE;
 use super::band::RATE;
@@ -586,6 +590,28 @@ fn teach_the_drums() {
         std::fs::write(&path, net.write()).expect("drums.bin written");
         println!("wrote {path}");
     }
+}
+
+/// Writes the made-up pieces out for `teach/teach_drums.py`, which
+/// teaches the net on them together with recordings whose hits are known:
+/// each piece's looks (a `.frames` file, see teach.rs) and beside it what
+/// each look should be taken for (`.marks`: three bytes a look, one for
+/// each drum; 0 no, 1 yes, 2 either). `BUTTERCANDY_TO` names the folder,
+/// `BUTTERCANDY_CLIPS` and `BUTTERCANDY_FIRST` the pieces, as above.
+#[test]
+#[ignore = "writes what the nets are taught on; needs BUTTERCANDY_TO"]
+fn write_made_up_lessons() {
+    let to = std::path::PathBuf::from(std::env::var("BUTTERCANDY_TO").expect("BUTTERCANDY_TO names a folder"));
+    std::fs::create_dir_all(&to).expect("a folder to write to");
+    let first: u32 = number("BUTTERCANDY_FIRST", 0);
+    let seeds: Vec<u32> = (first..first + number("BUTTERCANDY_CLIPS", 2400)).collect();
+    real::each(&seeds, |&seed| {
+        let (lesson, _) = lesson(seed);
+        let frames = super::teach::frames_written(&lesson.looks, rate_of(seed));
+        std::fs::write(to.join(format!("{seed:05}.frames")), frames).expect("written");
+        std::fs::write(to.join(format!("{seed:05}.marks")), lesson.marks.concat()).expect("written");
+    });
+    println!("{} pieces written to {}", seeds.len(), to.display());
 }
 
 #[test]

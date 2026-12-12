@@ -7,8 +7,12 @@ pub mod ahead;
 pub mod analysis;
 #[cfg(test)]
 pub mod band;
+#[cfg(test)]
+mod changes;
 pub mod demo;
 pub mod drums;
+pub mod ear;
+pub mod feel;
 mod fft;
 pub mod form;
 pub mod grid;
@@ -18,12 +22,16 @@ mod id3;
 pub mod judge;
 #[cfg(test)]
 mod kit;
+pub mod looks;
+pub mod mind;
 pub mod player;
 #[cfg(test)]
 mod real;
 mod resample;
 pub mod ring;
 pub mod survey;
+#[cfg(test)]
+mod teach;
 #[cfg(test)]
 mod train;
 pub mod whole;

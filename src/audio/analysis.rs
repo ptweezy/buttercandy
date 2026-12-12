@@ -8,10 +8,15 @@ use std::f32::consts::{FRAC_PI_4, TAU};
 
 use super::ahead::Ahead;
 use super::drums::{self, Drums, Heed};
+use super::feel::Feel;
 use super::fft::Fft;
 use super::form::Form;
 use super::grid::{self, Grid};
 use super::harmony::Harmony;
+#[cfg(test)]
+use super::looks::Look;
+use super::looks::{self, Heard, Looker};
+use super::mind::{self, Mind};
 use super::ring::Tap;
 use super::survey::Known;
 
@@ -30,6 +35,19 @@ pub const HIST_W: usize = 128;
 pub const HIST_H: usize = 256;
 
 const HIST_RATE: f32 = 60.0;
+/// For how long after whoever plays the music has said that the same song
+/// goes on the mind is not asked whether another has begun, in seconds.
+const SAME_FOR: f32 = 8.0;
+/// How long a silence the mind hears through, in seconds, and how much
+/// power in a look counts as sound. After a longer one the mind begins
+/// again from nothing, as when the app is started, and is shown nothing
+/// until there is sound: it was taught on music from its first sound, and
+/// through silences of up to 18 seconds (`LONGEST` in teach/streams.py).
+const FORGET: f32 = 20.0;
+const SOUND: f32 = 1e-8;
+/// How much of the way toward what the mind says of who is playing the
+/// shown value goes, a look (a second and a half to get most of the way).
+const PLAYING: f32 = 0.033;
 /// How often the music is listened to, in seconds: its own pace, whatever
 /// the picture's frame rate. (A whole number of samples, so near this.)
 pub const PACE: f64 = 0.005;
@@ -972,6 +990,10 @@ pub struct Analysis {
     /// How full the spectrum has been over the last couple of seconds, 0..1:
     /// low in a breakdown, high in a drop.
     pub energy: f32,
+    /// How sure the mind is that each kind of instrument is playing
+    /// (`mind::WHO`), 0..1, evened out over a couple of seconds. (Nothing,
+    /// in an analyzer with no mind.)
+    pub playing: [f32; mind::WHO.len()],
     /// Energy per pitch class (C, C#, ... B), 0..1, with the level that all
     /// twelve share (noise, drums) taken out.
     pub chroma: [f32; 12],
@@ -998,6 +1020,8 @@ pub struct Analysis {
     /// The form of the music: which part of the song this is, whether it
     /// is building up, and when another song begins.
     pub form: Form,
+    /// What kind of beat the music has (feel.rs).
+    pub feel: Feel,
     /// How many songs the grid had told of when the form last began one.
     songs: u32,
     /// The chord sounding and the key.
@@ -1139,6 +1163,22 @@ pub struct Analysis {
     /// What the grid was told, hop by hop, where a test asks for it kept.
     #[cfg(test)]
     pub told: Option<Vec<grid::Told>>,
+    /// The sound summed up twenty times a second (looks.rs), for the nets
+    /// that weigh up the song; and every look, where a test asks for them
+    /// kept.
+    looker: Looker,
+    #[cfg(test)]
+    pub looks: Option<Vec<Look>>,
+    /// The net that weighs up the song from those looks (mind.rs), where
+    /// this analyzer has one: see `mindful`.
+    mind: Option<Mind>,
+    /// For how many seconds more whatever the mind takes for another song
+    /// is known to be the same one (see `expect_same`).
+    same_for: f32,
+    /// For how many seconds the mind has been shown no sound (see `FORGET`).
+    hushed: f32,
+    /// Whether the mind is asked where songs begin (see `songs_by_ear`).
+    by_ear: bool,
     /// How much new sound the low end has taken lately: the size of a kick,
     /// to measure its click against.
     kick_weight: f32,
@@ -1180,12 +1220,14 @@ impl Analysis {
             tonal: 0.0,
             phase: 0.0,
             idle: 1.0,
+            playing: [0.0; mind::WHO.len()],
             sensitivity: 1.0,
             reactivity: 1.0,
             hops: None,
             lead: 0.0,
             grid: Grid::new(),
             form: Form::new(),
+            feel: Feel::new(),
             songs: 0,
             chords: Harmony::new(),
             width: 0.0,
@@ -1254,6 +1296,13 @@ impl Analysis {
             drums: Drums::new(48_000),
             #[cfg(test)]
             told: None,
+            looker: Looker::new(),
+            #[cfg(test)]
+            looks: None,
+            mind: None,
+            same_for: 0.0,
+            hushed: FORGET,
+            by_ear: true,
             kick_weight: 0.0,
             heard_for: 0.0,
             clock: 0.0,
@@ -1265,6 +1314,53 @@ impl Analysis {
         };
         a.configure(48_000);
         a
+    }
+
+    /// With a mind (mind.rs): the net that tells when another song has
+    /// begun, whether this one is ending and how far through it is (the
+    /// grid still tells of a song where the tempo and the sound change:
+    /// see `Grid::leave_songs_to_the_mind`). For
+    /// the analyzer that hears what the picture is drawn to; those that
+    /// hear a file ahead of its playing have no use for one.
+    pub fn mindful(mut self) -> Self {
+        self.mind = Some(Mind::new());
+        self.grid.leave_songs_to_the_mind(true);
+        self
+    }
+
+    /// Where the music is from. From elsewhere (`true`: the system's
+    /// sound, a microphone), nothing says when a song begins, and the mind
+    /// is asked. Played here (`false`: a file, the demo), whoever plays it
+    /// says when a song begins and the grid's own rules tell the rest, as
+    /// they did before there was a mind: a file is mostly one song, and
+    /// the fewest songs are told where none is by not asking. (The mind
+    /// goes on listening, and what else it says holds either way.)
+    pub fn songs_by_ear(&mut self, by_ear: bool) {
+        if self.mind.is_some() && self.by_ear != by_ear {
+            self.by_ear = by_ear;
+            self.grid.leave_songs_to_the_mind(by_ear);
+        }
+    }
+
+    /// With the grid telling of songs by its own rules as well as the mind
+    /// (to measure the two together).
+    #[cfg(test)]
+    pub fn telling_both(mut self) -> Self {
+        self.grid.tell_songs_too();
+        self
+    }
+
+    /// With the mind alone telling of songs, and not the grid at a
+    /// change of tempo and sound (to measure what each adds).
+    #[cfg(test)]
+    pub fn telling_alone(mut self) -> Self {
+        self.grid.tell_by_tempo(false);
+        self
+    }
+
+    /// What the mind makes of the song, where this analyzer has one.
+    pub fn mind(&self) -> Option<&Mind> {
+        self.mind.as_ref()
     }
 
     fn configure(&mut self, rate: u32) {
@@ -1407,9 +1503,12 @@ impl Analysis {
         self.grid.expect_another();
     }
 
-    /// What sounds next is the same song going on, after a pause.
+    /// What sounds next is the same song going on: after a pause, or from
+    /// another place in it. (Whatever the mind makes of the leap, for the
+    /// next few seconds it is no other song.)
     pub fn expect_same(&mut self) {
         self.grid.expect_same();
+        self.same_for = SAME_FOR;
     }
 
     /// Show the music's time and form as they are `known` from having
@@ -1925,9 +2024,63 @@ impl Analysis {
         if self.grid.songs() != self.songs {
             self.songs = self.grid.songs();
             self.form.begin_song();
+            self.feel.begin_again();
         }
         self.form
             .update(&grid_level, &grid_flux, &classes, hits, music, self.grid.heard(), dt);
+        self.feel.update(self.grid.heard(), hits, music);
+
+        // ---- the song, summed up for the nets that weigh it up -----------------
+        let bass = if self.ladder.f0 > 0.0 {
+            69.0 + 12.0 * (self.ladder.f0 / 440.0).log2()
+        } else {
+            0.0
+        };
+        let look = self.looker.hear(&Heard {
+            mags: &self.mags,
+            bin_hz,
+            classes: &classes,
+            flux: &grid_flux,
+            hits: std::array::from_fn(|v| if hits[v] { voices[v].hits[0] } else { 0.0 }),
+            measures: [
+                self.bassline,
+                self.melody,
+                self.voiced,
+                self.tonal,
+                self.width,
+                self.balance,
+                self.stereo,
+                bass,
+            ],
+        });
+        #[cfg(test)]
+        if let (Some(look), Some(looks)) = (look, &mut self.looks) {
+            looks.push(look);
+        }
+        // (The mind may say that another song has begun, with no silence
+        // before it and at whatever tempo: the grid is told, and counts it
+        // unless it has told of that song itself.)
+        self.same_for = (self.same_for - dt).max(0.0);
+        if let (Some(look), Some(mind)) = (look, &mut self.mind) {
+            // (Through a long silence it is shown nothing, and begins
+            // again at the first sound after it.)
+            let was = self.hushed;
+            self.hushed = if look[..looks::BANDS].iter().sum::<f32>() > SOUND {
+                0.0
+            } else {
+                (was + 1.0 / looks::A_SECOND as f32).min(FORGET)
+            };
+            if self.hushed >= FORGET && was < FORGET {
+                mind.begin_again();
+            }
+            let another = self.hushed < FORGET && mind.see(&look);
+            for (shown, sure) in self.playing.iter_mut().zip(mind.playing()) {
+                *shown += PLAYING * (sure - *shown);
+            }
+            if another && self.by_ear && self.same_for <= 0.0 {
+                self.grid.another_song();
+            }
+        }
     }
 
     /// Show the picture what has been heard: the spectrum, the waveform and
@@ -2336,8 +2489,12 @@ pub(crate) mod tests {
         feed(&tap, &mut a, 4.0, |t| snare_drum(t, 0.5));
         let [kick, snare, hat] = &a.onsets;
         assert!((7.0..=8.0).contains(&snare.count), "snares {}", snare.count);
-        // Its sizzle is not a hat, its body is not a kick, and it is no note.
-        assert!(hat.count <= 1.0, "hats {}", hat.count);
+        // Its body is not a kick, and it is no note. (Its sizzle may be
+        // told as a hi-hat too, and no more than one to a snare: the net
+        // was taught on kits as they are played, where a hat is mostly
+        // struck with the snare and cannot be heard apart from it. On
+        // recordings of kits, the hats it tells are hats: `real_drums`.)
+        assert!(hat.count <= snare.count, "hats {} to {} snares", hat.count, snare.count);
         // (The very first one arrives before the level of the mix is known.)
         assert!(kick.count <= 1.0, "kicks {}", kick.count);
         assert!(a.note.count <= 1.0, "notes {}", a.note.count);
@@ -3401,6 +3558,80 @@ pub(crate) mod tests {
         assert!(!a.grid.expects());
         feed(&tap, &mut a, 1.0, |t| song(t, 100.0, 220.0, 0.0));
         assert_eq!(a.form.songs, 4.0);
+    }
+
+    #[test]
+    fn left_to_the_mind_a_short_silence_alone_is_no_other_song() {
+        // (No mind here: only what the grid still tells of by itself.)
+        let tap = Tap::new();
+        let mut a = Analysis::new();
+        a.grid.leave_songs_to_the_mind(true);
+        // The first sound of all is a song beginning.
+        feed(&tap, &mut a, 1.5, |_| 0.0);
+        feed(&tap, &mut a, 0.5, |t| song(t, 100.0, 220.0, 0.0));
+        assert_eq!(a.form.songs, 1.0);
+        feed(&tap, &mut a, 13.5, |t| song(t + 0.5, 100.0, 220.0, 0.0));
+        // A few seconds of silence may be a pause: the mind hears which.
+        feed(&tap, &mut a, 3.0, |_| 0.0);
+        feed(&tap, &mut a, 14.0, |t| song(t + 14.0, 100.0, 220.0, 0.0));
+        assert_eq!(a.form.songs, 1.0);
+        // Music that goes on at another tempo, with other notes and
+        // another sound, is still told of.
+        feed(&tap, &mut a, 10.0, |t| song(t, 141.0, 311.0, 1.0));
+        assert_eq!(a.form.songs, 2.0);
+        // After a silence too long to be heard through, a song begins
+        // with the first sound.
+        feed(&tap, &mut a, 21.0, |_| 0.0);
+        assert!(a.grid.expects());
+        feed(&tap, &mut a, 0.5, |t| song(t, 100.0, 220.0, 0.0));
+        assert_eq!(a.form.songs, 3.0);
+        assert!(a.form.song_age < 0.6, "told {} s ago", a.form.song_age);
+        // And so it does on the word of whoever plays the music.
+        feed(&tap, &mut a, 14.0, |t| song(t + 0.5, 100.0, 220.0, 0.0));
+        a.expect_song();
+        feed(&tap, &mut a, 0.2, |t| song(t, 141.0, 311.0, 1.0));
+        assert_eq!(a.form.songs, 4.0);
+    }
+
+    #[test]
+    fn played_here_songs_are_told_as_before_there_was_a_mind() {
+        let tap = Tap::new();
+        let mut a = Analysis::new().mindful();
+        a.songs_by_ear(false);
+        feed(&tap, &mut a, 1.5, |_| 0.0);
+        feed(&tap, &mut a, 14.0, |t| song(t, 100.0, 220.0, 0.0));
+        assert_eq!(a.form.songs, 1.0);
+        // What sounds after a silence is another song, by the grid's own
+        // rule: the mind is not asked whether it was only a pause.
+        feed(&tap, &mut a, 3.0, |_| 0.0);
+        feed(&tap, &mut a, 2.0, |t| song(t, 100.0, 220.0, 0.0));
+        assert_eq!(a.form.songs, 2.0);
+        // Heard from elsewhere again, a short silence is left to the mind.
+        a.songs_by_ear(true);
+        feed(&tap, &mut a, 12.0, |t| song(t + 2.0, 100.0, 220.0, 0.0));
+        feed(&tap, &mut a, 3.0, |_| 0.0);
+        feed(&tap, &mut a, 0.5, |t| song(t, 100.0, 220.0, 0.0));
+        assert_eq!(a.form.songs, 2.0);
+    }
+
+    #[test]
+    fn the_mind_begins_again_after_a_long_silence() {
+        let nothing = [0.0; mind::ANSWERS];
+        let tap = Tap::new();
+        let mut a = Analysis::new().mindful();
+        // It is shown nothing until there is sound.
+        feed(&tap, &mut a, 3.0, |_| 0.0);
+        assert_eq!(a.mind().unwrap().answers, nothing);
+        feed(&tap, &mut a, 6.0, |t| song(t, 100.0, 220.0, 0.0));
+        assert_ne!(a.mind().unwrap().answers, nothing);
+        // It hears through a silence of some seconds, and after a longer
+        // one has forgotten what it heard.
+        feed(&tap, &mut a, 18.0, |_| 0.0);
+        assert_ne!(a.mind().unwrap().answers, nothing);
+        feed(&tap, &mut a, 3.0, |_| 0.0);
+        assert_eq!(a.mind().unwrap().answers, nothing);
+        feed(&tap, &mut a, 6.0, |t| song(t, 141.0, 311.0, 1.0));
+        assert_ne!(a.mind().unwrap().answers, nothing);
     }
 
     #[test]

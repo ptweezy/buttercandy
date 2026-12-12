@@ -55,7 +55,15 @@ pub struct Heard {
 pub fn play(track: &Track, fps: f32, known: bool, mut each: impl FnMut(f64, &Analysis)) {
     use super::ahead::{self, Ahead, REACH};
     let tap = Tap::new();
-    let mut a = Analysis::new();
+    // (With the mind, as the app hears a file it plays itself: the mind
+    // is not asked where songs begin. `BUTTERCANDY_MIND=ear` hears as the
+    // app hears music from elsewhere, where it is asked, and
+    // `BUTTERCANDY_MIND=0` without a mind.)
+    let mut a = match std::env::var("BUTTERCANDY_MIND").as_deref() {
+        Ok("0") => Analysis::new(),
+        _ => Analysis::new().mindful(),
+    };
+    a.songs_by_ear(std::env::var("BUTTERCANDY_MIND").as_deref() == Ok("ear"));
     // (As it is set to begin with, unless `BUTTERCANDY_REACT` says how
     // reactive: at 1 every hit counts.)
     a.reactivity = std::env::var("BUTTERCANDY_REACT")

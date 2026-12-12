@@ -14,6 +14,7 @@ use winit::window::{CursorIcon, Fullscreen, Theme, Window, WindowId};
 
 use crate::Opts;
 use crate::audio::analysis::BINS;
+use crate::audio::ear::Ear;
 use crate::audio::{AudioEvent, Engine, Source};
 use crate::gfx::presets::{self, GENRES, PRESETS};
 use crate::gfx::{Gpu, pick_surface_format};
@@ -612,6 +613,8 @@ impl Running {
                 let d = self.engine.duration();
                 if d > 0.0 {
                     self.engine.seek(f as f64 * d);
+                    // (Another place in the same song, and no new one.)
+                    self.stage.analysis.expect_same();
                 }
             }
             Action::SetVolume(v) => self.set_volume(v),
@@ -839,6 +842,10 @@ impl Running {
                     self.settings.show_key = !self.settings.show_key;
                     self.touch_settings();
                 }
+                "e" => {
+                    self.settings.show_ear = !self.settings.show_ear;
+                    self.touch_settings();
+                }
                 "s" => self.snapshot(),
                 "?" | "/" => view.toggle(Popover::Help),
                 "-" | "_" | "=" | "+" => {
@@ -975,6 +982,10 @@ impl Running {
         }
         self.audio_events();
 
+        // (Music from elsewhere is listened to for where its songs begin;
+        // of a file or the demo, the app knows.)
+        let elsewhere = matches!(self.engine.source, Source::System | Source::Mic);
+        self.stage.analysis.songs_by_ear(elsewhere);
         self.stage.analysis.update(self.engine.active_tap(), dt);
         // What the music holds next, when it is played here.
         let a = &self.stage.analysis;
@@ -1036,6 +1047,7 @@ impl Running {
                     a.melody,
                 ]
             },
+            ear: Ear::of(&self.stage.analysis),
             dropping: self.dropping,
             updates: self.updater.is_some(),
             version_note: &self.version_note,

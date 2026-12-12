@@ -1,0 +1,374 @@
+"""Teaches the drum net (src/audio/drums.rs) and writes src/audio/drums.bin.
+
+The net says, for every five milliseconds of sound, how likely it is that a
+kick, a snare or a hi-hat was struck a moment before. It is taught on what
+the app's own analyzer makes of sound whose every hit is known:
+
+- the made-up kits and pieces the project draws at random (src/audio/kit.rs;
+  `write_made_up_lessons` writes them out with their marks);
+- E-GMD: people playing an electronic kit, rendered through 43 kits, with
+  the MIDI of what they played;
+- Slakh2100: whole pieces of music with the MIDI of every part, so the drums
+  are heard as they mostly are in the world, under everything else.
+
+  python teach/teach_drums.py --made-up ~/buttercandy-teach/frames/kit \\
+      --egmd ~/buttercandy-teach/e-gmd/e-gmd-v1.0.0 ~/buttercandy-teach/frames/e-gmd \\
+      --slakh ~/buttercandy-teach/slakh/slakh2100_flac_redux ~/buttercandy-teach/frames/slakh \\
+      --out src/audio/drums.bin
+
+(`write_drum_frames` in src/audio/teach.rs writes the .frames files.)
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import os
+import struct
+import time
+
+import numpy as np
+import torch
+from torch import nn
+
+import midi
+
+# As src/audio/drums.rs and train.rs have them.
+SHORT, LONG, NOISE, LOW = 21, 8, 5, 4
+FRAME = 2 * SHORT + LONG + NOISE + LOW
+FRAMES = 10
+LONG_LAGS, NOISE_LAGS, LOW_LAGS = (0, 1, 2, 4), (0, 1, 2), (0, 2)
+INPUTS = SHORT * (FRAMES + 1) + LONG * len(LONG_LAGS) + NOISE * len(NOISE_LAGS) + LOW * len(LOW_LAGS)
+PACE = 0.005
+DELAY = 0.022
+APART = (0.06, 0.06, 0.04)
+FIRM = 0.4
+NO, YES, EITHER = 0, 1, 2
+# How much more a hit missed costs than one made up: hits are few.
+DEAR = 4.0
+DRUMS = ("kick", "snare", "hat")
+
+# What each MIDI note of a drum part is taken for: which drum, and whether it
+# must be heard (a full hit) or only may be (a side stick, a pedaled hat, a
+# ride: what keeps time in a hat's place). Everything else on a kit (toms,
+# crashes) is neither here nor there: whatever is heard at one is no mistake.
+# The first are general MIDI's; the rest are the Roland kit's own (E-GMD).
+MUST = {35: 0, 36: 0, 38: 1, 40: 1, 39: 1, 42: 2, 46: 2, 22: 2, 26: 2}
+MAY = {37: 1, 44: 2, 51: 2, 59: 2, 53: 2, 54: 2}
+
+
+def read_frames(path: str) -> tuple[np.ndarray, int]:
+    """What the drum net is shown of a piece, [looks, FRAME], and the sample
+    rate it was heard at."""
+    with open(path, "rb") as f:
+        head = f.read(24)
+        assert head[:8] == b"bcframe1", f"{path}: not a frames file"
+        width, count = struct.unpack("<II", head[8:16])
+        (rate,) = struct.unpack("<f", head[20:24])
+        assert width == FRAME
+        frames = np.frombuffer(f.read(), "<f4")
+    return frames[: count * width].reshape(count, width), int(rate)
+
+
+def hop_of(rate: int) -> int:
+    """How many samples the analyzer steps by at a sample rate: as it
+    rounds them (a half goes up: 221 at 44.1 kHz, where Python's own
+    `round` would say 220, and the marks would drift off the hits)."""
+    return int(np.floor(rate * PACE + 0.5))
+
+
+def marks(notes: list[midi.Note], looks: int, rate: int) -> np.ndarray:
+    """What each look should be taken for, drum by drum, given the notes of
+    the drum part: as `marks` in src/audio/train.rs."""
+    out = np.zeros((looks, 3), np.uint8)
+    hop = hop_of(rate)
+
+    def look_of(at: float) -> int:
+        return max(int(np.ceil((at + DELAY) * rate / hop)) - 1, 0)
+
+    def either(c, f: int, before: int, after: int) -> None:
+        out[max(f - before, 0) : f + after + 1, c] = EITHER
+
+    firm = []
+    for note in notes:
+        f = look_of(note.on)
+        if note.pitch in MUST:
+            c = MUST[note.pitch]
+            if note.hard >= FIRM:
+                either(c, f, 1, 1)
+                firm.append((f, c))
+            else:
+                either(c, f, 1, 2)
+        elif note.pitch in MAY:
+            either(MAY[note.pitch], f, 1, 2)
+        else:
+            either(slice(None), f, 1, 2)
+    for f, c in firm:
+        if f < looks:
+            out[f, c] = YES
+    return out
+
+
+class Pieces:
+    """Pieces of music as the net is shown them, with their marks."""
+
+    def __init__(self):
+        self.frames: list[np.ndarray] = []
+        self.marks: list[np.ndarray] = []
+        self.kind: list[str] = []
+        self.rate: list[int] = []
+
+    def add(self, kind: str, frames: np.ndarray, marks: np.ndarray, rate: int) -> None:
+        n = min(len(frames), len(marks))
+        self.frames.append(frames[:n].astype(np.float16))
+        self.marks.append(marks[:n])
+        self.kind.append(kind)
+        self.rate.append(rate)
+
+    def hours(self) -> float:
+        return sum(len(f) for f in self.frames) * PACE / 3600
+
+    def laid_out(self, times: dict[str, int] | None = None) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Every piece end to end, with nothing (as before the sound began)
+        for the first looks of each to look back on; the marks; and which
+        looks are a piece's own (those of a kind in `times`, so many times
+        over: they are then taught on that much more often)."""
+        gap = np.zeros((FRAMES, FRAME), np.float16)
+        frames = np.concatenate([x for f in self.frames for x in (gap, f)])
+        marks = np.concatenate([x for m in self.marks for x in (np.full((FRAMES, 3), EITHER, np.uint8), m)])
+        own, at = [], 0
+        for f, kind in zip(self.frames, self.kind):
+            own += [np.arange(at + FRAMES, at + FRAMES + len(f))] * (times or {}).get(kind, 1)
+            at += FRAMES + len(f)
+        return torch.from_numpy(frames), torch.from_numpy(marks), torch.from_numpy(np.concatenate(own))
+
+
+def shown(frames: torch.Tensor, at: torch.Tensor) -> torch.Tensor:
+    """What the net is shown at looks `at`: as `gather` in drums.rs."""
+    s, l, n = 2 * SHORT, 2 * SHORT + LONG, 2 * SHORT + LONG + NOISE
+    parts = [frames[at - lag, :SHORT] for lag in range(FRAMES)]
+    parts.append(frames[at, SHORT:s])
+    parts += [frames[at - lag, s:l] for lag in LONG_LAGS]
+    parts += [frames[at - lag, l:n] for lag in NOISE_LAGS]
+    parts += [frames[at - lag, n:] for lag in LOW_LAGS]
+    return torch.cat(parts, 1).float()
+
+
+def made_up(pieces: Pieces, held: Pieces, root: str, hold_from: int = 2400) -> None:
+    for name in sorted(os.listdir(root)):
+        if not name.endswith(".frames"):
+            continue
+        frames, rate = read_frames(os.path.join(root, name))
+        with open(os.path.join(root, name[:-7] + ".marks"), "rb") as f:
+            m = np.frombuffer(f.read(), np.uint8).reshape(-1, 3)
+        (held if int(name[:-7]) >= hold_from else pieces).add("made up", frames, m, rate)
+
+
+def egmd(pieces: Pieces, held: Pieces, data: str, frames_root: str) -> None:
+    with open(os.path.join(data, "e-gmd-v1.0.0.csv")) as f:
+        rows = list(csv.DictReader(f))
+    for row in rows:
+        path = os.path.join(frames_root, row["audio_filename"] + ".frames")
+        if not os.path.exists(path):
+            continue
+        try:
+            notes = midi.notes(os.path.join(data, row["midi_filename"]))
+        except (OSError, ValueError, IndexError):
+            continue
+        frames, rate = read_frames(path)
+        to = pieces if row["split"] == "train" else held if row["split"] == "validation" else None
+        if to is not None:
+            to.add("e-gmd", frames, marks(notes, len(frames), rate), rate)
+
+
+def slakh_stems(track: str) -> dict[str, dict[str, str]]:
+    """What a Slakh track's metadata says of each of its parts."""
+    stems: dict[str, dict[str, str]] = {}
+    now = None
+    with open(os.path.join(track, "metadata.yaml")) as f:
+        for line in f:
+            if line.startswith("  S") and line.rstrip().endswith(":"):
+                now = stems.setdefault(line.strip()[:-1], {})
+            elif now is not None and line.startswith("    ") and ":" in line:
+                key, value = line.strip().split(":", 1)
+                now[key] = value.strip()
+            elif not line.startswith(" "):
+                now = None
+    return stems
+
+
+def slakh(pieces: Pieces, held: Pieces, data: str, frames_root: str, limit: int | None) -> None:
+    for split, to in (("train", pieces), ("validation", held)):
+        folder = os.path.join(frames_root, split)
+        if not os.path.isdir(folder):
+            continue
+        for track in sorted(os.listdir(folder))[: limit if split == "train" else (limit or 0) // 8 or None]:
+            path = os.path.join(folder, track, "mix.flac.frames")
+            if not os.path.exists(path):
+                continue
+            notes: list[midi.Note] = []
+            for stem, of in slakh_stems(os.path.join(data, split, track)).items():
+                if of.get("is_drum") == "true" and of.get("audio_rendered") == "true":
+                    try:
+                        notes += midi.notes(os.path.join(data, split, track, "MIDI", stem + ".mid"))
+                    except (OSError, ValueError, IndexError):
+                        pass
+            frames, rate = read_frames(path)
+            to.add("slakh", frames, marks(sorted(notes, key=lambda n: n.on), len(frames), rate), rate)
+
+
+def struck(likely: np.ndarray, c: int, sure: float, rate: int) -> np.ndarray:
+    """When drum `c` was struck (seconds), going by what the net made of each
+    look: as `Drums::hear` tells it."""
+    hop = hop_of(rate)
+    out, last = [], -1e9
+    for f in np.flatnonzero(likely[:, c] >= sure):
+        at = (f + 1) * hop / rate
+        if at - last >= APART[c] - 1e-9:
+            out.append(at)
+            last = at
+    return np.array(out)
+
+
+def score(likely: np.ndarray, m: np.ndarray, c: int, sure: float, rate: int) -> tuple[int, int, int]:
+    """Hits heard, hits there were, and hits told that were none, for drum
+    `c` of one piece. A hit told where the marks say either is no mistake."""
+    hop = hop_of(rate)
+    told = np.round(struck(likely, c, sure, rate) * rate / hop).astype(int) - 1
+    there = np.flatnonzero(m[:, c] == YES)
+    heard = sum(1 for f in there if ((told >= f - 2) & (told <= f + 4)).any())
+    stray = 0
+    for f in told:
+        near = m[max(f - 4, 0) : f + 3, c]
+        if not (near == YES).any() and not (near == EITHER).any():
+            stray += 1
+    return heard, len(there), stray
+
+
+@torch.no_grad()
+def check(net: nn.Module, held: Pieces, mean, dev, device, sure=(0.4, 0.5, 0.6)) -> dict:
+    """How well the drums of the held-back pieces are heard, kind by kind:
+    for each drum, the share of hits heard, of those told the share that
+    were hits, and F (percent), at each of `sure`."""
+    net.eval()
+    sums: dict = {}
+    for frames, m, kind, rate in zip(held.frames, held.marks, held.kind, held.rate):
+        padded = torch.from_numpy(np.concatenate([np.zeros((FRAMES, FRAME), np.float16), frames])).to(device)
+        at = torch.arange(FRAMES, len(padded), device=device)
+        likely = torch.sigmoid(net((shown(padded, at) - mean) / dev)).cpu().numpy()
+        for s in sure:
+            for c in range(3):
+                a = sums.setdefault((kind, s, c), [0, 0, 0])
+                for i, v in enumerate(score(likely, m, c, s, rate)):
+                    a[i] += v
+    out = {}
+    for (kind, s, c), (heard, there, stray) in sums.items():
+        recall = heard / max(there, 1)
+        precision = heard / max(heard + stray, 1)
+        out[(kind, s, c)] = (100 * recall, 100 * precision, 200 * recall * precision / max(recall + precision, 1e-9))
+    return out
+
+
+def written(net: nn.Sequential, mean: torch.Tensor, dev: torch.Tensor) -> bytes:
+    """The net as src/audio/drums.rs reads it, with the scale of its inputs
+    folded into its first layer."""
+    layers = [l for l in net if isinstance(l, nn.Linear)]
+    out = b"bcdrums1" + struct.pack("<I", len(layers))
+    for i, layer in enumerate(layers):
+        w, b = layer.weight.detach().double().cpu(), layer.bias.detach().double().cpu()
+        if i == 0:
+            w = w / dev.double().cpu()
+            b = b - w @ mean.double().cpu()
+        out += struct.pack("<II", w.shape[1], w.shape[0])
+        out += w.float().numpy().astype("<f4").tobytes() + b.float().numpy().astype("<f4").tobytes()
+    return out
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--made-up", help="folder of the made-up pieces' .frames and .marks")
+    ap.add_argument("--egmd", nargs=2, metavar=("SET", "FRAMES"), help="E-GMD, and its .frames")
+    ap.add_argument("--slakh", nargs=2, metavar=("SET", "FRAMES"), help="Slakh2100, and its .frames")
+    ap.add_argument("--slakh-limit", type=int, default=None, help="take only so many Slakh tracks")
+    ap.add_argument("--made-up-times", type=int, default=1, help="how many times over the made-up pieces count")
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--net", default="128,64", help="the sizes of the hidden layers")
+    ap.add_argument("--rounds", type=int, default=8, help="times through the looks")
+    ap.add_argument("--batch", type=int, default=4096)
+    ap.add_argument("--seed", type=int, default=1)
+    args = ap.parse_args()
+
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    torch.manual_seed(args.seed)
+    pieces, held = Pieces(), Pieces()
+    if args.made_up:
+        made_up(pieces, held, os.path.expanduser(args.made_up))
+    if args.egmd:
+        egmd(pieces, held, *map(os.path.expanduser, args.egmd))
+    if args.slakh:
+        slakh(pieces, held, *map(os.path.expanduser, args.slakh), args.slakh_limit)
+    for kind in sorted(set(pieces.kind)):
+        n = [len(f) for f, k in zip(pieces.frames, pieces.kind) if k == kind]
+        k = [len(f) for f, k in zip(held.frames, held.kind) if k == kind]
+        print(f"{kind}: {len(n)} pieces, {sum(n) * PACE / 3600:.1f} hours; {len(k)} kept back, {sum(k) * PACE / 3600:.1f} hours")
+    frames, m, own = pieces.laid_out({"made up": args.made_up_times})
+    yes = [(m[:, c] == YES).sum().item() for c in range(3)]
+    print(f"{len(own)} looks; kicks {yes[0]}, snares {yes[1]}, hats {yes[2]}")
+    # (All of it on the GPU where it fits: picking each batch's looks out
+    # of the pieces is most of the work.)
+    if device.type == "cuda" and frames.numel() * 2 < 0.6 * torch.cuda.mem_get_info()[0]:
+        frames, m, own = frames.to(device), m.to(device), own.to(device)
+
+    # What each input usually reads and how far it strays, so the net is shown
+    # them all on one scale.
+    sample = shown(frames, own[torch.randint(len(own), (200_000,), device=own.device)])
+    mean, dev = sample.mean(0).to(device), sample.std(0).clamp(min=1e-2).to(device)
+
+    sizes = [INPUTS] + [int(n) for n in args.net.split(",")] + [3]
+    layers: list[nn.Module] = []
+    for a, b in zip(sizes, sizes[1:]):
+        layers += [nn.Linear(a, b), nn.ReLU()]
+    net = nn.Sequential(*layers[:-1]).to(device)
+    steps = args.rounds * (len(own) // args.batch)
+    opt = torch.optim.AdamW(net.parameters(), lr=2e-3, weight_decay=1e-5)
+    plan = torch.optim.lr_scheduler.OneCycleLR(opt, 2e-3, total_steps=steps, pct_start=0.03)
+    began, best = time.time(), -1.0
+    step = 0
+    for round in range(args.rounds):
+        net.train()
+        order = own[torch.randperm(len(own), device=own.device)]
+        lately = []
+        for k in range(len(own) // args.batch):
+            at = order[k * args.batch : (k + 1) * args.batch]
+            x = ((shown(frames, at).to(device, non_blocking=True)) - mean) / dev
+            want = m[at].to(device)
+            out = net(x)
+            weight = torch.where(want == YES, DEAR, 1.0) * (want != EITHER)
+            loss = (nn.functional.binary_cross_entropy_with_logits(out, (want == YES).float(), reduction="none") * weight).sum() / len(at)
+            opt.zero_grad(set_to_none=True)
+            loss.backward()
+            opt.step()
+            plan.step()
+            lately.append(loss.item())
+            step += 1
+        scores = check(net, held, mean, dev, device)
+        print(f"round {round + 1}  {time.time() - began:.0f} s  wrong by {np.mean(lately):.4f} a look")
+        total = []
+        for kind in sorted({k[0] for k in scores}):
+            row = [f"  {kind:8}"]
+            for c, drum in enumerate(DRUMS):
+                r, p, f = scores[(kind, 0.5, c)]
+                row.append(f"{drum} {r:3.0f}/{p:3.0f} F {f:4.1f}")
+                total.append(f)
+            best_sure = max((0.4, 0.5, 0.6), key=lambda s: sum(scores[(kind, s, c)][2] for c in range(3)))
+            row.append(f"(best when {best_sure} sure: " + " ".join(f"{scores[(kind, best_sure, c)][2]:.1f}" for c in range(3)) + ")")
+            print("  ".join(row))
+        if np.mean(total) > best:
+            best = float(np.mean(total))
+            with open(os.path.expanduser(args.out), "wb") as f:
+                f.write(written(net, mean, dev))
+            print(f"  written to {args.out} (mean F {best:.1f})")
+
+
+if __name__ == "__main__":
+    main()

@@ -38,6 +38,7 @@ use std::sync::Mutex;
 
 use super::analysis::{Analysis, PACE};
 use super::band::{RATE, Track, Truth};
+use super::feel::{Feel, Kind};
 use super::form::Form;
 use super::grid::{Grid, Told};
 use super::judge::{self, Onsets};
@@ -296,7 +297,7 @@ fn real_drums() {
 
 /// The Ballroom recordings, style by style: each one's name, where it is
 /// and where its beats are marked.
-fn ballroom() -> Vec<(&'static str, String, PathBuf, PathBuf)> {
+pub fn ballroom() -> Vec<(&'static str, String, PathBuf, PathBuf)> {
     let root = root();
     let Ok(styles) = std::fs::read_dir(root.join("ballroom/unpacked/BallroomData")) else {
         return Vec::new();
@@ -583,7 +584,7 @@ fn beats_row(name: &str, of: &[&Kept]) {
 /// styles wanted.
 /// The RWC popular songs: each one's name, where it is, and where its
 /// beats, its sections and its melody are marked.
-fn rwc() -> Vec<(String, PathBuf, [PathBuf; 3])> {
+pub fn rwc() -> Vec<(String, PathBuf, [PathBuf; 3])> {
     let root = root();
     let marks = root.join("rwc-annotations/01_annotations_preprocessed");
     let mut found = Vec::new();
@@ -1022,6 +1023,64 @@ fn form_evidence() {
             row += &format!(" {:5.1}% ({:4.1}%)    |", 100.0 * found / all, 100.0 * chance / all);
         }
         println!("{row}");
+    }
+}
+
+/// What kind of beat each of the Ballroom recordings is said to have,
+/// style by style: at the end of each excerpt, how many are told as four
+/// on the floor, as a backbeat, as a broken beat, as no drums, and of
+/// none. (Dance-band recordings, most of them with light drums: a samba
+/// has the most kicks on the beat, a waltz the least drumming.)
+#[test]
+#[ignore = "needs the recordings; prints a table"]
+fn real_feels() {
+    let held = std::env::var("BUTTERCANDY_HELD").is_ok() as usize;
+    let pieces = ballroom();
+    if pieces.is_empty() {
+        println!("ballroom: not there (looked in {})", root().display());
+        return;
+    }
+    let heard = all_told("ballroom.told", &pieces, |(_, name, audio, _)| {
+        player::decode(audio, RATE).unwrap_or_else(|e| panic!("{name}: {e}"))
+    });
+    let work: Vec<_> = pieces
+        .iter()
+        .zip(&heard)
+        .enumerate()
+        .filter(|(i, _)| i % 2 == held)
+        .map(|(_, w)| w)
+        .collect();
+    let found = each(&work, |(_, told)| {
+        let mut grid = Grid::new();
+        let mut feel = Feel::new();
+        for hop in told.iter() {
+            grid.tell(hop, PACE as f32);
+            let hits = [hop.kick, hop.snare, hop.hat, hop.note].map(|h| h.is_some());
+            feel.update(grid.heard(), hits, hop.live);
+        }
+        feel.kind(grid.lock)
+    });
+    println!("style             pieces | four on the floor  backbeat  broken  no drums  unsure");
+    let mut styles: Vec<&str> = work.iter().map(|w| w.0.0).collect();
+    styles.dedup();
+    for style in styles {
+        let of: Vec<_> = work
+            .iter()
+            .zip(&found)
+            .filter(|(w, _)| w.0.0 == style)
+            .map(|(_, f)| f)
+            .collect();
+        let n = of.len().max(1) as f64;
+        let share = |kind: Kind| 100.0 * of.iter().filter(|f| ***f == kind).count() as f64 / n;
+        println!(
+            "{style:18} {:5} | {:16.0}% {:8.0}% {:6.0}% {:8.0}% {:6.0}%",
+            of.len(),
+            share(Kind::FourOnTheFloor),
+            share(Kind::Backbeat),
+            share(Kind::Broken),
+            share(Kind::NoDrums),
+            share(Kind::Unsure),
+        );
     }
 }
 

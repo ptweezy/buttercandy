@@ -202,16 +202,71 @@ published:
   International Conference on Digital Audio Effects (DAFx-13), Maynooth
   (2013), taken partial by partial rather than band by band.
 - **Hearing the snare and the hi-hats** (`src/audio/drums.rs`). A small
-  net, written and taught here (`src/audio/train.rs`), says from the last
-  twentieth of a second of the sound which drum was struck. It was taught
-  only on drums and music that this project makes up (`src/audio/kit.rs`),
-  and on no recording. Its weights were found with the Adam rule of
-  D. P. Kingma and J. Ba, "Adam: a method for stochastic optimization",
-  International Conference on Learning Representations (2015).
+  net, written here, says from the last twentieth of a second of the sound
+  which drum was struck. It was taught by `teach/teach_drums.py` on drums
+  and music that this project makes up (`src/audio/kit.rs`) and on the
+  sets named under "What the nets were taught on", with the AdamW rule on
+  the one-cycle schedule (both cited for the mind, below).
+  `teach_the_drums` in `src/audio/train.rs` teaches it on the made-up
+  drums alone, with the Adam rule of D. P. Kingma and J. Ba, "Adam: a
+  method for stochastic optimization", International Conference on
+  Learning Representations (2015).
+- **Weighing up the song** (`src/audio/mind.rs`). A second small net,
+  written here and taught by the scripts in `teach/`, is shown the last
+  second of the music twice a second and says whether another song has
+  begun, whether this one is ending, how far through it is, whether it is
+  about to lift, and which kinds of instrument are playing. What it keeps
+  from one second to the next is held in a gated recurrent unit, after
+  K. Cho, B. van Merriënboer, C. Gulcehre, D. Bahdanau, F. Bougares,
+  H. Schwenk and Y. Bengio, "Learning phrase representations using RNN
+  encoder-decoder for statistical machine translation", Proceedings of the
+  Conference on Empirical Methods in Natural Language Processing (2014),
+  1724-1734. It was taught with batch normalization (S. Ioffe and
+  C. Szegedy, "Batch normalization: accelerating deep network training by
+  reducing internal covariate shift", Proceedings of the 32nd
+  International Conference on Machine Learning (2015), 448-456), which is
+  folded into the weights; dropout (N. Srivastava, G. Hinton,
+  A. Krizhevsky, I. Sutskever and R. Salakhutdinov, "Dropout: a simple way
+  to prevent neural networks from overfitting", Journal of Machine Learning
+  Research 15 (2014), 1929-1958); and the AdamW rule (I. Loshchilov and
+  F. Hutter, "Decoupled weight decay regularization", International
+  Conference on Learning Representations (2019)) on the one-cycle schedule
+  of L. N. Smith and N. Topin, "Super-convergence: very fast training of
+  neural networks using large learning rates", Artificial Intelligence and
+  Machine Learning for Multi-Domain Operations Applications, SPIE 11006
+  (2019). The teaching runs on PyTorch, which is not part of buttercandy.
 - **The test band** (`src/audio/band.rs`), which the analyzer is scored
   against, plucks its strings as in K. Karplus and A. Strong, "Digital
   synthesis of plucked-string and drum timbres", Computer Music Journal 7
   (1983), no. 2, 43-55.
+
+## What the nets were taught on
+
+Only a net's weights are in this repository and in buttercandy: none of
+the music it was taught on is.
+
+- **The drum net** (`src/audio/drums.bin`) was taught on drums and music
+  that this project makes up; on **E-GMD**, the Expanded Groove MIDI
+  Dataset: L. Callender, C. Hawthorne and J. Engel, "Improving perceptual
+  quality of drum transcription with the Expanded Groove MIDI Dataset",
+  arXiv:2004.00188 (2020), used under the Creative Commons Attribution 4.0
+  International License (<https://creativecommons.org/licenses/by/4.0/>);
+  and on Slakh2100 (below), for drums as they are heard under a whole
+  band.
+- **The mind** (`src/audio/mind.bin`) was taught on the owner's own
+  collection of music, played one song after another in every way a song
+  follows a song, and on **Slakh2100**: E. Manilow, G. Wichern,
+  P. Seetharaman and J. Le Roux, "Cutting music source separation some
+  Slakh: a dataset to study the impact of training data quality and
+  quantity", IEEE Workshop on Applications of Signal Processing to Audio
+  and Acoustics (WASPAA), New Paltz (2019), used under the Creative Commons
+  Attribution 4.0 International License
+  (<https://creativecommons.org/licenses/by/4.0/>). Slakh2100 renders
+  pieces of the Lakh MIDI Dataset (C. Raffel, "Learning-based methods for
+  comparing sequences, with applications to audio-to-MIDI alignment and
+  matching", PhD thesis, Columbia University (2016)), also under that
+  license, and says of every piece which instruments play when: that is
+  where the mind learned who is playing.
 
 ## Recordings the analyzer is measured against
 

@@ -91,6 +91,10 @@ pub struct Form {
     /// when one does: grid.rs.)
     pub songs: f32,
     pub song_age: f32,
+    /// For how long this song has been playing, and this part of it, in
+    /// seconds (as far as it goes: for whoever puts it in words).
+    pub song_for: f32,
+    pub part_for: f32,
     /// The beat under way: which it is, its sums so far, and over how
     /// many hops of sound.
     beat: i64,
@@ -140,6 +144,8 @@ impl Form {
             drop_in: AGE_CAP,
             songs: 0.0,
             song_age: AGE_CAP,
+            song_for: 0.0,
+            part_for: 0.0,
             beat: i64::MIN,
             sum: [0.0; SUMS],
             hops: 0.0,
@@ -198,6 +204,10 @@ impl Form {
         self.age = (self.age + dt).min(AGE_CAP);
         self.drop_age = (self.drop_age + dt).min(AGE_CAP);
         self.song_age = (self.song_age + dt).min(AGE_CAP);
+        if live {
+            self.song_for += dt;
+            self.part_for += dt;
+        }
         self.clock = beats;
         let beat = beats.floor() as i64;
         if beat != self.beat {
@@ -232,6 +242,7 @@ impl Form {
     pub fn begin_song(&mut self) {
         self.songs += 1.0;
         self.song_age = 0.0;
+        (self.song_for, self.part_for) = (0.0, 0.0);
         self.part = 0;
         self.parts.clear();
         self.filled = 0;
@@ -388,6 +399,7 @@ impl Form {
         };
         self.changes += 1.0;
         self.age = 0.0;
+        self.part_for = 0.0;
         self.since = 0;
     }
 

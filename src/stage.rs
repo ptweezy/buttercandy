@@ -23,7 +23,7 @@ pub struct Stage {
 impl Stage {
     pub fn new(gpu: &Gpu, format: wgpu::TextureFormat, size: (u32, u32), preset: usize, palette: usize) -> Self {
         Self {
-            analysis: Analysis::new(),
+            analysis: Analysis::new().mindful(),
             renderer: Renderer::new(gpu, format, size.0, size.1, preset, &PALETTES[palette]),
             ui: Ui::new(&gpu.device, &gpu.queue),
             ui_renderer: UiRenderer::new(gpu, format),

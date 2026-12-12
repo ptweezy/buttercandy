@@ -95,6 +95,10 @@ const REACH: [f32; 6] = [1.0, 1.0, 1.0, 0.75, 0.5, 0.25];
 /// to be heard afresh: it may be another song.
 const HUSH: f32 = 0.01;
 const LET_GO: f32 = 1.0;
+/// How long a silence, in seconds, makes whatever follows it another song
+/// even where the telling of songs is left to the mind: the mind hears
+/// through shorter ones only (`FORGET` in analysis.rs).
+const FORGOTTEN: f32 = 20.0;
 /// How many of the newest samples are asked whether the music still goes
 /// at the clock's tempo, and the longest lag they are asked about.
 const RECENT: usize = 400;
@@ -133,6 +137,12 @@ const FIRM_FOR: f32 = 8.0;
 /// longer than that: what changes so soon after one began is its intro
 /// giving way).
 const LASTS: f64 = 20.0;
+/// A song the mind tells of is one the grid has told of itself if that
+/// was within this many seconds; and how much of the newest sound is the
+/// new song's when the mind tells of it, in samples (the mind is sure a
+/// second or two into a song).
+const HEARD: f64 = 10.0;
+const SINCE: usize = 150;
 /// For how long a tempo gone over to just after beginning again is held
 /// loosely, in seconds.
 const LOOSE: f32 = 3.0;
@@ -401,6 +411,15 @@ pub struct Grid {
     /// after a silence is the same song going on.
     songs: u32,
     same: bool,
+    /// Whether whoever plays the music has said that what sounds next is
+    /// another song (a file was loaded).
+    awaited: bool,
+    /// Whether music that goes on at another tempo, with another sound,
+    /// is told of as a song (also where the rest is left to the mind).
+    by_tempo: bool,
+    /// Whether the grid tells of songs by its own rules (a silence, music
+    /// at another tempo): it does unless that is left to the mind.
+    own: bool,
     /// When the last song was told, by the grid's own time.
     told_at: f64,
     /// How many times the grid has begun again, and when each song was
@@ -518,6 +537,9 @@ impl Grid {
             other_for: 0.0,
             songs: 0,
             same: false,
+            awaited: false,
+            by_tempo: true,
+            own: true,
             told_at: f64::NEG_INFINITY,
             #[cfg(test)]
             begun: 0,
@@ -661,8 +683,12 @@ impl Grid {
         } else {
             if self.quiet >= LET_GO {
                 // It is taken for another song, unless whoever plays the
-                // music has said that the same one goes on.
-                if !self.same {
+                // music has said that the same one goes on. (Where songs
+                // are left to the mind, only on the player's word, at the
+                // first sound of all, and after a silence too long to be
+                // heard through: a shorter one may be a pause, and the
+                // mind hears which.)
+                if !self.same && (self.own || self.awaited || self.songs == 0 || self.quiet >= FORGOTTEN) {
                     self.told_song();
                 }
                 // (For the time it may still be the same song: its tempo and its bars
@@ -679,6 +705,7 @@ impl Grid {
                 }
             }
             self.same = false;
+            self.awaited = false;
             self.quiet = 0.0;
         }
         let (t0, v0, l0) = self.last;
@@ -874,6 +901,33 @@ impl Grid {
     pub fn expect_another(&mut self) {
         self.quiet = self.quiet.max(LET_GO);
         self.same = false;
+        self.awaited = true;
+    }
+
+    /// Leave to the mind (mind.rs), which hears a change of song in the
+    /// sound itself, whether what follows a silence is another song: a
+    /// silence may be a pause. The grid then tells of a song on the word
+    /// of whoever plays the music, at the first sound of all, after a
+    /// silence too long to be heard through, and, as before, where the
+    /// music goes on at another tempo with another sound: measured, the
+    /// mind and that rule together tell of far more of the songs skipped
+    /// and cut to than either alone. (It still hears afresh after any
+    /// silence.)
+    pub fn leave_songs_to_the_mind(&mut self, leave: bool) {
+        self.own = !leave;
+    }
+
+    /// Tell of songs by the grid's own rules as well as on the mind's word.
+    #[cfg(test)]
+    pub fn tell_songs_too(&mut self) {
+        self.own = true;
+    }
+
+    /// Tell of no song where the music goes on at another tempo (to
+    /// measure the mind alone).
+    #[cfg(test)]
+    pub fn tell_by_tempo(&mut self, tell: bool) {
+        self.by_tempo = tell;
     }
 
     /// Or that what sounds next, after the silence there is now, is the
@@ -888,6 +942,20 @@ impl Grid {
     /// would not have what they planned land on a song's first sound.
     pub fn expects(&self) -> bool {
         self.quiet >= LET_GO && !self.same
+    }
+
+    /// Another song has begun a moment ago, with no silence before it:
+    /// so says the mind (mind.rs), which hears a change of song in the
+    /// sound itself. It is counted, unless a song was told in the last
+    /// `HEARD` seconds (the same one, told here by the silence before it or
+    /// by its tempo), and the music is heard afresh from about where the
+    /// song began, as after a change of tempo.
+    pub fn another_song(&mut self) {
+        if self.time - self.told_at < HEARD {
+            return;
+        }
+        self.told_song();
+        self.begin_again(SINCE);
     }
 
     /// Whether the period `at` is a simple multiple of the clock's.
@@ -1119,7 +1187,7 @@ impl Grid {
             if !self.related(at) && most > PLAINLY * mean && own < ABSENT * most {
                 self.other_for += EVERY;
                 if self.other_for >= OTHER {
-                    if self.time - self.told_at >= LASTS && self.another(n) {
+                    if self.by_tempo && self.time - self.told_at >= LASTS && self.another(n) {
                         self.told_song();
                     }
                     self.begin_again(RECENT);

@@ -10,6 +10,7 @@ use crate::audio::Source;
 use crate::audio::ahead::{self, Ahead};
 use crate::audio::analysis::BINS;
 use crate::audio::demo::DemoSynth;
+use crate::audio::ear::Ear;
 use crate::audio::ring::Tap;
 use crate::gfx::Gpu;
 use crate::gfx::presets::{self, PRESETS};
@@ -103,6 +104,14 @@ fn take(
     let (w, h) = o.size;
     let mut stage = Stage::new(gpu, FRAME_FORMAT, (w, h), preset, pal);
     stage.analysis.reactivity = o.reactivity.unwrap_or(Settings::default().reactivity);
+    // (What is drawn to here is a file or the demo, as when the app plays
+    // one itself.)
+    stage.analysis.songs_by_ear(false);
+    // (And the app says so when it starts one: for the readout, which
+    // counts the songs. Other pictures are drawn as they always were.)
+    if o.ui == "ear" {
+        stage.analysis.expect_song();
+    }
     if let Some(body) = body {
         stage.renderer.load_preset(gpu, preset, body)?;
     }
@@ -139,7 +148,8 @@ fn take(
     };
     let settings = Settings {
         show_fps: state == "settings",
-        show_key: state == "key",
+        show_key: state == "key" || state == "ear",
+        show_ear: state == "ear",
         ..Default::default()
     };
     stage.view.pin = true;
@@ -268,6 +278,7 @@ fn take(
                         a.melody,
                     ]
                 },
+                ear: Ear::of(&stage.analysis),
                 dropping: state == "drop",
                 // As a release build shows them.
                 updates: true,

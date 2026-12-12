@@ -1,0 +1,259 @@
+//! What the nets that weigh up a song are shown of it (mind.rs): the sound
+//! summed up twenty times a second.
+//!
+//! The analyzer hears the music every five milliseconds, which is what a
+//! drum hit needs and far more than a song does. What tells one song from
+//! another, a verse from an ending, or a singer from a guitar, is in how
+//! the sound is spread over the spectrum and how that moves over seconds.
+//! So every ten hops are summed up as one look: how much sound there was
+//! in each of 64 bands (spaced as the ear hears pitch), in each of the
+//! twelve notes of the scale, how much of it was new in each of the
+//! grid's five bands, how hard each drum and the tune were struck, and a
+//! handful of what the analyzer made of it all.
+//!
+//! Everything in a look is on a plain scale (power, or amplitude) and of
+//! that twentieth of a second alone, so that two songs' looks can be laid
+//! end to end, or one faded into the other, as the songs themselves could
+//! be: that is how the nets are taught what a change of song looks like.
+
+/// How many hops of the analyzer go into one look, and so how many looks
+/// there are to a second (the analyzer's pace is five milliseconds).
+pub const EVERY: usize = 10;
+pub const A_SECOND: usize = 20;
+
+/// The bands the spectrum is summed in, and the range they cover, Hz.
+pub const BANDS: usize = 64;
+const SPAN_HZ: (f32, f32) = (30.0, 15_000.0);
+
+/// What a look holds, in order: the bands' power, the twelve pitch
+/// classes (amplitude), the new sound in the grid's five bands
+/// (amplitude), the hardest hit of the kick, the snare, the hats and the
+/// tune (0 for none), and eight measures of the analyzer's (see `Heard`).
+pub const CLASSES: usize = BANDS;
+pub const FLUX: usize = CLASSES + 12;
+pub const HITS: usize = FLUX + 5;
+pub const MEASURES: usize = HITS + 4;
+pub const WIDTH: usize = MEASURES + 8;
+
+pub type Look = [f32; WIDTH];
+
+/// What the analyzer says of one hop.
+pub struct Heard<'a> {
+    /// The spectrum (amplitudes), and how many Hz apart its bins are.
+    pub mags: &'a [f32],
+    pub bin_hz: f32,
+    pub classes: &'a [f32; 12],
+    pub flux: &'a [f32; 5],
+    /// The kick, the snare, the hats and the tune: how hard, where one
+    /// was told at this hop.
+    pub hits: [f32; 4],
+    /// The bass line, the tune and all that is pitched (each 0..1), how
+    /// clearly there is a key, how wide the sound is and where between
+    /// the speakers it sits, whether it is stereo at all, and the bass
+    /// note's pitch (a MIDI number; 0 for none).
+    pub measures: [f32; 8],
+}
+
+/// A pitch as the ear spaces them: equal steps are equal distances along
+/// the inner ear (the mel scale).
+fn mel(hz: f32) -> f32 {
+    2595.0 * (1.0 + hz / 700.0).log10()
+}
+
+fn hz(mel: f32) -> f32 {
+    700.0 * (10f32.powf(mel / 2595.0) - 1.0)
+}
+
+/// Sums hops into looks.
+pub struct Looker {
+    /// Each band: its first bin, and how much each bin from there on
+    /// counts (a triangle, peaking at the band's middle).
+    bands: Vec<(usize, Vec<f32>)>,
+    /// The spectrum the bands were laid out for.
+    laid: (usize, f32),
+    sum: Look,
+    hops: usize,
+}
+
+impl Looker {
+    pub fn new() -> Self {
+        Self {
+            bands: Vec::new(),
+            laid: (0, 0.0),
+            sum: [0.0; WIDTH],
+            hops: 0,
+        }
+    }
+
+    fn lay_out(&mut self, bins: usize, bin_hz: f32) {
+        self.laid = (bins, bin_hz);
+        let (lo, hi) = (mel(SPAN_HZ.0), mel(SPAN_HZ.1));
+        let edge = |i: usize| hz(lo + (hi - lo) * i as f32 / (BANDS + 1) as f32) / bin_hz;
+        self.bands = (0..BANDS)
+            .map(|b| {
+                let (from, peak, to) = (edge(b), edge(b + 1), edge(b + 2));
+                let first = (from.ceil() as usize).max(1);
+                let weights: Vec<f32> = (first..bins)
+                    .map(|k| k as f32)
+                    .take_while(|&k| k < to)
+                    .map(|k| {
+                        if k <= peak {
+                            (k - from) / (peak - from)
+                        } else {
+                            (to - k) / (to - peak)
+                        }
+                    })
+                    .collect();
+                // (Made to add up to what a triangle of that width holds,
+                // however few bins it is laid over: steady noise then
+                // reads the same at any sample rate.)
+                let all: f32 = weights.iter().sum();
+                let fair = 0.5 * (to - from);
+                (first, weights.iter().map(|w| w * fair / all.max(1e-6)).collect())
+            })
+            .collect();
+    }
+
+    /// Take in one hop. Every `EVERY` of them, the look they add up to.
+    pub fn hear(&mut self, heard: &Heard) -> Option<Look> {
+        if self.laid != (heard.mags.len(), heard.bin_hz) {
+            self.lay_out(heard.mags.len(), heard.bin_hz);
+            (self.sum, self.hops) = ([0.0; WIDTH], 0);
+        }
+        for (sum, (first, weights)) in self.sum.iter_mut().zip(&self.bands) {
+            *sum += weights
+                .iter()
+                .zip(&heard.mags[*first..])
+                .map(|(w, m)| w * m * m)
+                .sum::<f32>();
+        }
+        for (sum, class) in self.sum[CLASSES..].iter_mut().zip(heard.classes) {
+            *sum += class;
+        }
+        // (New sound is told as an amplitude: summed as power, like the
+        // bands, and given back as an amplitude.)
+        for (sum, flux) in self.sum[FLUX..].iter_mut().zip(heard.flux) {
+            *sum += flux * flux;
+        }
+        for (hardest, hit) in self.sum[HITS..].iter_mut().zip(heard.hits) {
+            *hardest = hardest.max(hit);
+        }
+        for (sum, measure) in self.sum[MEASURES..].iter_mut().zip(heard.measures) {
+            *sum += measure;
+        }
+        // (The bass note is the last one heard, not a mean of pitches.)
+        self.sum[WIDTH - 1] = heard.measures[7];
+        self.hops += 1;
+        if self.hops < EVERY {
+            return None;
+        }
+        let mut look = std::mem::replace(&mut self.sum, [0.0; WIDTH]);
+        self.hops = 0;
+        let each = 1.0 / EVERY as f32;
+        for sum in &mut look[..FLUX] {
+            *sum *= each;
+        }
+        for sum in &mut look[FLUX..HITS] {
+            *sum = (*sum * each).sqrt();
+        }
+        for sum in &mut look[MEASURES..WIDTH - 1] {
+            *sum *= each;
+        }
+        Some(look)
+    }
+}
+
+impl Default for Looker {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn heard<'a>(mags: &'a [f32], classes: &'a [f32; 12], flux: &'a [f32; 5]) -> Heard<'a> {
+        Heard {
+            mags,
+            bin_hz: 48_000.0 / 4096.0,
+            classes,
+            flux,
+            hits: [0.0; 4],
+            measures: [0.0; 8],
+        }
+    }
+
+    #[test]
+    fn a_look_is_ten_hops_and_a_tone_stands_in_its_band() {
+        let mut looker = Looker::new();
+        let mut mags = vec![0.0f32; 2048];
+        // A tone at 1 kHz, as the spectrum has one: three bins.
+        let k = (1000.0 / (48_000.0 / 4096.0)) as usize;
+        (mags[k - 1], mags[k], mags[k + 1]) = (0.5, 1.0, 0.5);
+        let (classes, flux) = ([0.0; 12], [0.0; 5]);
+        for _ in 0..EVERY - 1 {
+            assert!(looker.hear(&heard(&mags, &classes, &flux)).is_none());
+        }
+        let look = looker.hear(&heard(&mags, &classes, &flux)).expect("a look");
+        let loudest = (0..BANDS).max_by(|&a, &b| look[a].total_cmp(&look[b])).unwrap();
+        let middle = hz(mel(SPAN_HZ.0) + (mel(SPAN_HZ.1) - mel(SPAN_HZ.0)) * (loudest + 1) as f32 / (BANDS + 1) as f32);
+        assert!(
+            (middle / 1000.0).log2().abs() < 0.1,
+            "the loudest band is at {middle} Hz"
+        );
+        // All of its power is in the bands, and next to none far from it.
+        let all: f32 = look[..BANDS].iter().sum();
+        assert!((all / 1.5 - 1.0).abs() < 0.25, "the bands hold {all} of 1.5");
+        assert!(look[0] < 1e-6 && look[BANDS - 1] < 1e-6);
+    }
+
+    #[test]
+    fn steady_noise_reads_alike_in_every_band_at_any_rate() {
+        // The same noise heard at 48 kHz and at 44.1 kHz (bins of another
+        // width): each band holds the power of its own width in Hz.
+        let level = |rate: f32| -> Look {
+            let mut looker = Looker::new();
+            let bin_hz = rate / 4096.0;
+            // (A flat spectrum of the same density: power per Hz.)
+            let mags = vec![(bin_hz / 10.0).sqrt(); 2048];
+            let (classes, flux) = ([0.0; 12], [0.0; 5]);
+            let mut look = None;
+            for _ in 0..EVERY {
+                look = looker.hear(&Heard {
+                    bin_hz,
+                    ..heard(&mags, &classes, &flux)
+                });
+            }
+            look.expect("a look")
+        };
+        let (a, b) = (level(48_000.0), level(44_100.0));
+        for band in 0..BANDS {
+            assert!(
+                (a[band] / b[band]).ln().abs() < 0.15,
+                "band {band}: {} against {}",
+                a[band],
+                b[band]
+            );
+        }
+    }
+
+    #[test]
+    fn hits_are_the_hardest_and_new_sound_adds_as_power() {
+        let mut looker = Looker::new();
+        let mags = vec![0.0f32; 2048];
+        let classes = [0.0; 12];
+        let mut look = None;
+        for hop in 0..EVERY {
+            let flux = [if hop < 2 { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0, 0.0];
+            let mut h = heard(&mags, &classes, &flux);
+            h.hits[1] = [0.0, 0.4, 0.9, 0.0][hop % 4];
+            h.measures[7] = 40.0 + hop as f32;
+            look = looker.hear(&h);
+        }
+        let look = look.expect("a look");
+        assert_eq!(look[HITS + 1], 0.9);
+        assert!((look[FLUX] - (2.0f32 / EVERY as f32).sqrt()).abs() < 1e-6);
+        assert_eq!(look[WIDTH - 1], 49.0);
+    }
+}

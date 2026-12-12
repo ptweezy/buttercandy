@@ -37,7 +37,6 @@ impl Chord {
     }
 
     /// Its name, as a musician writes it: "C", "F#m".
-    #[cfg(test)]
     pub fn name(self) -> String {
         const NAMES: [&str; 12] = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"];
         format!(
