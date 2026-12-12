@@ -3,8 +3,8 @@
 Ear candy for your eyes: a modern music visualizer in the spirit of the old Windows
 Media Player visualizations
 
-**Download for Windows ([x64][windows-amd64] · [ARM64][windows-arm64]),
-macOS ([universal][macos]) or Linux ([x64][linux-amd64] · [ARM64][linux-arm64]).**
+**Download for Windows ([x64][windows-amd64] · [arm64][windows-arm64]),
+macOS ([universal][macos]) or Linux ([x64][linux-amd64] · [arm64][linux-arm64]).**
 Setup steps are under [Installing](#installing).
 
 ![The landing screen](docs/hero.jpg)

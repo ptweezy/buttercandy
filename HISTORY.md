@@ -1,5 +1,9 @@
 # History
 
+## 1.0.4
+
+- When the system will not let the window be drawn to, as Windows can for a while after it opens, buttercandy no longer stops without a word. The window stays open, says in its title that it is waiting for the display, and the picture starts as soon as it can.
+
 ## 1.0.3
 
 - A fifth genre, Collaboration, for presets made with friends, each named for its friend.

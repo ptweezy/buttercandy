@@ -41,6 +41,11 @@ struct Running {
     window: Arc<Window>,
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
+    /// Whether the surface took its configuration, and so can be drawn to.
+    /// While the system refuses one, the window stays open and draws nothing.
+    surface_ready: bool,
+    /// When a surface that is not ready is next asked to take one.
+    surface_retry: Instant,
     gpu: Gpu,
     stage: Stage,
     engine: Engine,
@@ -120,6 +125,32 @@ fn display_hz(window: &Window) -> Option<u32> {
     Some((mhz + 500) / 1000).filter(|hz| *hz > 0)
 }
 
+const TITLE: &str = "buttercandy";
+/// The title of a window that cannot be drawn to: all it has left to say so.
+const TITLE_WAITING: &str = "buttercandy: waiting for the display";
+/// How often a window that cannot be drawn to asks again.
+const SURFACE_RETRY: Duration = Duration::from_millis(500);
+
+/// Give the surface its size and format, or say why the system refused.
+/// It can: Windows has been seen to make no swap chain for a new window
+/// (DXGI's "not currently available", on a virtual machine). wgpu ends the
+/// program over an error nobody catches. Caught here, a refusal only leaves
+/// the surface without a configuration, to be asked for again later; until
+/// then it has no texture to give, and asking for one is an error too.
+fn configure_surface(
+    surface: &wgpu::Surface,
+    device: &wgpu::Device,
+    config: &wgpu::SurfaceConfiguration,
+) -> Result<(), String> {
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    surface.configure(device, config);
+    match pollster::block_on(scope.pop()) {
+        None => Ok(()),
+        // wgpu spreads an error over several lines; the log wants one.
+        Some(err) => Err(err.to_string().split_whitespace().collect::<Vec<_>>().join(" ")),
+    }
+}
+
 impl Running {
     fn new(event_loop: &ActiveEventLoop, opts: &Opts, proxy: &EventLoopProxy<UserEvent>) -> Result<Self, String> {
         let mut settings = Settings::load();
@@ -141,7 +172,7 @@ impl Running {
         }
 
         let attrs = Window::default_attributes()
-            .with_title("buttercandy")
+            .with_title(TITLE)
             .with_inner_size(LogicalSize::new(1280.0, 760.0))
             .with_min_inner_size(LogicalSize::new(780.0, 520.0))
             .with_theme(Some(Theme::Dark))
@@ -170,7 +201,14 @@ impl Running {
         if opts.window_shot.is_some() && caps.usages.contains(wgpu::TextureUsages::COPY_SRC) {
             config.usage |= wgpu::TextureUsages::COPY_SRC;
         }
-        surface.configure(&gpu.device, &config);
+        let surface_ready = match configure_surface(&surface, &gpu.device, &config) {
+            Ok(()) => true,
+            Err(e) => {
+                log::warn!("the window cannot be drawn to yet ({e}); it stays open and asks again");
+                window.set_title(TITLE_WAITING);
+                false
+            }
+        };
         log::info!(
             "window {}x{} px at scale {:.2}, surface {:?}, {:?}",
             config.width,
@@ -211,6 +249,8 @@ impl Running {
             window,
             surface,
             config,
+            surface_ready,
+            surface_retry: Instant::now() + SURFACE_RETRY,
             gpu,
             stage,
             engine,
@@ -821,8 +861,31 @@ impl Running {
         }
         self.config.width = width;
         self.config.height = height;
-        self.surface.configure(&self.gpu.device, &self.config);
+        self.configure();
         self.stage.renderer.resize(&self.gpu, width, height);
+    }
+
+    /// Have the surface take `self.config`. A refusal is not the end: the
+    /// window stays open, says so in its title, and `frame` asks again.
+    fn configure(&mut self) {
+        let was_ready = self.surface_ready;
+        match configure_surface(&self.surface, &self.gpu.device, &self.config) {
+            Ok(()) => {
+                self.surface_ready = true;
+                if !was_ready {
+                    log::info!("the window can be drawn to now");
+                    self.window.set_title(TITLE);
+                }
+            }
+            Err(e) => {
+                self.surface_ready = false;
+                self.surface_retry = Instant::now() + SURFACE_RETRY;
+                if was_ready {
+                    log::warn!("the window cannot be drawn to for now ({e}); it stays open and asks again");
+                    self.window.set_title(TITLE_WAITING);
+                }
+            }
+        }
     }
 
     // ---- frame ------------------------------------------------------------------
@@ -992,8 +1055,11 @@ impl Running {
             self.cursor_pointer = pointer;
         }
 
-        match self.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(frame) | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
+        if !self.surface_ready && now >= self.surface_retry {
+            self.configure();
+        }
+        match self.surface_ready.then(|| self.surface.get_current_texture()) {
+            Some(wgpu::CurrentSurfaceTexture::Success(frame) | wgpu::CurrentSurfaceTexture::Suboptimal(frame)) => {
                 let view = frame.texture.create_view(&Default::default());
                 self.stage.render(&self.gpu, &view, size, dt, true);
                 // Smoke tests can ask for the final frame exactly as presented.
@@ -1015,10 +1081,9 @@ impl Running {
                 self.window.pre_present_notify();
                 self.gpu.queue.present(frame);
             }
-            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                self.surface.configure(&self.gpu.device, &self.config);
-            }
-            // Minimized or occluded: nothing to draw this time.
+            Some(wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost) => self.configure(),
+            // Minimized, occluded, or not to be drawn to yet: nothing to
+            // draw this time.
             _ => std::thread::sleep(Duration::from_millis(8)),
         }
 
