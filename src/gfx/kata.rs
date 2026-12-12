@@ -364,9 +364,13 @@ pub enum Mv {
     // Holds.
     Grab,
     Bow,
+    /// The bow the two make to each other before a fight: to attention, down
+    /// from the hips, held, and up again. Timed in seconds, from the moment
+    /// it is deepest.
+    Salute,
 }
 
-const ALL: [Mv; 52] = [
+const ALL: [Mv; 53] = [
     Mv::Guard,
     Mv::Jab,
     Mv::Cross,
@@ -419,6 +423,7 @@ const ALL: [Mv; 52] = [
     Mv::Dash,
     Mv::Grab,
     Mv::Bow,
+    Mv::Salute,
 ];
 
 impl Mv {
@@ -2158,6 +2163,41 @@ fn build(mv: Mv) -> Move {
                 key(0.9, InOut, g),
             ],
         ),
+        // The bow before a fight. Up out of the guard to attention: upright,
+        // the feet under the hips, the arms at the sides. Down from the
+        // hips, the back straight and the head with it, the hands on the
+        // thighs and the legs straight (the hips go back a little, as they
+        // must to stay over the feet); held; up again; and back into the
+        // guard. Each pose is held for a moment, the guard too, before the
+        // fight goes on; and the feet stand still from the first attention
+        // to the last. It is written in seconds, and never squeezed: a song
+        // that has only just begun has no beat to go by yet.
+        Mv::Salute => {
+            let feet = |k: Key| k.wide(0.035, -0.035);
+            let stood = Pose::ZERO.hips(0.0, 0.05).near(5.0, 4.0).far(-6.0, 4.0);
+            let bowed = Pose::ZERO
+                .hips(-0.1, 0.03)
+                .spine(40.0, 3.0, 8.0)
+                .near(21.0, 8.0)
+                .far(16.0, 10.0);
+            Move {
+                // (The way up out of the guard is part of it.)
+                enter: 0.3,
+                ..pose_only(
+                    "salute",
+                    vec![
+                        feet(key(-0.45, InOut, stood)),
+                        feet(key(-0.35, InOut, stood)),
+                        feet(key(0.0, InOut, bowed)),
+                        feet(key(0.6, InOut, bowed)),
+                        feet(key(0.95, InOut, stood)),
+                        feet(key(1.05, InOut, stood)),
+                        key(1.3, InOut, g),
+                        key(1.42, InOut, g),
+                    ],
+                )
+            }
+        }
         Mv::Land => pose_only(
             "land",
             vec![

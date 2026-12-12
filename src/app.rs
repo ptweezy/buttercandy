@@ -349,7 +349,11 @@ impl Running {
         let Some(track) = self.tracks.get(index) else { return };
         self.has_art = false;
         match self.engine.play_file(track.id, track.path.clone()) {
-            Ok(()) => self.current = Some(index),
+            Ok(()) => {
+                self.current = Some(index);
+                // (Another song, from its first sound.)
+                self.stage.analysis.expect_song();
+            }
             Err(e) => self.toast(e),
         }
     }
@@ -512,6 +516,7 @@ impl Running {
             Action::StartDemo => match self.engine.start_demo() {
                 Ok(()) => {
                     self.current = None;
+                    self.stage.analysis.expect_song();
                     self.toast("Playing the demo track");
                 }
                 Err(e) => self.toast(e),
@@ -544,6 +549,10 @@ impl Running {
                 Source::Player | Source::Demo => {
                     let paused = !self.engine.paused();
                     self.engine.set_paused(paused);
+                    if !paused {
+                        // (The same song going on, and no new one.)
+                        self.stage.analysis.expect_same();
+                    }
                 }
                 Source::System | Source::Mic => {
                     self.engine.stop();

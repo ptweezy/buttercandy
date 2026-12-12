@@ -9,13 +9,23 @@
 //! five seconds on; knows a change of part when it happens, rather than
 //! a bar later; and knows how long it is until the next.
 //!
-//! What the surveyor writes is what the render thread's own analyzer
-//! would have found, hearing the same sound the same way; but with the
-//! whole song to go by, a bar begins where it does for most of the bars
-//! around; and the song's beginning, which a grid hears before it has
-//! hold of the music, is counted backwards: a second grid is told the
-//! song's first minute from where the first had hold back to the song's
-//! first second, and its beats are the song's from where the two agree.
+//! The song's beats and bars are found in the whole of it (whole.rs):
+//! its tempo for all of it together, the level its beat is counted at by
+//! how the kick and the snare take turns in it, its beats laid from its
+//! first second to its last, and its bars begun where the low end comes
+//! in and the harmony moves over the whole song. They are found anew as
+//! more of the song is heard (after its first twenty seconds, and each
+//! time it has been heard twice as far), and for good at its end.
+//!
+//! Until the first of those, and past where the last of them reaches,
+//! the beats are the ones the surveyor's own grid counted as it went:
+//! what the render thread's own analyzer would have found, hearing the
+//! same sound the same way; but with more of the song to go by, a bar
+//! begins where it does for most of the bars around; and the song's
+//! beginning, which a grid hears before it has hold of the music, is
+//! counted backwards: a second grid is told the song's first minute from
+//! where the first had hold back to the song's first second, and its
+//! beats are the song's from where the two agree.
 //!
 //! Music from elsewhere (what the system plays, the microphone) and the
 //! demo have no survey, and are heard only as they sound.
@@ -24,6 +34,7 @@ use super::analysis::{AGE_CAP, Analysis, PACE};
 use super::form::Form;
 use super::grid::{self, Grid, Hop, WAITS};
 use super::ring::Tap;
+use super::whole::{self, Heard, Map};
 
 /// How often the surveyor looks at what its analyzer has heard, in seconds.
 const STEP: f64 = 0.01;
@@ -60,6 +71,10 @@ const AROUND: (usize, usize) = (24, 48);
 /// How many beats before it is told a change of part happened (see
 /// form.rs: the bar that was weighed, and the beat after it).
 const TOLD_AFTER: usize = 5;
+/// How far into a song its beats are first found in all of it heard so
+/// far, in seconds; they are found anew each time it has been heard
+/// twice as far, and at its end.
+const MAP_FROM: f64 = 20.0;
 
 /// What is known of a moment of a song that was heard through before.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -91,9 +106,10 @@ pub struct Song {
     /// to its end.
     pub heard: f64,
     pub done: bool,
-    /// When each beat falls, in seconds into the file; how firmly the
-    /// grid held it; and its bar as the grid had it then: beats to the
-    /// bar, and which beat (counted from the first here) begins one.
+    /// As the grid counted them while the song was heard: when each beat
+    /// falls, in seconds into the file; how firmly the grid held it; and
+    /// its bar as the grid had it then: beats to the bar, and which beat
+    /// (counted from the first here) begins one.
     beats: Vec<f64>,
     held: Vec<f32>,
     bars: Vec<(u8, u8)>,
@@ -103,6 +119,44 @@ pub struct Song {
     drops: Vec<f64>,
     /// How many times the beats were written anew from the first.
     revised: u32,
+    /// The song's beats and bars as they were found in all of it that
+    /// had been heard (whole.rs), which are the song's as far as they
+    /// reach; and how many times they have been found.
+    whole: Map,
+    mapped: u32,
+}
+
+/// The music's time `seconds` into a song whose beats fall at `beats`,
+/// each held as firmly as `held` has it, where `bar` says the bar of the
+/// beat at a place among them (the beats to it, and which beat begins
+/// one): `None` where the song has no beat.
+fn time(beats: &[f64], held: &[f32], seconds: f64, bar: impl Fn(usize) -> (usize, usize)) -> Option<grid::Known> {
+    let n = beats.len();
+    if n < 4 {
+        return None;
+    }
+    // (Before the first beat written down, the song has none.)
+    if seconds < 2.0 * beats[0] - beats[1] {
+        return None;
+    }
+    let i = beats.partition_point(|b| *b <= seconds).saturating_sub(1).min(n - 2);
+    // The tempo about here: over the two beats either side.
+    let (from, to) = (i.saturating_sub(2), (i + 3).min(n - 1));
+    let period = (beats[to] - beats[from]) / (to - from) as f64;
+    let count = i as f64 + (seconds - beats[i]) / (beats[i + 1] - beats[i]);
+    // (Past the last beat written down: only while the surveyor may
+    // yet come to it, or the song is ending.)
+    if seconds > beats[n - 1] + 2.0 * period || !(0.2..=2.0).contains(&period) {
+        return None;
+    }
+    let (meter, first) = bar(i);
+    Some(grid::Known {
+        beats: count,
+        period: period as f32,
+        lock: held[i],
+        meter,
+        first,
+    })
 }
 
 impl Song {
@@ -125,47 +179,34 @@ impl Song {
         self.bars.extend_from_slice(&other.bars[self.bars.len()..]);
         self.parts.extend_from_slice(&other.parts[self.parts.len()..]);
         self.drops.extend_from_slice(&other.drops[self.drops.len()..]);
+        if self.mapped != other.mapped {
+            self.mapped = other.mapped;
+            self.whole = other.whole.clone();
+        }
     }
 
     /// What is known of the moment `seconds` into the file: `None` where
     /// the song has no beat, or has not been heard that far.
     pub fn at(&self, seconds: f64) -> Option<Known> {
-        let n = self.beats.len();
-        if n < 4 {
-            return None;
-        }
-        // (Before the first beat written down, the song has none.)
-        if seconds < 2.0 * self.beats[0] - self.beats[1] {
-            return None;
-        }
-        let i = self
-            .beats
-            .partition_point(|b| *b <= seconds)
-            .saturating_sub(1)
-            .min(n - 2);
-        // The tempo about here: over the two beats either side.
-        let (from, to) = (i.saturating_sub(2), (i + 3).min(n - 1));
-        let period = (self.beats[to] - self.beats[from]) / (to - from) as f64;
-        let beats = i as f64 + (seconds - self.beats[i]) / (self.beats[i + 1] - self.beats[i]);
-        // (Past the last beat written down: only while the surveyor may
-        // yet come to it, or the song is ending.)
-        if seconds > self.beats[n - 1] + 2.0 * period || !(0.2..=2.0).contains(&period) {
-            return None;
-        }
-        // The bar, as most of the beats around have it.
-        let mut votes = [0u32; 8];
-        let (from, to) = (i.saturating_sub(AROUND.0), (i + AROUND.1).min(n - 1));
-        for &(meter, first) in &self.bars[from..=to] {
-            votes[(meter as usize - 3) * 4 + first as usize] += 1;
-        }
-        let most = (0..8).max_by_key(|&v| votes[v]).unwrap_or(4);
-        let time = grid::Known {
-            beats,
-            period: period as f32,
-            lock: self.held[i],
-            meter: 3 + most / 4,
-            first: most % 4,
+        // The song's time as it was found in the whole of it; and past
+        // where that reaches, as the grid counted it, with the bar as
+        // most of the beats around have it.
+        let whole = &self.whole;
+        let found = time(&whole.beats, &whole.held, seconds, |i| {
+            (whole.bars[i].0 as usize, whole.bars[i].1 as usize)
+        });
+        let counted = || {
+            time(&self.beats, &self.held, seconds, |i| {
+                let mut votes = [0u32; 8];
+                let (from, to) = (i.saturating_sub(AROUND.0), (i + AROUND.1).min(self.beats.len() - 1));
+                for &(meter, first) in &self.bars[from..=to] {
+                    votes[(meter as usize - 3) * 4 + first as usize] += 1;
+                }
+                let most = (0..8).max_by_key(|&v| votes[v]).unwrap_or(4);
+                (3 + most / 4, most % 4)
+            })
         };
+        let time = found.or_else(counted)?;
         let until = |t: f64| ((t - seconds) as f32).min(AGE_CAP);
         let since = |t: f64| ((seconds - t) as f32).min(AGE_CAP);
         let part = self.parts.partition_point(|p| p.0 <= seconds);
@@ -180,6 +221,25 @@ impl Song {
             drop_age: drop.checked_sub(1).map_or(AGE_CAP, |d| since(self.drops[d])),
             drop_in: self.drops.get(drop).map_or(AGE_CAP, |d| until(*d)),
         })
+    }
+}
+
+#[cfg(test)]
+impl Song {
+    /// A song of which only what was found in the whole of it is known.
+    pub fn of(map: Map) -> Self {
+        Self {
+            whole: map,
+            mapped: 1,
+            ..Self::default()
+        }
+    }
+
+    /// This song with nothing found in the whole of it: as the grid
+    /// counted it.
+    pub fn counted(mut self) -> Self {
+        self.whole = Map::default();
+        self
     }
 }
 
@@ -202,6 +262,11 @@ pub struct Scribe {
     /// The form's counts when last looked at.
     changes: f32,
     drops: f32,
+    /// All of the song heard so far, as a song heard whole is kept; and
+    /// how far into it its beats are next to be found in that, in
+    /// seconds.
+    whole: Heard,
+    map_at: f64,
 }
 
 /// The beats of a song's beginning as a grid counts them that is told
@@ -266,9 +331,8 @@ impl Surveyor {
                 self.analysis
                     .update(Some(&self.tap), self.step as f32 / self.rate as f32);
                 let seconds = self.fed as f64 / self.rate as f64;
-                match (&mut self.analysis.hops, self.scribe.keeping()) {
-                    (Some(hops), true) => hops.drain(..).for_each(|hop| self.scribe.keep(hop)),
-                    _ => self.analysis.hops = None,
+                if let Some(hops) = &mut self.analysis.hops {
+                    hops.drain(..).for_each(|hop| self.scribe.keep(hop));
                 }
                 self.scribe
                     .look(seconds, &self.analysis.grid, &self.analysis.form, song);
@@ -276,6 +340,13 @@ impl Surveyor {
             }
         }
         song.heard = self.fed as f64 / self.rate as f64;
+    }
+
+    /// The file has been heard to its end: write what is found in the
+    /// whole of it into `song`.
+    pub fn finish(&mut self, song: &mut Song) {
+        self.scribe.finish(song);
+        song.done = true;
     }
 }
 
@@ -289,18 +360,34 @@ impl Scribe {
             again: None,
             changes: 0.0,
             drops: 0.0,
+            whole: Heard::new(),
+            map_at: MAP_FROM,
         }
-    }
-
-    /// Whether what the grid is told at each hop is still wanted (`keep`).
-    pub fn keeping(&self) -> bool {
-        self.hops.is_some()
     }
 
     /// What the grid was told at the song's next hop.
     pub fn keep(&mut self, hop: Hop) {
+        self.whole.hear(&hop, PACE as f32);
         if let Some(hops) = &mut self.hops {
             hops.push(hop);
+        }
+    }
+
+    /// The song has been heard to its end: find its beats in the whole
+    /// of it.
+    pub fn finish(&mut self, song: &mut Song) {
+        self.whole.done();
+        self.map_at = f64::MAX;
+        self.map(song);
+    }
+
+    /// Find the song's beats in all of it heard so far.
+    fn map(&mut self, song: &mut Song) {
+        let map = whole::map(self.whole.so_far());
+        // (A song with nothing to lay beats by keeps what it has.)
+        if map.beats.len() >= 4 {
+            song.whole = map;
+            song.mapped += 1;
         }
     }
 
@@ -350,6 +437,11 @@ impl Scribe {
         if form.drops > self.drops {
             self.drops = form.drops;
             song.drops.push(now.0 - (form.drop_age + WAITS[0]) as f64);
+        }
+        // The song's beats as they are found in all of it heard so far.
+        if seconds >= self.map_at {
+            self.map_at *= 2.0;
+            self.map(song);
         }
     }
 }
@@ -485,7 +577,7 @@ mod tests {
         for piece in track.audio.chunks(4096) {
             surveyor.hear(piece, &mut song);
         }
-        song.done = true;
+        surveyor.finish(&mut song);
         (track, song)
     }
 
@@ -521,6 +613,39 @@ mod tests {
         }
         // Past its end, nothing.
         assert_eq!(song.at(truth.seconds + 5.0), None);
+    }
+
+    #[test]
+    fn a_songs_beats_are_found_again_as_more_of_it_is_heard() {
+        let track = band::song("house");
+        let mut surveyor = Surveyor::new(band::RATE);
+        let mut song = Song::new(1);
+        // Half a minute in: found once, in the first twenty seconds, and
+        // known from the first second, where the grid that heard them
+        // had no hold yet.
+        let frames = 30 * band::RATE as usize * 2;
+        for piece in track.audio[..frames].chunks(4096) {
+            surveyor.hear(piece, &mut song);
+        }
+        assert_eq!(song.mapped, 1);
+        let early = song.at(1.0).expect("known a second in").time;
+        assert!(
+            (60.0 / early.period - 124.0).abs() < 1.5,
+            "tempo {}",
+            60.0 / early.period
+        );
+        // To its end: again at forty seconds, and for good at the end.
+        for piece in track.audio[frames..].chunks(4096) {
+            surveyor.hear(piece, &mut song);
+        }
+        surveyor.finish(&mut song);
+        assert!(song.done);
+        assert_eq!(song.mapped, 3);
+        // What the render thread has of it is the same.
+        let mut shown = Song::new(1);
+        shown.take(&song);
+        assert_eq!(shown.at(30.0), song.at(30.0));
+        assert!(shown.at(30.0).is_some());
     }
 
     #[test]

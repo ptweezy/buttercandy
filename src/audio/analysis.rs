@@ -986,9 +986,11 @@ pub struct Analysis {
     /// The grid the music is played on: its tempo, where the beat falls and
     /// which beat begins the bar.
     pub grid: Grid,
-    /// The form of the music: which part of the song this is, and whether
-    /// it is building up.
+    /// The form of the music: which part of the song this is, whether it
+    /// is building up, and when another song begins.
     pub form: Form,
+    /// How many songs the grid had told of when the form last began one.
+    songs: u32,
     /// The chord sounding and the key.
     pub chords: Harmony,
     /// How wide the stereo image is, 0..1: 0 for a mono source, or a mix with
@@ -1175,6 +1177,7 @@ impl Analysis {
             lead: 0.0,
             grid: Grid::new(),
             form: Form::new(),
+            songs: 0,
             chords: Harmony::new(),
             width: 0.0,
             balance: 0.0,
@@ -1385,6 +1388,19 @@ impl Analysis {
         let lead = ((self.est - self.heard as f64) / rate) as f32;
         self.lead = lead;
         self.show(dt, lead);
+    }
+
+    /// What sounds next is another song: for whoever plays the music to
+    /// say when a file is loaded. (Music from elsewhere is heard to be
+    /// another song: after a silence, or where it plainly becomes other
+    /// music.)
+    pub fn expect_song(&mut self) {
+        self.grid.expect_another();
+    }
+
+    /// What sounds next is the same song going on, after a pause.
+    pub fn expect_same(&mut self) {
+        self.grid.expect_same();
     }
 
     /// Show the music's time and form as they are `known` from having
@@ -1884,15 +1900,23 @@ impl Analysis {
             });
         }
         let hits = std::array::from_fn(|v| voices[v].count > counted[v]);
+        // (The kick and the snare, where one was told: how hard.)
+        let hard = [0, 1].map(|v| if hits[v] { voices[v].hits[0] } else { 0.0 });
         if let Some(hops) = &mut self.hops {
             hops.push(grid::Hop {
                 flux: grid_flux,
                 level: grid_level,
                 classes,
+                hits: hard,
                 live: music,
             });
         }
-        self.grid.update(&grid_flux, &grid_level, &classes, music, dt);
+        self.grid.update(&grid_flux, &grid_level, &classes, hard, music, dt);
+        // (Another song: the form begins again with it.)
+        if self.grid.songs() != self.songs {
+            self.songs = self.grid.songs();
+            self.form.begin_song();
+        }
         self.form
             .update(&grid_level, &grid_flux, &classes, hits, music, self.grid.heard(), dt);
     }
@@ -3030,22 +3054,14 @@ pub(crate) mod tests {
 
     #[test]
     fn the_grid_finds_tempos_from_slow_to_fast() {
-        for heard in [84.0, 100.0, 128.0, 150.0, 174.0] {
+        // (The fastest are counted as fast as they are, and not at half
+        // that, because the kick and the snare take turns at it.)
+        for bpm in [84.0, 100.0, 128.0, 150.0, 174.0, 200.0] {
             let tap = Tap::new();
             let mut a = Analysis::new();
-            feed(&tap, &mut a, 20.0, |t| backbeat(t, heard));
+            feed(&tap, &mut a, 20.0, |t| backbeat(t, bpm));
             let tempo = a.grid.tempo;
-            // Very fast music may be counted at half speed, as many listeners
-            // feel drum and bass: then a beat is a kick and a snare.
-            let bpm = if heard > 165.0 && tempo < heard * 0.75 {
-                heard / 2.0
-            } else {
-                heard
-            };
-            assert!((tempo - bpm).abs() < bpm * 0.015, "{heard} bpm heard as {tempo}");
-            if bpm != heard {
-                continue;
-            }
+            assert!((tempo - bpm).abs() < bpm * 0.015, "{bpm} bpm heard as {tempo}");
             assert!(a.grid.lock > 0.5, "{bpm} bpm: lock {}", a.grid.lock);
             // Twenty seconds in: on the beat, as far through it as the
             // music is.
@@ -3194,6 +3210,188 @@ pub(crate) mod tests {
         assert!((a.grid.tempo - 120.0).abs() < 2.0);
         assert!(a.grid.beats() >= count - 0.5);
         assert_eq!(a.form.next_in, AGE_CAP);
+    }
+
+    /// A tick every `beats` beats of `bpm` a minute: no kick and no snare.
+    fn ticks(t: f32, bpm: f32, beats: f32) -> f32 {
+        let k = t % (beats * 60.0 / bpm);
+        0.5 * (TAU * 1800.0 * k).sin() * (-k * 60.0).exp() + 0.2 * (TAU * 330.0 * k).sin() * (-k * 6.0).exp()
+    }
+
+    #[test]
+    fn the_level_the_drums_settled_is_kept_through_a_break() {
+        // Fast music, its kick and snare taking turns; then a break with
+        // no drums in which something sounds on every other beat, which
+        // alone would be counted at half the speed.
+        let (bpm, drums, pause) = (174.0, 14.0, 12.0);
+        let tap = Tap::new();
+        let mut a = Analysis::new();
+        feed(&tap, &mut a, drums, |t| backbeat(t, bpm));
+        assert!((a.grid.tempo - bpm).abs() < bpm * 0.015, "heard as {}", a.grid.tempo);
+        feed(&tap, &mut a, pause, |t| ticks(t, bpm, 2.0));
+        assert!(
+            (a.grid.tempo - bpm).abs() < bpm * 0.015,
+            "in the break, counted at {}",
+            a.grid.tempo
+        );
+        // Alone, it is counted at half that.
+        let mut alone = Analysis::new();
+        feed(&Tap::new(), &mut alone, pause, |t| ticks(t, bpm, 2.0));
+        assert!(
+            (alone.grid.tempo - bpm / 2.0).abs() < bpm * 0.01,
+            "alone, counted at {}",
+            alone.grid.tempo
+        );
+        // After a silence the level is let go: what comes next is counted
+        // as it would be alone.
+        feed(&tap, &mut a, 2.0, |_| 0.0);
+        feed(&tap, &mut a, pause, |t| ticks(t, bpm, 2.0));
+        assert!(
+            (a.grid.tempo - bpm / 2.0).abs() < bpm * 0.01,
+            "after a silence, counted at {}",
+            a.grid.tempo
+        );
+    }
+
+    #[test]
+    fn another_tempo_is_not_counted_at_the_last_ones_level() {
+        // Fast music settles its level; then music at another tempo with
+        // no drums to go by, which is counted as it would be alone, and
+        // not at twice its speed because that is nearer the old one.
+        let tap = Tap::new();
+        let mut a = Analysis::new();
+        feed(&tap, &mut a, 14.0, |t| backbeat(t, 174.0));
+        assert!((a.grid.tempo - 174.0).abs() < 3.0, "heard as {}", a.grid.tempo);
+        feed(&tap, &mut a, 16.0, |t| ticks(t, 100.0, 1.0));
+        assert!((a.grid.tempo - 100.0).abs() < 1.5, "then counted at {}", a.grid.tempo);
+    }
+
+    /// How long after `from` seconds of `before` the grid has the tempo
+    /// of `after` (within a hundredth of it, and for a second running),
+    /// with `gap` seconds of silence between the two; and how many times
+    /// it began again on the way.
+    fn caught_after(
+        before: impl Fn(f32) -> f32,
+        from: f32,
+        gap: f32,
+        after: impl Fn(f32) -> f32,
+        bpm: f32,
+    ) -> (f32, u32) {
+        let tap = Tap::new();
+        let mut a = Analysis::new();
+        feed(&tap, &mut a, from, before);
+        feed(&tap, &mut a, gap, |_| 0.0);
+        let begun = a.grid.begun();
+        let (mut held, mut t) = (0.0, 0.0);
+        while t < 20.0 && held < 1.0 {
+            feed(&tap, &mut a, 0.25, |x| after(t + x));
+            t += 0.25;
+            let right = (a.grid.tempo - bpm).abs() < bpm * 0.01;
+            held = if right { held + 0.25 } else { 0.0 };
+        }
+        (t - held, a.grid.begun() - begun)
+    }
+
+    #[test]
+    fn music_after_a_silence_is_heard_afresh() {
+        // One song, a silence, another at another tempo: the second is
+        // counted as soon as it would be had nothing come before it.
+        let (alone, _) = caught_after(|_| 0.0, 0.0, 0.0, |t| backbeat(t, 132.0), 132.0);
+        let (after, begun) = caught_after(|t| backbeat(t, 100.0), 14.0, 2.0, |t| backbeat(t, 132.0), 132.0);
+        assert_eq!(begun, 1);
+        assert!(after <= alone + 0.5, "after a silence in {after} s, alone in {alone} s");
+    }
+
+    #[test]
+    fn music_at_another_tempo_is_soon_counted_at_it() {
+        // One song straight after another, with no silence between: the
+        // grid lets go of all it heard of the first.
+        let (after, begun) = caught_after(|t| backbeat(t, 100.0), 14.0, 0.0, |t| backbeat(t, 141.0), 141.0);
+        assert_eq!(begun, 1);
+        assert!(after <= 5.0, "after {after} s");
+    }
+
+    /// A made-up song: a backbeat under two held notes, a fifth apart
+    /// from `root` (in Hz), and as bright as `bright` has it.
+    fn song(t: f32, bpm: f32, root: f32, bright: f32) -> f32 {
+        let held = (TAU * root * t).sin() + (TAU * root * 1.5 * t).sin();
+        backbeat(t, bpm) + 0.15 * held + 0.1 * bright * (TAU * root * 8.0 * t).sin()
+    }
+
+    #[test]
+    fn a_song_that_begins_is_told() {
+        let tap = Tap::new();
+        let mut a = Analysis::new();
+        assert_eq!((a.form.songs, a.form.song_age), (0.0, AGE_CAP));
+        // The first sound after the silence the app starts in: awaited
+        // once nothing has sounded for a second, and no longer once heard.
+        feed(&tap, &mut a, 0.9, |_| 0.0);
+        assert!(!a.grid.expects());
+        feed(&tap, &mut a, 0.6, |_| 0.0);
+        assert!(a.grid.expects());
+        feed(&tap, &mut a, 0.5, |t| song(t, 100.0, 220.0, 0.0));
+        assert!(!a.grid.expects());
+        assert_eq!(a.form.songs, 1.0);
+        assert!(a.form.song_age < 0.6, "told {} s ago", a.form.song_age);
+        feed(&tap, &mut a, 13.5, |t| song(t + 0.5, 100.0, 220.0, 0.0));
+        assert_eq!((a.form.songs, a.form.song_age), (1.0, AGE_CAP));
+        // Another after a silence: told with its first sound.
+        feed(&tap, &mut a, 2.0, |_| 0.0);
+        feed(&tap, &mut a, 0.5, |t| song(t, 141.0, 311.0, 1.0));
+        assert_eq!(a.form.songs, 2.0);
+        assert!(a.form.song_age < 0.6, "told {} s ago", a.form.song_age);
+        feed(&tap, &mut a, 21.5, |t| song(t + 0.5, 141.0, 311.0, 1.0));
+        assert_eq!(a.form.songs, 2.0);
+        // And one with no silence before it, at another tempo, with other
+        // notes and another sound: told once it is plain, a few seconds in.
+        feed(&tap, &mut a, 10.0, |t| song(t, 100.0, 220.0, 0.0));
+        assert_eq!(a.form.songs, 3.0);
+        assert_eq!(a.form.part, 0);
+        // A file loaded is another song from its first sound, and a pause
+        // is the same song going on.
+        a.expect_song();
+        assert!(a.grid.expects());
+        feed(&tap, &mut a, 0.2, |t| song(t + 10.0, 100.0, 220.0, 0.0));
+        assert!(!a.grid.expects());
+        assert_eq!(a.form.songs, 4.0);
+        feed(&tap, &mut a, 2.0, |_| 0.0);
+        assert!(a.grid.expects());
+        a.expect_same();
+        assert!(!a.grid.expects());
+        feed(&tap, &mut a, 1.0, |t| song(t, 100.0, 220.0, 0.0));
+        assert_eq!(a.form.songs, 4.0);
+    }
+
+    #[test]
+    fn a_break_is_no_other_song() {
+        // The drums fall silent and what is left plays three against the
+        // beat's four, which alone would be counted as another tempo: the
+        // grid keeps the beat the drums settled, and it is the same song.
+        let bpm = 124.0;
+        let tap = Tap::new();
+        let mut a = Analysis::new();
+        feed(&tap, &mut a, 16.0, |t| backbeat(t, bpm));
+        let (songs, bars) = (a.form.songs, a.grid.bars);
+        feed(&tap, &mut a, 60.0 / bpm * 16.0, |t| ticks(t, bpm, 0.75));
+        assert_eq!(a.grid.begun(), 0);
+        assert!(
+            (a.grid.tempo - bpm).abs() < bpm * 0.015,
+            "in the break, {}",
+            a.grid.tempo
+        );
+        feed(&tap, &mut a, 60.0 / bpm * 8.0, |t| backbeat(t, bpm));
+        assert_eq!(a.form.songs, songs);
+        assert!(
+            (a.grid.tempo - bpm).abs() < bpm * 0.015,
+            "after the break, {}",
+            a.grid.tempo
+        );
+        // (Six bars on, to the beat.)
+        assert!(
+            (a.grid.bars - bars - 6.0).abs() < 0.01,
+            "{} bars on",
+            a.grid.bars - bars
+        );
     }
 
     #[test]

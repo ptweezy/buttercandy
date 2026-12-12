@@ -55,6 +55,25 @@
 //! moving slowly for a moment. And while no drum plays they bow and show
 //! their forms, a move to each note of the tune.
 //!
+//! A song that begins is a new fight, and the two bow to each other before
+//! it (`Salute`): they stop, come to stand a fair way apart, straighten up
+//! out of their guards, bow from the hips, hold it, and take up their
+//! guards again. A blow that has all but landed lands first, and any other
+//! is off. The bow waits until both are on their feet: one in the air comes
+//! down, one on its back gets up, and a roll they have left the ground for
+//! is finished. While they bow nothing else moves them: no blow is planned
+//! for a hit that falls in it, and the room does not roll; and the first
+//! blow after it is begun out of their guards, a moment later, in its own
+//! time. (Where the tune plays alone after it, they go on to their forms
+//! without the bows those open with.) The bow is timed in seconds, a song
+//! that has only just begun having no beat to go by yet. What was counted
+//! from the song before is counted afresh, so that the room rolls with the
+//! new song's phrases. And a song is told of only as its first sound is
+//! heard, so nothing is thrown while the hearing waits for one to begin
+//! (`Grid::expects`: a file has been loaded, or nothing has sounded for a
+//! second): the bow comes before the first blow. (A pause is no silence:
+//! while the music stands still the two hold as they are.)
+//!
 //! A fighter is moved in layers. Its move gives a pose for the moment
 //! (figure.rs), eased from the pose it was in when the move began, with what
 //! was left of its last motion carried over. Its feet are then put where
@@ -181,6 +200,18 @@ const BRACE: f32 = 0.75;
 const WALK: f32 = 2.6;
 /// How far apart they stand to show their forms.
 const FORMS: f32 = 0.86;
+/// The bow at a song's beginning: the nearest and the farthest the two stand
+/// from each other to make it (they step to within these first), and the
+/// seconds it waits for both to be on their feet before it is given up.
+const BOW: [f32; 2] = [NEUTRAL, FORMS];
+const PATIENCE: f32 = 4.0;
+/// How long after a bow it is before a blow lands, at the soonest: the first
+/// is begun out of their guards and in its own time, not in a hurry out of
+/// the bow.
+const BREATH: f32 = 0.4;
+/// How near its landing a blow is, in seconds, that lands all the same when
+/// a song begins: any other is off.
+const LANDING: f32 = 0.12;
 /// The nearest a blow is landed from: one whose limb does not reach that
 /// far is struck with the hips going in after it.
 const CLOSE: f32 = 0.38;
@@ -821,6 +852,21 @@ impl Fighter {
         self.lying > 0.0 || self.rising || matches!(self.flight, Some(f) if matches!(f.how, How::Thrown { .. }))
     }
 
+    /// Whether it stands in its guard, still, with nothing left of what
+    /// went before: as it must to bow.
+    fn composed(&self) -> bool {
+        self.idle()
+            && self.act.until <= 0.0
+            && self.next.is_empty()
+            && !self.down()
+            && self.stun <= 0.0
+            && self.jolt <= 0.0
+            && self.vx == 0.0
+            && self.turn.abs() < 0.05
+            && self.rock.x.abs() < 0.03
+            && self.feet.iter().all(|foot| foot.t >= 1.0 && foot.grip >= 1.0)
+    }
+
     /// Leave the ground, to come down `dur` seconds on at `to`.
     fn leap(&mut self, dur: f32, to: f32, flips: f32, how: How) {
         let dur = dur.max(0.12);
@@ -1089,7 +1135,8 @@ impl Fighter {
         // The small motions over it: the bounce of a fighter on its toes,
         // the flick of a hand, the rock of a blow met.
         let mut pose = self.base;
-        if self.idle() {
+        // (One that begins to bow is let down off its toes by degrees.)
+        if self.idle() || self.act.mv == Mv::Salute {
             pose.0[HIP_Y] -= 0.012 * bounce;
             pose.0[LEAN] += 0.02 * bounce;
         }
@@ -1570,6 +1617,16 @@ struct Drop {
     turned: f32,
 }
 
+/// The bow the two make to each other as a song begins.
+#[derive(Clone, Copy)]
+struct Salute {
+    /// Seconds it has waited for both to be on their feet, in their guards
+    /// and in their places.
+    waited: f32,
+    /// Once they have begun: seconds until they are back in their guards.
+    left: Option<f32>,
+}
+
 /// A blow as it landed, for the tests.
 #[cfg(test)]
 #[derive(Clone, Copy, Debug)]
@@ -1684,6 +1741,21 @@ pub struct Duel {
     /// and how many kicks have been heard.
     styled: f64,
     kicks: u32,
+    /// How many songs had begun when the music was last heard (nothing,
+    /// before it has been), the bow for one that has begun since, and
+    /// when, by the clock, the two were last back in their guards from one.
+    songs: Option<f32>,
+    salute: Option<Salute>,
+    bowed: f64,
+    /// Whether the hearing waits for a song to begin, so that what sounds
+    /// next is one (`Grid::expects`): a song is told of only as its first
+    /// sound is heard, and what is known ahead would have a blow land on
+    /// that sound. And whether what there is to see is the stream paused,
+    /// which is no silence.
+    expected: bool,
+    paused: bool,
+    /// How much the two bounce on their toes: not at all while they bow.
+    bounces: f32,
     /// The cube at the back: its height and how fast it is moving, how far
     /// it has turned and is turning to, and its last note.
     heart: Spring,
@@ -1765,6 +1837,12 @@ impl Duel {
             way: 1.0,
             styled: -1000.0,
             kicks: 0,
+            songs: None,
+            salute: None,
+            bowed: -1000.0,
+            expected: false,
+            paused: false,
+            bounces: 1.0,
             heart: Spring::default(),
             heart_turn: 0.0,
             heart_to: 0.0,
@@ -1809,9 +1887,165 @@ impl Duel {
             f.aloft = None;
             f.floored = None;
             f.alights = None;
-            f.strikes_from = f.strikes_from.min(0.3);
-            f.struck_from = f.struck_from.min(0.3);
+            // (One that is bowing is not free until its bow is made.)
+            if f.act.mv != Mv::Salute {
+                f.strikes_from = f.strikes_from.min(0.3);
+                f.struck_from = f.struck_from.min(0.3);
+            }
         }
+    }
+
+    /// The two stop: the music has, or another song has begun. A blow that
+    /// has all but landed lands, one of them in the air for a blow or
+    /// getting up with one finishes it, one thrown comes down, and a roll
+    /// they have left the ground for is finished. Everything else is off,
+    /// begun or not: whoever was in the middle of it goes back to its guard.
+    fn stop(&mut self) {
+        let Self { f, blows, drop, .. } = self;
+        if drop.is_some_and(|d| !d.leapt) {
+            *drop = None;
+        }
+        blows.retain(|b| {
+            let committed =
+                |f: &Fighter| f.act.blow == Some(b.id) && (b.until < LANDING || f.flight.is_some() || f.down());
+            // (A form strikes nobody: it is off wherever its maker is in
+            // it, shown or not.)
+            drop.is_some_and(|d| d.blow == b.id)
+                || (b.out == Out::Fall && f[1 - b.by].flight.is_some())
+                || (b.out != Out::Form && (b.landed || f.iter().any(committed)))
+        });
+        for f in f.iter_mut() {
+            f.next.retain(|q| blows.iter().any(|b| b.id == q.blow));
+            if f.act.blow.is_some_and(|id| !blows.iter().any(|b| b.id == id)) {
+                f.act.blow = None;
+                if f.flight.is_none() && !f.down() && !f.idle() {
+                    f.rest();
+                }
+            }
+            // (One gathered to jump stands up again.)
+            if f.act.mv == Mv::Crouch {
+                f.act.hold = false;
+            }
+            f.aloft = None;
+            f.floored = None;
+            f.alights = None;
+            // (One that is bowing is not free until its bow is made.)
+            if f.act.mv != Mv::Salute {
+                f.strikes_from = f.strikes_from.min(0.3);
+                f.struck_from = f.struck_from.min(0.3);
+            }
+        }
+        self.held.clear();
+        // (A hand that is flicking finishes.)
+        self.flicks.retain(|k| k.until < 0.09);
+        self.slow = self.slow.min(QUICKEN);
+        self.braced = false;
+    }
+
+    /// Another song has begun, and with it another fight: the two stop,
+    /// and are to bow to each other first. And what was counted from the
+    /// last song is counted afresh: its kicks, the kick its phrases were
+    /// counted from, and when the room last rolled. So the drums' coming in
+    /// is this song's first, and the room rolls with its phrases.
+    fn begin_song(&mut self) {
+        self.stop();
+        self.lined = None;
+        self.before = None;
+        self.rooted = false;
+        self.rolled = -1000.0;
+        self.styled = -1000.0;
+        // (A kick heard this instant is the song's first.)
+        (self.kicks, self.run) = if self.since_kick < 0.25 { (1, 1) } else { (0, 0) };
+        if self.run == 0 {
+            self.since_kick = 10.0;
+        }
+        self.since_run = 10.0;
+        self.step = usize::MAX;
+        // (One song hard on another: the bow they are making is for both.)
+        if self.salute.is_none_or(|s| s.left.is_none()) {
+            self.salute = Some(Salute {
+                waited: 0.0,
+                left: None,
+            });
+        }
+    }
+
+    /// The bow at a song's beginning. It waits until both are on their feet
+    /// with nothing landing and the room at rest; has them step to where
+    /// they stand a fair way apart; begins when both stand there in their
+    /// guards; and is over when both are back in them.
+    fn salute(&mut self, dt: f32) {
+        let Some(s) = self.salute else { return };
+        if let Some(left) = s.left {
+            // (They began as one, and are done as one.)
+            if self.f.iter().any(|f| f.act.mv == Mv::Salute) {
+                self.salute = Some(Salute {
+                    left: Some(left - dt),
+                    ..s
+                });
+            } else {
+                self.salute = None;
+                self.bowed = self.clock;
+                // (The forms of a quiet passage open with bows of their
+                // own: not after this one. See `note`.)
+                self.formed = 2;
+                self.since_form = 0.0;
+            }
+            return;
+        }
+        let waited = s.waited + dt;
+        if waited >= PATIENCE {
+            // (Given up: the fight goes on without it.)
+            self.salute = None;
+            return;
+        }
+        self.salute = Some(Salute { waited, ..s });
+        let up = |f: &Fighter| f.flight.is_none() && !f.down();
+        let landing = self.blows.iter().any(|b| !b.landed && b.out != Out::Void);
+        let square = (self.roll / (PI / 2.0)).round() * (PI / 2.0);
+        let rests = self.drop.is_none() && (self.roll - square).abs() < 0.01 && self.slow <= 0.0;
+        if !up(&self.f[0]) || !up(&self.f[1]) || landing || !rests {
+            return;
+        }
+        // Where they are to stand: as they are, if that is neither too near
+        // nor too far, and else as much nearer or farther as makes it so.
+        let gap = self.f[1].x - self.f[0].x;
+        let apart = gap.abs().clamp(BOW[0], BOW[1]);
+        let mid = (0.5 * (self.f[0].x + self.f[1].x)).clamp(-LIMIT + apart / 2.0, LIMIT - apart / 2.0);
+        let side = if gap >= 0.0 { 1.0 } else { -1.0 };
+        let places = [mid - side * apart / 2.0, mid + side * apart / 2.0];
+        let ready = (0..2).all(|i| {
+            let f = &self.f[i];
+            f.composed() && (f.x - places[i]).abs() < 0.012 && f.facing == if i == 0 { side } else { -side }
+        });
+        if !ready {
+            for (f, x) in self.f.iter_mut().zip(places) {
+                f.goal = x;
+            }
+            return;
+        }
+        let m = Mv::Salute.get();
+        let (wind, whole) = (m.wind(), m.wind() + m.rest());
+        for f in &mut self.f {
+            f.goal = f.x;
+            f.begin(Mv::Salute, wind);
+            // (Neither is free to strike, or there to be struck, until it
+            // is over.)
+            f.strikes_from = f.strikes_from.max(whole + 0.1);
+            f.struck_from = f.struck_from.max(whole + 0.1);
+        }
+        self.salute = Some(Salute { left: Some(whole), ..s });
+    }
+
+    /// Whether a hit to come gets nothing from the two. It sounds while
+    /// they bow to each other or wait to, or less than `BREATH` after they
+    /// are back in their guards; or the hearing waits for a song to begin,
+    /// whose first sounds they will bow to.
+    fn bows_over(&self, c: &Cue) -> bool {
+        self.salute
+            .is_some_and(|s| s.left.is_none_or(|left| c.until < left + BREATH))
+            || (self.clock - self.bowed) as f32 + c.until < BREATH
+            || self.expected
     }
 
     fn light(&mut self, kind: f32, at: V2, size: f32, angle: f32, voice: f32) {
@@ -1944,7 +2178,7 @@ impl Duel {
         {
             return;
         }
-        if self.rolls_over(c.until) {
+        if self.rolls_over(c.until) || self.bows_over(&c) {
             return;
         }
         for i in 0..2 {
@@ -2299,7 +2533,7 @@ impl Duel {
         {
             return;
         }
-        if self.rolls_over(c.until) {
+        if self.rolls_over(c.until) || self.bows_over(&c) {
             return;
         }
         let (mut a, mut d) = (1 - self.lead, self.lead);
@@ -2542,7 +2776,13 @@ impl Duel {
         self.flicked += 1;
         let who = (self.lead + self.flicked) % 2;
         let f = &self.f[who];
-        if !f.idle() || !f.next.is_empty() || f.stun > 0.0 || self.drop.is_some() || self.slow > 0.0 {
+        if !f.idle()
+            || !f.next.is_empty()
+            || f.stun > 0.0
+            || self.drop.is_some()
+            || self.slow > 0.0
+            || self.bows_over(&c)
+        {
             return;
         }
         if self
@@ -2586,7 +2826,7 @@ impl Duel {
         });
         // With no drums to fight to they show their forms: a move to a
         // note, in turn, out of each other's reach.
-        if !self.quiet() || self.drop.is_some() || self.slow > 0.0 {
+        if !self.quiet() || self.drop.is_some() || self.slow > 0.0 || self.bows_over(&c) {
             return;
         }
         // (Nor while one of them is down, or in the air.)
@@ -2594,8 +2834,11 @@ impl Duel {
             return;
         }
         if self.formed > 0 && self.since_form > 3.0 {
-            // (Another quiet passage: they begin again.)
-            self.formed = 0;
+            // (Another quiet passage: they begin again. With their bows,
+            // unless they have bowed to each other since a kick last
+            // sounded.)
+            let bowed = self.since_kick > (self.clock - self.bowed) as f32;
+            self.formed = if bowed { 2 } else { 0 };
         }
         self.since_form = 0.0;
         self.formed += 1;
@@ -2788,7 +3031,7 @@ impl Duel {
 
     /// See whether the room is to roll: on a drop, and with every phrase.
     fn consider_roll(&mut self) {
-        if self.drop.is_some() || self.idle > 0.5 {
+        if self.drop.is_some() || self.idle > 0.5 || self.salute.is_some() {
             return;
         }
         let period = self.period;
@@ -3055,6 +3298,10 @@ impl Duel {
             if until > wind + 0.012 {
                 continue;
             }
+            // (A bow is made to its end.)
+            if self.f[i].act.mv == Mv::Salute {
+                continue;
+            }
             let f = &self.f[i];
             let able = if q.mv == Mv::Upkick {
                 // (From its back, and only that way up: its feet toward
@@ -3167,6 +3414,10 @@ impl Duel {
                 continue;
             }
             let d = 1 - b.by;
+            // (Nor does one that is bowing go anywhere.)
+            if self.f[d].act.mv == Mv::Salute {
+                continue;
+            }
             let on_wall = matches!(self.f[d].flight, Some(fl) if fl.how == How::Wall);
             // (Out from the wall it is backed against.)
             let dir = if self.f[d].x.abs() > 0.45 {
@@ -3264,6 +3515,10 @@ impl Duel {
             .min_by(|p, q| p.until.total_cmp(&q.until))
             .copied();
         self.sep = 1.0;
+        // (Neither goes anywhere while they bow.)
+        if self.f.iter().any(|f| f.act.mv == Mv::Salute) {
+            return;
+        }
         // (While one of them is coming down off a wall, the other stays
         // where it is: where the one in the air is coming down was chosen
         // by where the other stood.)
@@ -3737,7 +3992,9 @@ impl Duel {
     /// A hit that nothing was thrown for: a blow at once, if one of them is
     /// free to throw it and the other there to take it.
     fn at_once(&mut self, voice: usize, hit: f32) {
-        if self.drop.is_some() {
+        // (Nor is anything answered out of a bow, or straight after one.)
+        let bows = self.salute.is_some() || self.clock - self.bowed < BREATH as f64;
+        if self.drop.is_some() || bows || self.expected {
             return;
         }
         // (Two from one of them, then two from the other.)
@@ -3837,12 +4094,22 @@ impl Duel {
                     }
                     // (Not what is heard as the music itself begins, which
                     // the analyzer has nothing yet to tell a kick from.)
-                    let unseen = quiet > 5.5 * self.period
+                    let entry = quiet > 5.5 * self.period
                         && quiet < 60.0
                         && self.idle < 0.5
                         && self.drop.is_none()
-                        && self.clock - self.rolled >= AGAIN
-                        && self.now.is_none();
+                        && self.clock - self.rolled >= AGAIN;
+                    // (While the two bow, the room stays as it is and they
+                    // as they are. The phrases to come are counted from the
+                    // kick the drums came in on all the same, and the style
+                    // is kept for the first of them.)
+                    if entry && self.run == 2 && self.salute.is_some() {
+                        let at = self.clock - (h.age + apart) as f64;
+                        self.lined = Some((at, None));
+                        self.rooted = true;
+                        self.styled = at + (PHRASE + 1.0) * self.period as f64;
+                    }
+                    let unseen = entry && self.now.is_none() && self.salute.is_none();
                     // (Unless they are at blows over another drum.)
                     let fighting = self
                         .blows
@@ -3962,7 +4229,11 @@ impl Duel {
         // (A blade is taken up by one who stands ready, or is coming down
         // from over a roll, to land with it.)
         let armed = self.style == Style::Blades && self.idle < 0.5;
+        // (And is put away to bow, by one with no blow in hand, and not
+        // taken up again until the bow is made.)
+        let bows = self.salute.is_some();
         for f in &mut self.f {
+            let armed = armed && !(bows && (f.idle() || !f.armed));
             let over = f.act.mv == Mv::Leap && matches!(f.flight, Some(fl) if fl.t > 0.66 * fl.dur);
             if f.armed != armed && (f.idle() || !armed || over) {
                 f.armed = armed;
@@ -4044,6 +4315,7 @@ impl Duel {
         }
 
         self.roll(dt);
+        self.salute(dt);
         self.begin_queued();
         self.stand();
         self.blink(dt);
@@ -4061,7 +4333,17 @@ impl Duel {
         // The fighters: their moves' clocks, where they stand, their poses.
         let phase = (self.beats.rem_euclid(1.0)) as f32;
         let live = 1.0 - smoothstep(0.3, 0.8, self.idle);
-        let bounce = (0.5 - 0.5 * (TAU * phase).cos()) * live * (1.0 - smoothstep(0.0, QUICKEN, self.slow));
+        // (Nobody bounces through a bow: the two let go of it as they begin
+        // one, and it comes back by degrees once they are in their guards
+        // again. So neither the bow nor the guard after it begins with a
+        // start.)
+        self.bounces = if self.salute.is_some_and(|s| s.left.is_some()) {
+            (self.bounces - dt / 0.15).max(0.0)
+        } else {
+            (self.bounces + dt / 0.3).min(1.0)
+        };
+        let bounce =
+            (0.5 - 0.5 * (TAU * phase).cos()) * live * (1.0 - smoothstep(0.0, QUICKEN, self.slow)) * self.bounces;
         // (Where feet and backs meet the floor and the walls, a little dust:
         // scenery, in no voice's color.)
         let mut dust: Vec<(V2, f32)> = Vec::new();
@@ -4179,8 +4461,15 @@ impl Duel {
                 f.x = x;
             }
         }
-        // Between blows they keep their distance.
-        if grounded && self.f[0].idle() && self.f[1].idle() && self.f[0].next.is_empty() && self.f[1].next.is_empty() {
+        // Between blows they keep their distance. (To bow, they are put in
+        // their places by the bow.)
+        if grounded
+            && self.f[0].idle()
+            && self.f[1].idle()
+            && self.f[0].next.is_empty()
+            && self.f[1].next.is_empty()
+            && self.salute.is_none()
+        {
             // (With blades, at their points' length.)
             let neutral = if self.quiet() {
                 FORMS
@@ -4485,6 +4774,25 @@ impl Driver for Duel {
         }
         self.clock += dt as f64;
         self.period = a.grid.period().clamp(0.2, 2.0);
+        // The hearing waits for a song to begin: a file has been loaded,
+        // or nothing has sounded for a second, and what sounds next will be
+        // told of as a song. Then nothing is fought on into the silence,
+        // and nothing is thrown for what is to come: the two will bow to it
+        // first.
+        // (But a stream that stands still is paused, and goes on as the
+        // same song: the two hold as they are, as ever. And what the
+        // analyzer makes of the pause is no silence either, not until it
+        // has heard that stream go on: its `idle` under a half, and not
+        // rising.)
+        let stream = a.ahead.as_ref().filter(|s| self.score == Some(s.epoch));
+        let still = stream.is_some_and(|s| self.now.is_some_and(|(now, _)| s.now <= now));
+        let heard = a.idle < 0.5 && a.idle <= self.idle;
+        self.paused = stream.is_some() && (still || (self.paused && !heard));
+        let expected = a.grid.expects() && !self.paused;
+        if expected && !self.expected {
+            self.stop();
+        }
+        self.expected = expected;
         self.idle = a.idle;
         let hearing = Hearing::of(a);
         self.heard.clear();
@@ -4603,6 +4911,14 @@ impl Driver for Duel {
                 }
             }
         }
+        // Another song: another fight, begun with a bow. (One that begins
+        // in this one's hearing: not the song it first hears the middle
+        // of.)
+        let songs = a.form.songs;
+        if self.songs.is_some_and(|were| songs > were) {
+            self.begin_song();
+        }
+        self.songs = Some(songs);
         self.advance(a, dt);
         self.pack();
     }
@@ -5019,6 +5335,932 @@ mod tests {
         }
     }
 
+    /// A stretch of what the two are played (see `concert`).
+    #[derive(Clone, Copy)]
+    enum Played {
+        /// Nothing, for these seconds.
+        Nothing(f32),
+        /// The demo for these seconds, from where it was left.
+        Demo(f32),
+        /// A stream begins here, as when a file is sought in.
+        Stream,
+        /// A file is loaded here: a stream begins, and the app says that
+        /// what sounds next is another song.
+        Load,
+        /// The music is paused here for these seconds: the stream stands
+        /// still, the analyzer is handed nothing, and as it goes on the app
+        /// says that it is the same song.
+        Pause(f32),
+    }
+
+    /// The fight as `fight` has it, over more than the demo played through
+    /// once: over silences and pauses, and over streams that begin. With
+    /// `ahead`, each stream is known ahead from where it begins, as a file
+    /// is. (Music not known ahead comes from elsewhere, and nobody says
+    /// when a file is loaded.) `each` sees every frame, and may say that a
+    /// song begins (`Analysis::expect_song`), or do to the two what a blow
+    /// or a pause in the tune would. The Duel hears nothing of the first
+    /// `deaf` seconds.
+    fn concert(
+        ahead: bool,
+        played: &[Played],
+        fps: f32,
+        deaf: f32,
+        mut each: impl FnMut(usize, &mut Duel, &mut Analysis),
+    ) -> Duel {
+        use crate::audio::ahead::{self, Ahead, REACH};
+        use crate::audio::ring::Tap;
+        // All of it, as 48 kHz stereo; and the frame each stream begins at,
+        // and whether a file is loaded there; and the frame each pause
+        // comes at, and how many frames of the picture it lasts.
+        let mut synth = crate::audio::demo::DemoSynth::new(48_000);
+        let mut audio: Vec<f32> = Vec::new();
+        let mut streams: Vec<(usize, bool)> = Vec::new();
+        let mut pauses: Vec<(usize, usize)> = Vec::new();
+        for piece in played {
+            match *piece {
+                Played::Nothing(secs) | Played::Demo(secs) => {
+                    let from = audio.len();
+                    audio.resize(from + (secs as f64 * 48_000.0).round() as usize * 2, 0.0);
+                    if matches!(piece, Played::Demo(_)) {
+                        synth.render(&mut audio[from..]);
+                    }
+                }
+                Played::Stream => streams.push((audio.len() / 2, false)),
+                Played::Load => streams.push((audio.len() / 2, true)),
+                Played::Pause(secs) => pauses.push((audio.len() / 2, (secs * fps).round() as usize)),
+            }
+        }
+        if !ahead {
+            streams.clear();
+        }
+        let frames = audio.len() / 2;
+        let tap = Tap::new();
+        let mut a = Analysis::new();
+        a.reactivity = 0.5;
+        // Each stream's score, as frames of the tap: where it begins and
+        // ends, and its hits.
+        let scores: Vec<_> = (0..streams.len())
+            .map(|k| {
+                let from = streams[k].0;
+                let to = streams.get(k + 1).map_or(frames, |next| next.0);
+                let mut hits = ahead::score(&audio[from * 2..to * 2], 48_000, a.sensitivity, a.reactivity);
+                for h in &mut hits {
+                    h.at += from as u64;
+                }
+                (from as u64, to as u64, hits)
+            })
+            .collect();
+        let mut d = Duel::new();
+        if let Some(seed) = std::env::var("BUTTERCANDY_SEED").ok().and_then(|s| s.parse().ok()) {
+            d.shuffle(seed);
+        }
+        // (How much has gone into the tap, in how many frames of the
+        // picture; and which pause is next, and how long it has lasted.)
+        let (mut sent, mut run) = (0, 0);
+        let (mut pause, mut paused) = (0, 0);
+        let long = (frames as f64 * fps as f64 / 48_000.0) as usize + pauses.iter().map(|p| p.1).sum::<usize>();
+        for frame in 0..long {
+            if pauses.get(pause).is_some_and(|&(at, _)| sent >= at) {
+                a.update(None, 1.0 / fps);
+                paused += 1;
+                if paused >= pauses[pause].1 {
+                    (pause, paused) = (pause + 1, 0);
+                    a.expect_same();
+                }
+            } else {
+                run += 1;
+                let until = ((run as f64 * 48_000.0 / fps as f64).round() as usize).min(frames);
+                if streams.iter().any(|&(at, load)| load && (sent..until).contains(&at)) {
+                    a.expect_song();
+                }
+                tap.push_interleaved(&audio[sent * 2..until * 2], 2);
+                sent = until;
+                a.update(Some(&tap), 1.0 / fps);
+            }
+            let now = tap.written();
+            let stream = scores.iter().rposition(|(from, ..)| *from <= now);
+            a.ahead = stream.map(|k| {
+                let (from, to, hits) = &scores[k];
+                let reach = (now + (REACH * 48_000.0) as u64).min(*to);
+                let mut known = Ahead::of(hits, k as u64 + 1, now, reach, 48_000);
+                known.since = known.since.max(*from);
+                known
+            });
+            if frame >= (deaf * fps) as usize {
+                d.update(&a, 1.0 / fps);
+            }
+            each(frame, &mut d, &mut a);
+        }
+        d
+    }
+
+    /// What is seen of a song's bow as the fight goes by, frame by frame.
+    #[derive(Default)]
+    struct Bows {
+        fps: f32,
+        songs: Option<f32>,
+        /// By the driver's clock: when the song began; when both were first
+        /// on their feet after that with nothing landing; when they began
+        /// to bow, and when they were back in their guards. And how many
+        /// kicks the Duel had heard by then.
+        told: Option<f64>,
+        stood: Option<f64>,
+        began: Option<f64>,
+        ended: Option<f64>,
+        kicks: u32,
+        /// Where each stood as it began, and its ankles as it first stood
+        /// at attention; and the farthest any of them was from there before
+        /// it last did.
+        places: [f32; 2],
+        feet: [Option<[f32; 2]>; 2],
+        slid: f32,
+        /// Each one's head at attention, and its least and greatest with
+        /// the bow held: how far in front of where it stands, and how high.
+        upright: [Option<V2>; 2],
+        deep: [Option<(V2, V2)>; 2],
+        /// The joints a frame ago and how fast each was going; and for
+        /// every frame since the song began, the most any joint's speed
+        /// changed in it, a second.
+        was: Option<[Joints; 2]>,
+        fast: [[f32; JOINTS]; 2],
+        jolts: Vec<(f64, f32)>,
+    }
+
+    impl Bows {
+        fn at(fps: f32) -> Self {
+            Self { fps, ..Self::default() }
+        }
+
+        fn see(&mut self, d: &Duel, a: &Analysis) {
+            let songs = a.form.songs;
+            if self.songs.is_some_and(|were| songs > were) && self.told.is_none() {
+                self.told = Some(d.clock);
+            }
+            self.songs = Some(songs);
+            // They stay whole and in the room, whatever they are doing.
+            for f in &d.f {
+                let doing = format!(
+                    "{:.2}: {:?} at {:.2}, {:.2}, flight {}, lying {:.2}",
+                    d.clock,
+                    f.act.mv,
+                    -f.act.until,
+                    f.x,
+                    f.flight.is_some(),
+                    f.lying
+                );
+                for (i, j) in f.j.iter().enumerate() {
+                    assert!(j[0].is_finite() && j[1].is_finite(), "{doing}: joint {i} is {j:?}");
+                    assert!(
+                        j[0].abs() < 1.0 && j[1] > -1.1 && j[1] < 1.0,
+                        "{doing}: joint {i} at {j:?}"
+                    );
+                }
+                for i in 0..2 {
+                    let arm = dist(f.j[NECK_AT], f.j[ELBOW[i]]) + dist(f.j[ELBOW[i]], f.j[HAND[i]]);
+                    assert!(arm < ARM[0] + ARM[1] + 0.01, "{doing}: an arm of {arm}");
+                    let leg = dist(f.j[HIP], f.j[KNEE[i]]) + dist(f.j[KNEE[i]], f.j[ANKLE[i]]);
+                    assert!(leg < LEG[0] + LEG[1] + 0.01, "{doing}: a leg of {leg}");
+                }
+                assert!(f.x.abs() <= LIMIT + 0.07 && f.sunk < 0.05, "{doing}: sunk {}", f.sunk);
+            }
+            // How suddenly anything of them moves (as `motion_report` has it).
+            if let Some(was) = &self.was {
+                let mut most = 0.0f32;
+                for (k, f) in d.f.iter().enumerate() {
+                    for (i, q) in f.j.iter().enumerate() {
+                        let v = dist(*q, was[k][i]) * self.fps;
+                        if f.turn.abs() < 0.3 {
+                            most = most.max((v - self.fast[k][i]).abs() * self.fps);
+                        }
+                        self.fast[k][i] = v;
+                    }
+                }
+                if self.told.is_some() {
+                    self.jolts.push((d.clock, most));
+                }
+            }
+            self.was = Some([d.f[0].j, d.f[1].j]);
+            // Having bowed to each other, they do not bow again, each in its
+            // turn, to open their forms: not before a kick has sounded.
+            if self.ended.is_some() && d.kicks == self.kicks {
+                assert!(
+                    d.f.iter().all(|f| f.act.mv != Mv::Bow),
+                    "{:.2}: one bows again",
+                    d.clock
+                );
+            }
+            if self.told.is_none() || self.ended.is_some() {
+                return;
+            }
+            let bowing = [0, 1].map(|i| d.f[i].act.mv == Mv::Salute);
+            if self.began.is_none() {
+                let up = d.f.iter().all(|f| f.flight.is_none() && !f.down());
+                let landing = d.blows.iter().any(|b| !b.landed && b.out != Out::Void);
+                if self.stood.is_none() && up && !landing && d.drop.is_none() {
+                    self.stood = Some(d.clock);
+                }
+                if !bowing[0] && !bowing[1] {
+                    return;
+                }
+                // They begin as one, facing each other, a fair way apart.
+                self.began = Some(d.clock);
+                self.places = [d.f[0].x, d.f[1].x];
+                let gap = d.f[1].x - d.f[0].x;
+                assert!(bowing[0] && bowing[1], "{:.2}: one bows alone", d.clock);
+                assert!(
+                    d.f[0].facing == sign(gap) && d.f[1].facing == -sign(gap),
+                    "{:.2}: they bow facing {} and {}, at {:.2} and {:.2}",
+                    d.clock,
+                    d.f[0].facing,
+                    d.f[1].facing,
+                    d.f[0].x,
+                    d.f[1].x
+                );
+                // (Each to within a hair of its place.)
+                assert!(
+                    (BOW[0] - 0.03..=BOW[1] + 0.03).contains(&gap.abs()),
+                    "{:.2}: they bow {:.2} apart",
+                    d.clock,
+                    gap.abs()
+                );
+            }
+            if !bowing[0] && !bowing[1] {
+                self.ended = Some(d.clock);
+                self.kicks = d.kicks;
+                assert!(d.f.iter().all(|f| f.idle()), "{:.2}: not back in their guards", d.clock);
+                return;
+            }
+            // While they bow nothing else moves them, or the room.
+            assert!(bowing[0] && bowing[1], "{:.2}: one bows alone", d.clock);
+            assert!(d.drop.is_none(), "{:.2}: the room rolls under a bow", d.clock);
+            assert!(
+                (d.f[0].act.until - d.f[1].act.until).abs() < 1e-3,
+                "{:.2}: they do not bow as one",
+                d.clock
+            );
+            for (i, f) in d.f.iter().enumerate() {
+                let t = -f.act.until;
+                assert!(
+                    (f.x - self.places[i]).abs() < 1e-4 && f.flight.is_none() && f.pose.0[YAW].abs() < 0.02,
+                    "{:.2}: one that bows is moved, from {:.3} to {:.3}",
+                    d.clock,
+                    self.places[i],
+                    f.x
+                );
+                let head = [(f.j[HEAD][0] - f.x) * f.facing, f.j[HEAD][1] - FLOOR];
+                if (-0.44..-0.36).contains(&t) {
+                    self.upright[i] = Some(head);
+                }
+                if (0.02..0.58).contains(&t) {
+                    let (least, most) = self.deep[i].unwrap_or((head, head));
+                    self.deep[i] = Some((
+                        [least[0].min(head[0]), least[1].min(head[1])],
+                        [most[0].max(head[0]), most[1].max(head[1])],
+                    ));
+                }
+                if (-0.44..=1.04).contains(&t) {
+                    let at = [f.j[ANKLE[0]][0], f.j[ANKLE[1]][0]];
+                    let stand = *self.feet[i].get_or_insert(at);
+                    for k in 0..2 {
+                        self.slid = self.slid.max((at[k] - stand[k]).abs());
+                    }
+                }
+            }
+        }
+
+        /// The most any joint's speed changed in a frame between `from` and
+        /// `to` by the driver's clock, a second.
+        fn jolt(&self, from: f64, to: f64) -> f32 {
+            self.jolts
+                .iter()
+                .filter(|(at, _)| (from..to).contains(at))
+                .fold(0.0, |most, (_, jolt)| most.max(*jolt))
+        }
+
+        /// The bow was made, and well, and nothing in it or about it moved
+        /// more suddenly than the fight does; no blow landed in it, or
+        /// straight after it; and the fight was taken up again: a blow
+        /// landed on a kick within four seconds of it, or of `drums`, when
+        /// the kicks come in, if that is later (None: no kicks come). Where
+        /// the song began with a sound out of nothing, at `sound`, the bow
+        /// was the first thing made to it.
+        fn judge(&self, d: &Duel, what: &str, sound: Option<f64>, drums: Option<f64>) {
+            let (Some(told), Some(stood), Some(began), Some(ended)) = (self.told, self.stood, self.began, self.ended)
+            else {
+                panic!(
+                    "{what}: the song began at {:?}, they stood at {:?}, bowed from {:?} to {:?}",
+                    self.told, self.stood, self.began, self.ended
+                );
+            };
+            // How suddenly anything of them moves, as `motion_report` has
+            // it: into the bow (out of the guard to attention, and down),
+            // with it held, and out of it (up, and back into the guard).
+            let jolts = [
+                self.jolt(began - 0.05, began + 0.75),
+                self.jolt(began + 0.75, began + 1.35),
+                self.jolt(began + 1.35, ended + 0.02),
+            ];
+            let next = d
+                .landed
+                .iter()
+                .find(|l| l.at > began)
+                .map_or(f64::NAN, |l| l.at - ended);
+            // (How far each head goes from attention to the bow held:
+            // forward, and down.)
+            let heads = [0, 1].map(|i| {
+                self.upright[i]
+                    .zip(self.deep[i])
+                    .map(|(up, (least, most))| [least[0] - up[0], up[1] - most[1]])
+            });
+            eprintln!(
+                "{what}: the song began at {told:.2}, both stood {:.2} later, bowed {:.2} after that, for {:.2}, \
+                 and the next blow landed {next:.2} after it; a joint's speed changes {:.0} a second at most \
+                 going into it, {:.0} held, {:.0} coming out of it; their heads go {heads:.2?} forward and down",
+                stood - told,
+                began - stood,
+                ended - began,
+                jolts[0],
+                jolts[1],
+                jolts[2]
+            );
+            assert!(
+                began - stood < 1.0,
+                "{what}: they bowed {:.2} s after both stood",
+                began - stood
+            );
+            assert!(
+                (1.9..2.4).contains(&(ended - began)),
+                "{what}: the bow took {:.2} s",
+                ended - began
+            );
+            // No joint starts or stops more suddenly than the fight has
+            // them do. (Where the fight is quick, one joint in a hundred
+            // changes its speed by 5 from one frame to the next: the 630 a
+            // second of `motion_report`, at its 120 frames a second.)
+            let by = jolts.map(|j| j / self.fps);
+            assert!(
+                by[0] < 5.0 && by[1] < 0.5 && by[2] < 5.0,
+                "{what}: a joint of one that bows changes its speed by {by:.2?} in a frame"
+            );
+            for i in 0..2 {
+                let (Some(up), Some((least, most))) = (self.upright[i], self.deep[i]) else {
+                    panic!("{what}: {i} was not seen to bow");
+                };
+                // Deepest, its head is clearly lower and farther forward
+                // than when it stood; and it is held there, still.
+                assert!(
+                    up[1] - most[1] > 0.06 && least[0] - up[0] > 0.1,
+                    "{what}: the head of {i} from {up:?} to {least:?}"
+                );
+                assert!(
+                    most[0] - least[0] < 2e-3 && most[1] - least[1] < 2e-3,
+                    "{what}: the head of {i} moves while the bow is held, {least:?} to {most:?}"
+                );
+            }
+            assert!(self.slid < 1e-3, "{what}: a foot slides {} under a bow", self.slid);
+            // Nothing lands in the bow, or for a moment after it.
+            let after = ended + BREATH as f64 - 0.03;
+            let during: Vec<_> = d.landed.iter().filter(|l| l.at >= began && l.at <= after).collect();
+            assert!(during.is_empty(), "{what}: blows land in the bow: {during:?}");
+            if let Some(sound) = sound {
+                assert!(
+                    began - sound < 1.0,
+                    "{what}: they bowed {:.2} s into the song",
+                    began - sound
+                );
+                let before: Vec<_> = d.landed.iter().filter(|l| l.at > sound - 0.1 && l.at < began).collect();
+                assert!(
+                    before.is_empty(),
+                    "{what}: blows land on the song's first sounds: {before:?}"
+                );
+            }
+            if let Some(drums) = drums {
+                let blow = |l: &&Landed| l.voice == 0 && !matches!(l.out, "void" | "form" | "fall" | "slam");
+                let next = d.landed.iter().filter(blow).find(|l| l.at > ended);
+                assert!(
+                    next.is_some_and(|l| l.at < ended.max(drums) + 4.0),
+                    "{what}: after the bow, which ended at {ended:.2}, the first blow on a kick is {next:?}"
+                );
+            }
+        }
+    }
+
+    /// When a song begins the two bow to each other, and then fight: where
+    /// it is the first music heard, or comes after a silence, or is another
+    /// file loaded. Where it begins with a sound out of nothing, the bow
+    /// comes before any blow. And it is the only bow they make before the
+    /// drums play.
+    #[test]
+    fn they_bow_as_a_song_begins() {
+        use Played::*;
+        let fps = rate();
+        for ahead in [true, false] {
+            // What is played, when its song's first sound is (where it
+            // comes out of nothing), and when the kicks are in from.
+            let songs: [(&str, &[Played], Option<f64>, f64); 4] = [
+                // The first music heard: the fight opens with the bow. (The
+                // demo's kicks come in 7.75 seconds into it.)
+                (
+                    "the first song",
+                    &[Nothing(1.5), Load, Nothing(0.2), Demo(11.5)],
+                    Some(1.7),
+                    9.45,
+                ),
+                // A silence in the music, and it goes on: that is a song
+                // beginning too. (Known ahead, the last kick before it
+                // sends one of them across the room.)
+                (
+                    "after a silence",
+                    &[Stream, Demo(14.0), Nothing(2.5), Demo(7.5)],
+                    Some(16.5),
+                    0.0,
+                ),
+                // A file loaded when the last has only just ended.
+                (
+                    "the next file",
+                    &[Stream, Demo(10.5), Nothing(0.5), Load, Nothing(0.2), Demo(7.0)],
+                    Some(11.2),
+                    0.0,
+                ),
+                // And one loaded over the last, in the middle of the fight.
+                ("a file over another", &[Stream, Demo(10.5), Load, Demo(7.5)], None, 0.0),
+            ];
+            for (what, played, sound, drums) in songs {
+                // (Music that is not known ahead comes from elsewhere:
+                // nobody says that a file is loaded, and it is the silence
+                // that tells of a song.)
+                if !ahead && what.contains("file") {
+                    continue;
+                }
+                let mut bows = Bows::at(fps);
+                let d = concert(ahead, played, fps, 0.0, |_, d, a| bows.see(d, a));
+                bows.judge(&d, &format!("ahead {ahead} at {fps}, {what}"), sound, Some(drums));
+            }
+        }
+
+        // Having bowed to each other they go on to their forms, where the
+        // tune plays alone, and not to the bows a quiet passage's forms
+        // open with: not even after a pause in the tune. (One is made of it
+        // here: as if the last form were five seconds ago.)
+        let mut bows = Bows::at(fps);
+        let mut paused = None;
+        let played = [Nothing(1.5), Load, Nothing(0.2), Demo(7.0)];
+        let d = concert(true, &played, fps, 0.0, |_, d, a| {
+            if paused.is_none() && bows.ended.is_some_and(|ended| d.clock > ended + 0.3) {
+                d.since_form = 5.0;
+                paused = Some(d.clock);
+            }
+            bows.see(d, a);
+        });
+        let paused = paused.unwrap_or(f64::MAX);
+        let forms: Vec<Mv> = d
+            .landed
+            .iter()
+            .filter(|l| l.out == "form" && l.at > paused)
+            .map(|l| l.mv)
+            .collect();
+        assert!(
+            forms.len() >= 2 && !forms.contains(&Mv::Bow),
+            "at {fps}, after the bow they show {forms:?}"
+        );
+    }
+
+    /// A song told of in the middle of a fight stops it, whatever the two
+    /// were doing, and they bow as soon as both are on their feet: at a
+    /// moment like any other, with one of them in the air, with the room
+    /// rolling, with a blow on its way (which is off) or all but landed
+    /// (which lands), and with one of them knocked down.
+    #[test]
+    fn they_stop_the_fight_to_bow() {
+        use Played::*;
+        let fps = rate();
+        for ahead in [true, false] {
+            type When = fn(&Duel) -> bool;
+            // (A blow of one of them, both on their feet, from so long
+            // before it lands to so long before.)
+            fn blow(d: &Duel, from: f32, to: f32) -> bool {
+                d.f.iter().all(|f| f.flight.is_none() && !f.down())
+                    && d.f
+                        .iter()
+                        .any(|f| f.act.strikes && f.act.blow.is_some() && (from..to).contains(&f.act.until))
+            }
+            // What the two are doing as the song is told of: looked for
+            // from so many seconds in, for so many. (One of them in the air
+            // is a rarer thing where the music is guessed.)
+            let moments: [(&str, f64, f64, When); 5] = [
+                ("in the fight", 10.5, 4.0, |_| true),
+                ("with one in the air", 9.9, 8.0, |d| {
+                    d.drop.is_none() && d.f.iter().any(|f| f.flight.is_some() && !f.down())
+                }),
+                // (The roll the drums come in with.)
+                ("with the room rolling", 6.0, 4.0, |d| d.drop.is_some_and(|r| r.leapt)),
+                ("with a blow on its way", 11.0, 4.0, |d| blow(d, 0.15, 0.3)),
+                ("with a blow landing", 11.0, 4.0, |d| blow(d, 0.02, 0.1)),
+            ];
+            for (what, after, within, when) in moments {
+                let mut bows = Bows::at(fps);
+                let mut said = None;
+                let played = [Stream, Demo((after + within) as f32 + 9.5)];
+                let d = concert(ahead, &played, fps, 0.0, |_, d, a| {
+                    if said.is_none() && d.clock >= after && when(d) {
+                        a.expect_song();
+                        said = Some(d.clock);
+                    }
+                    bows.see(d, a);
+                });
+                let what = format!("ahead {ahead} at {fps}, {what}");
+                let said = said.unwrap_or_else(|| panic!("{what}: never so"));
+                assert!(said < after + within, "{what}: only at {said:.2}");
+                bows.judge(&d, &what, None, Some(0.0));
+                // (The blow that was on its way never landed, and the one
+                // that had all but landed did.)
+                let began = bows.began.unwrap_or(f64::MAX);
+                let lands = d.landed.iter().filter(|l| l.at > said && l.at < began).count();
+                if what.ends_with("on its way") {
+                    assert_eq!(lands, 0, "{what}: it landed");
+                } else if what.ends_with("landing") {
+                    assert_eq!(lands, 1, "{what}: {lands} landed");
+                }
+            }
+
+            // With one of them knocked down (as a blow that puts it on its
+            // back does it, whatever the fight happens to hold at this
+            // frame rate): thrown, and lying where it fell.
+            for lying in [false, true] {
+                let mut bows = Bows::at(fps);
+                let (mut down, mut said) = (None, false);
+                let d = concert(ahead, &[Stream, Demo(21.0)], fps, 0.0, |_, d, a| {
+                    let up = |f: &Fighter| f.flight.is_none() && !f.down();
+                    let clear = d.drop.is_none() && d.blows.iter().all(|b| b.landed || b.until > 0.3);
+                    if down.is_none() && d.clock >= 10.5 && clear && d.f.iter().all(up) {
+                        // (The one with the more room behind it.)
+                        let behind = |k: usize| LIE - sign(d.f[k].x - d.f[1 - k].x) * d.f[k].x;
+                        let k = usize::from(behind(1) > behind(0));
+                        let dir = sign(d.f[k].x - d.f[1 - k].x);
+                        let f = &mut d.f[k];
+                        let back = (LIE - dir * f.x).clamp(0.0, 0.3);
+                        f.thrown(dir * back / 0.4, 0.5 * GRAVITY * 0.4, true);
+                        f.stun = 0.4 + 0.7;
+                        down = Some(k);
+                    }
+                    if !said && down.is_some_and(|k| !lying || d.f[k].lying > 0.0) {
+                        a.expect_song();
+                        said = true;
+                    }
+                    bows.see(d, a);
+                });
+                let what = format!(
+                    "ahead {ahead} at {fps}, with one {}",
+                    if lying { "on its back" } else { "thrown" }
+                );
+                assert!(said, "{what}: never so");
+                bows.judge(&d, &what, None, Some(0.0));
+            }
+        }
+
+        // And with one of them sent across the room by the last blow before
+        // the drums fall silent, the two moving slowly: they bow in the
+        // silence.
+        let mut bows = Bows::at(fps);
+        let mut said = false;
+        let d = concert(true, &[Stream, Demo(14.0), Nothing(6.0)], fps, 0.0, |_, d, a| {
+            if !said && d.clock >= 13.0 && d.slow > 0.0 && d.f.iter().any(|f| f.down()) {
+                a.expect_song();
+                said = true;
+            }
+            bows.see(d, a);
+        });
+        let what = format!("at {fps}, with one sent flying");
+        assert!(said, "{what}: never so");
+        bows.judge(&d, &what, None, None);
+    }
+
+    /// A new song is a new fight: the room rolls with its phrases, counted
+    /// from the kick its drums come in on, and not with those of the song
+    /// before.
+    #[test]
+    fn the_room_rolls_with_the_new_songs_phrases() {
+        use Played::*;
+        let fps = rate();
+        // (The demo's phrases are of 15.5 seconds, and its drums come in
+        // 7.75 seconds into it.)
+        let phrase = 15.5;
+        let rolls = |d: &Duel| -> Vec<f64> {
+            d.landed
+                .iter()
+                .filter(|l| l.mv == Mv::Leap && l.out == "slam")
+                .map(|l| l.at)
+                .collect()
+        };
+        for ahead in [true, false] {
+            // The first song, after a silence: the fight that follows the
+            // bow is the one there is without it (see
+            // `the_room_rolls_with_every_phrase`), that much later. The
+            // drums' coming in rolls the room, and so does every phrase
+            // counted from there.
+            let began = 1.7;
+            let d = concert(
+                ahead,
+                &[Nothing(1.5), Load, Nothing(0.2), Demo(41.3)],
+                fps,
+                0.0,
+                |_, _, _| {},
+            );
+            let rolls_first = rolls(&d);
+            eprintln!("ahead {ahead} at {fps}, the first song: the room rolls at {rolls_first:.2?}");
+            assert_eq!(rolls_first.len(), 3, "{rolls_first:.2?}");
+            // (Guessed, the two come down a kick or two after the drums
+            // have come in.)
+            let entry = rolls_first[0] - (began + 7.75);
+            assert!(
+                if ahead {
+                    entry.abs() < 0.15
+                } else {
+                    entry > 0.0 && entry < 2.0
+                },
+                "{rolls_first:.2?}"
+            );
+            for (at, line) in rolls_first[1..].iter().zip([23.25, 38.75]) {
+                assert!(
+                    (at - (began + line)).abs() < 0.15,
+                    "no roll at {line}: {rolls_first:.2?}"
+                );
+            }
+
+            // And a song told of in the middle of another, whose drums go
+            // on through it: the room does not roll on the line of the song
+            // before (23.25), but a phrase after the bar that the new
+            // song's first kick was in, and a phrase after that.
+            let (mut kicks, mut was): (Vec<f64>, f32) = (Vec::new(), 0.0);
+            let mut told = None;
+            let d = concert(ahead, &[Stream, Demo(54.0)], fps, 0.0, |_, d, a| {
+                if a.onsets[0].count > was {
+                    kicks.push(d.clock - a.onsets[0].ages[0] as f64);
+                }
+                was = a.onsets[0].count;
+                if told.is_none() && d.clock >= 20.0 {
+                    a.expect_song();
+                    told = Some(d.clock);
+                }
+            });
+            let rolls_next = rolls(&d);
+            // (A kick as the song is told of is its first.)
+            let first = kicks.iter().copied().find(|&k| k > 20.0 - 0.25).unwrap_or(f64::MAX);
+            eprintln!(
+                "ahead {ahead} at {fps}, a song in the middle of another: the room rolls at {rolls_next:.2?}, \
+                 the song's first kick at {first:.2}"
+            );
+            let after: Vec<f64> = rolls_next.iter().copied().filter(|&at| at > 20.0).collect();
+            assert_eq!(rolls_next.len() - after.len(), 1, "{rolls_next:.2?}");
+            assert_eq!(after.len(), 2, "{rolls_next:.2?}");
+            // (The line is the bar's: up to a beat from the kick's own.)
+            assert!((after[0] - (first + phrase)).abs() < 0.65, "{rolls_next:.2?}");
+            assert!((after[1] - after[0] - phrase).abs() < 0.15, "{rolls_next:.2?}");
+        }
+    }
+
+    /// One bow is made to a song, or none. Another song told of while the
+    /// two bow changes nothing of the bow they are making, and brings no
+    /// second; nor does a file sought in while they bow. And a bow that
+    /// cannot be made is given up: with one of them kept out of its guard
+    /// for longer than the bow waits (here stunned, as by blow after blow),
+    /// the fight goes on without it.
+    #[test]
+    fn they_bow_once_or_not_at_all() {
+        use Played::*;
+        let fps = rate();
+        let blow = |l: &&Landed| l.voice == 0 && !matches!(l.out, "void" | "form" | "fall" | "slam");
+        for ahead in [true, false] {
+            let what = format!("ahead {ahead} at {fps}, with another song hard on the first");
+            let mut bows = Bows::at(fps);
+            let (mut said, mut again) = (false, None);
+            let d = concert(ahead, &[Stream, Demo(20.0)], fps, 0.0, |_, d, a| {
+                let bowing = d.salute.is_some() || d.f.iter().any(|f| f.act.mv == Mv::Salute);
+                if !said && d.clock >= 10.5 {
+                    a.expect_song();
+                    said = true;
+                } else if again.is_none() && bows.began.is_some_and(|began| d.clock > began + 1.0) {
+                    a.expect_song();
+                    again = Some(a.form.songs);
+                } else if bows.ended.is_some() {
+                    // (Both were told of.)
+                    assert!(again.is_some_and(|songs| a.form.songs > songs), "{what}: {again:?}");
+                    assert!(!bowing, "{what}: they bow again at {:.2}", d.clock);
+                }
+                bows.see(d, a);
+            });
+            bows.judge(&d, &what, None, Some(0.0));
+
+            let what = format!("ahead {ahead} at {fps}, with one kept out of its guard");
+            let (mut said, mut waits, mut over) = (None, None, None);
+            let d = concert(ahead, &[Stream, Demo(21.0)], fps, 0.0, |_, d, a| {
+                if said.is_none() && d.clock >= 10.5 {
+                    a.expect_song();
+                    said = Some(d.clock);
+                }
+                let Some(said) = said else { return };
+                if d.clock < said + PATIENCE as f64 + 0.5 {
+                    d.f[0].stun = d.f[0].stun.max(0.2);
+                }
+                assert!(
+                    d.f.iter().all(|f| f.act.mv != Mv::Salute),
+                    "{what}: they bow at {:.2}",
+                    d.clock
+                );
+                if d.salute.is_some() {
+                    waits.get_or_insert(d.clock);
+                } else if waits.is_some() {
+                    over.get_or_insert(d.clock);
+                }
+            });
+            let (Some(waits), Some(over)) = (waits, over) else {
+                panic!("{what}: the bow waited from {waits:?} to {over:?}");
+            };
+            assert!(
+                (over - waits - PATIENCE as f64).abs() < 0.1,
+                "{what}: given up after {:.2} s",
+                over - waits
+            );
+            // (No blow while it waited, once what was landing had landed;
+            // and the fight is taken up after.)
+            let during = d.landed.iter().filter(|l| l.at > waits + 1.0 && l.at <= over).count();
+            assert_eq!(during, 0, "{what}: blows land while the bow waits");
+            let next = d.landed.iter().filter(blow).find(|l| l.at > over);
+            assert!(
+                next.is_some_and(|l| l.at < over + 4.5),
+                "{what}: after the bow was given up at {over:.2}, the first blow on a kick is {next:?}"
+            );
+        }
+
+        // And a file sought in while the two bow: what was planned is off,
+        // and the bow is made to its end all the same.
+        let what = format!("at {fps}, with the file sought in as they bow");
+        let mut bows = Bows::at(fps);
+        let mut said = false;
+        let sought = 12.2;
+        let d = concert(true, &[Stream, Demo(sought), Stream, Demo(8.0)], fps, 0.0, |_, d, a| {
+            if !said && d.clock >= 10.5 {
+                a.expect_song();
+                said = true;
+            }
+            bows.see(d, a);
+        });
+        let then = sought as f64;
+        assert!(
+            bows.began.is_some_and(|began| began < then) && bows.ended.is_some_and(|ended| ended > then),
+            "{what}: they bowed from {:?} to {:?}",
+            bows.began,
+            bows.ended
+        );
+        bows.judge(&d, &what, None, Some(0.0));
+    }
+
+    /// Nobody bows while the song goes on: not through the demo played
+    /// from its first sound, which is no song beginning; not where a file
+    /// is sought in; and not for a song that began before the Duel was
+    /// listening.
+    #[test]
+    fn nobody_bows_while_the_song_goes_on() {
+        use Played::*;
+        let fps = rate();
+        for ahead in [true, false] {
+            let mut songs = 0.0f32;
+            let bows = |d: &Duel| d.salute.is_some() || d.f.iter().any(|f| f.act.mv == Mv::Salute);
+            fight(ahead, 30.0, fps, |frame, d, a| {
+                songs = songs.max(a.form.songs);
+                assert!(!bows(d), "frame {frame}: a bow, ahead {ahead}");
+            });
+            assert_eq!(songs, 0.0, "a song began in the demo");
+            let sought = [Stream, Demo(12.0), Stream, Demo(8.0)];
+            concert(ahead, &sought, fps, 0.0, |frame, d, a| {
+                songs = songs.max(a.form.songs);
+                assert!(
+                    !bows(d),
+                    "frame {frame}: a bow where the file is sought in, ahead {ahead}"
+                );
+            });
+            assert_eq!(songs, 0.0, "a song began where the file was sought in");
+            let late = [Nothing(1.5), Load, Demo(18.0)];
+            concert(ahead, &late, fps, 4.0, |frame, d, a| {
+                songs = songs.max(a.form.songs);
+                assert!(
+                    !bows(d),
+                    "frame {frame}: a bow for a song begun before it listened, ahead {ahead}"
+                );
+            });
+            assert_eq!(songs, 1.0, "songs begun");
+        }
+    }
+
+    /// A pause is no silence, and what sounds after it no song: while the
+    /// stream stands still the two hold as they are, and what they had
+    /// planned lands as it goes on, as it would have with no pause. However
+    /// long the pause is: short, or long, or just so long that the analyzer
+    /// calls it a silence as the music goes on.
+    #[test]
+    fn the_fight_holds_through_a_pause() {
+        use Played::*;
+        let fps = rate();
+        // The fight to `at` and on, with the music paused there for so many
+        // frames of the picture. With it: what was planned a moment before
+        // (who is to strike, with what, and when by the driver's clock);
+        // how many frames into the pause the analyzer called it a silence,
+        // if it did; and whether it only did so once the music went on.
+        let play = |at: f32, pause: usize| {
+            let what = format!("at {fps}, paused at {at} for {pause} frames");
+            let mark = (at * fps) as usize - 2;
+            let (mut planned, mut called, mut late) = (Vec::new(), None, false);
+            let (mut last, mut stood, mut idle) = (0, 0, 0.0);
+            let mut played = vec![Stream, Demo(at), Demo(1.5)];
+            if pause > 0 {
+                played.insert(2, Pause(pause as f32 / fps));
+            }
+            let d = concert(true, &played, fps, 0.0, |frame, d, a| {
+                if frame == mark {
+                    let coming = d.blows.iter().filter(|b| !b.landed && b.at.is_none() && b.until > 0.02);
+                    planned.extend(coming.map(|b| (b.by, b.mv, d.clock + b.until as f64)));
+                }
+                let now = a.ahead.as_ref().map_or(0, |s| s.now);
+                let still = frame > mark && now <= last;
+                stood += still as usize;
+                if frame > mark && idle < 0.5 && a.idle >= 0.5 {
+                    called.get_or_insert(stood);
+                    late |= !still;
+                }
+                (last, idle) = (now, a.idle);
+                assert_eq!(a.form.songs, 0.0, "{what}: a song began");
+                assert!(
+                    d.salute.is_none() && d.f.iter().all(|f| f.act.mv != Mv::Salute),
+                    "{what}: a bow at {:.2}",
+                    d.clock
+                );
+            });
+            (d, planned, called, late)
+        };
+        let lands = |d: &Duel, by: usize, mv: Mv, at: f64| {
+            d.landed
+                .iter()
+                .any(|l| l.by == by && l.mv == mv && (l.at - at).abs() < 0.025)
+        };
+        let (mut held, mut lately) = (0, 0);
+        for (at, short, long) in [(8.9f32, 0.5f32, 3.0f32), (10.5, 1.0, 5.0)] {
+            let (plain, planned, ..) = play(at, 0);
+            // (The long one tells how long the analyzer takes.)
+            let long = (long * fps) as usize;
+            let first = play(at, long);
+            let called = first.2.expect("the analyzer called a long pause no silence");
+            let rest = [(short * fps) as usize, called - 1, called - 2].map(|pause| (pause, play(at, pause)));
+            for (pause, (d, again, own, late)) in std::iter::once((long, first)).chain(rest) {
+                let what = format!("at {fps}, paused at {at} for {pause} frames");
+                lately += late as usize;
+                assert_eq!(planned, again, "{what}: what was planned");
+                let (at, long) = (at as f64, pause as f64 / fps as f64);
+                eprintln!(
+                    "{what}: {} blows planned; the analyzer calls it a silence {}",
+                    planned.len(),
+                    match own {
+                        Some(_) if late => "as the music goes on".to_string(),
+                        Some(frames) => format!("{frames} frames into it"),
+                        None => "never".to_string(),
+                    }
+                );
+                for &(by, mv, when) in &planned {
+                    if lands(&plain, by, mv, when) {
+                        held += 1;
+                        assert!(
+                            lands(&d, by, mv, when + long),
+                            "{what}: the {mv:?} of {by} that was to land at {when:.2} did not, after the pause: {:.2?}",
+                            d.landed
+                                .iter()
+                                .filter(|l| l.at > at)
+                                .map(|l| (l.by, l.mv, l.at))
+                                .collect::<Vec<_>>()
+                        );
+                    }
+                }
+                // Nothing lands while it is paused, once what was landing
+                // has.
+                let during: Vec<_> = d
+                    .landed
+                    .iter()
+                    .filter(|l| l.at > at + 0.5 && l.at <= at + long)
+                    .collect();
+                assert!(during.is_empty(), "{what}: blows land in the pause: {during:?}");
+            }
+        }
+        assert!(held >= 8, "only {held} blows were planned where the music paused");
+        // (At the displays' rates a frame of the picture brings the analyzer
+        // too little of the music to hear that it has gone on: there it
+        // calls a pause of just that length a silence in the frame after.)
+        if fps >= 144.0 {
+            assert!(
+                lately >= 1,
+                "the analyzer called no pause a silence as the music went on"
+            );
+        }
+    }
+
     /// Prints how the fight over the demo moves: how near each other the two
     /// stand, how they hold themselves, how much a foot on the ground slides,
     /// how suddenly anything of them moves, and how a blow arrives and is
@@ -5307,7 +6549,10 @@ mod tests {
     /// Saves the fight over the demo as strips of frames, a twelfth of a
     /// second apart, to the folder named by BUTTERCANDY_SHEETS; with
     /// BUTTERCANDY_GUESSED, as it is fought when the music is not known
-    /// ahead.
+    /// ahead. With BUTTERCANDY_SONG, a song begins that many seconds in (as
+    /// when a file is loaded), and with BUTTERCANDY_SILENCE the demo comes
+    /// after that many seconds of nothing, which makes a song of it: to
+    /// look at the bow.
     #[test]
     #[ignore = "draws pictures to look at"]
     fn fight_sheets() {
@@ -5324,70 +6569,87 @@ mod tests {
         let h = w * 19 / 30;
         let mut sheet = Sheet::new(cols * w, rows * h);
         let first = (from * fps) as usize;
-        fight(
-            std::env::var("BUTTERCANDY_GUESSED").is_err(),
-            from + (cols * rows * every) as f32 / fps + 0.2,
-            fps,
-            |frame, d, _| {
-                if frame < first || !(frame - first).is_multiple_of(every) {
-                    return;
+        let mut draw = |frame: usize, d: &Duel| {
+            if frame < first || !(frame - first).is_multiple_of(every) {
+                return;
+            }
+            let n = (frame - first) / every;
+            if n >= cols * rows {
+                return;
+            }
+            let (col, row) = (n % cols, n / cols);
+            // (BUTTERCANDY_ZOOM: this many times nearer, about the two
+            // of them.)
+            let scale = w as f32 * 0.466 * zoom;
+            let seen = 1.0 / zoom;
+            let mid = (0.5 * (d.f[0].x + d.f[1].x)).clamp(seen - 1.0, 1.0 - seen);
+            let origin = [
+                (col * w) as f32 + w as f32 / 2.0 - mid * scale,
+                (row * h) as f32 + 0.43 * scale / zoom,
+            ];
+            let at = |p: V2| [origin[0] + p[0] * scale, origin[1] - (p[1] + 1.0 - 0.65 / zoom) * scale];
+            // The floor and the walls.
+            sheet.line(at([-1.0, FLOOR]), at([1.0, FLOOR]), 0.5, [70, 70, 90]);
+            for x in [-1.0, 1.0] {
+                sheet.line(at([x, FLOOR]), at([x, FLOOR + 0.8]), 0.5, [70, 70, 90]);
+            }
+            for (k, f) in d.f.iter().enumerate() {
+                let color = if k == 0 { [240, 240, 250] } else { [250, 190, 120] };
+                let o = at([0.0, 0.0]);
+                // (Held by a blow, it is drawn brighter.)
+                let color = if f.jolt > 0.0 {
+                    color
+                } else {
+                    color.map(|c| (c as f32 * 0.86) as u8)
+                };
+                sheet.figure(&f.j, o, scale, color);
+                if f.blade > 0.1 {
+                    let hand = f.j[HAND[1]];
+                    sheet.line(
+                        at(hand),
+                        at(add(hand, mul(f.way, BLADE * f.blade))),
+                        1.0,
+                        [120, 220, 255],
+                    );
                 }
-                let n = (frame - first) / every;
-                if n >= cols * rows {
-                    return;
-                }
-                let (col, row) = (n % cols, n / cols);
-                // (BUTTERCANDY_ZOOM: this many times nearer, about the two
-                // of them.)
-                let scale = w as f32 * 0.466 * zoom;
-                let seen = 1.0 / zoom;
-                let mid = (0.5 * (d.f[0].x + d.f[1].x)).clamp(seen - 1.0, 1.0 - seen);
-                let origin = [
-                    (col * w) as f32 + w as f32 / 2.0 - mid * scale,
-                    (row * h) as f32 + 0.43 * scale / zoom,
-                ];
-                let at = |p: V2| [origin[0] + p[0] * scale, origin[1] - (p[1] + 1.0 - 0.65 / zoom) * scale];
-                // The floor and the walls.
-                sheet.line(at([-1.0, FLOOR]), at([1.0, FLOOR]), 0.5, [70, 70, 90]);
-                for x in [-1.0, 1.0] {
-                    sheet.line(at([x, FLOOR]), at([x, FLOOR + 0.8]), 0.5, [70, 70, 90]);
-                }
-                for (k, f) in d.f.iter().enumerate() {
-                    let color = if k == 0 { [240, 240, 250] } else { [250, 190, 120] };
-                    let o = at([0.0, 0.0]);
-                    // (Held by a blow, it is drawn brighter.)
-                    let color = if f.jolt > 0.0 {
-                        color
-                    } else {
-                        color.map(|c| (c as f32 * 0.86) as u8)
+            }
+            for o in &d.orbs {
+                sheet.ring(at(o.at), 4.0, 1.0, [255, 255, 160]);
+            }
+            for x in &d.fx {
+                if x.age < 0.09 {
+                    let color = match x.voice as i32 {
+                        0 => [255, 80, 80],
+                        1 => [80, 255, 120],
+                        2 => [90, 160, 255],
+                        _ => [150, 150, 150],
                     };
-                    sheet.figure(&f.j, o, scale, color);
-                    if f.blade > 0.1 {
-                        let hand = f.j[HAND[1]];
-                        sheet.line(
-                            at(hand),
-                            at(add(hand, mul(f.way, BLADE * f.blade))),
-                            1.0,
-                            [120, 220, 255],
-                        );
-                    }
+                    sheet.ring(at(x.at), 6.0 + 30.0 * x.size, 1.2, color);
                 }
-                for o in &d.orbs {
-                    sheet.ring(at(o.at), 4.0, 1.0, [255, 255, 160]);
+            }
+        };
+        let ahead = std::env::var("BUTTERCANDY_GUESSED").is_err();
+        let seconds = from + (cols * rows * every) as f32 / fps + 0.2;
+        let (song, silence) = (var("BUTTERCANDY_SONG", -1.0), var("BUTTERCANDY_SILENCE", 0.0));
+        let songs = song >= 0.0 || silence > 0.0;
+        if songs {
+            use Played::*;
+            let mut said = false;
+            let played: &[Played] = if silence > 0.0 {
+                &[Nothing(silence), Load, Demo(seconds - silence)]
+            } else {
+                &[Stream, Demo(seconds)]
+            };
+            concert(ahead, played, fps, 0.0, |frame, d, a| {
+                if song >= 0.0 && !said && frame as f32 >= song * fps {
+                    a.expect_song();
+                    said = true;
                 }
-                for x in &d.fx {
-                    if x.age < 0.09 {
-                        let color = match x.voice as i32 {
-                            0 => [255, 80, 80],
-                            1 => [80, 255, 120],
-                            2 => [90, 160, 255],
-                            _ => [150, 150, 150],
-                        };
-                        sheet.ring(at(x.at), 6.0 + 30.0 * x.size, 1.2, color);
-                    }
-                }
-            },
-        );
-        sheet.save(&dir.join(format!("fight-{from}.png")));
+                draw(frame, d);
+            });
+        } else {
+            fight(ahead, seconds, fps, |frame, d, _| draw(frame, d));
+        }
+        sheet.save(&dir.join(format!("{}-{from}.png", if songs { "song" } else { "fight" })));
     }
 }

@@ -172,7 +172,9 @@ or a **microphone**.
     silent are all met by a guard that gives ground, until the last of them,
     when the one that gave it sends the other the length of the room in slow
     motion; and while no drum plays, they bow and show their forms, a move to
-    each note.
+    each note. And a song that begins is a new fight: the two stop, come to
+    stand facing each other, straighten up out of their guards and bow, and
+    only then fight on.
 - **The Classics** are the scenes buttercandy began with: in each one, every
   voice of the music has something of its own to move.
   - *Skyline*: the spectrum as a city on water. The kick rings the water,
@@ -219,9 +221,10 @@ or a **microphone**.
   pitch class) and the harmony's place on the circle of fifths; the tempo,
   the beat where the music has it, and bars of three or of four; the chord
   and the key; the form of the song (which part of it is playing, whether it
-  is building up, the beat coming back); and where each pitch sits between
-  the speakers, and how sharply. A music file is heard through as it is
-  loaded, so its beats, its bars and its changes of part are known ahead.
+  is building up, the beat coming back, and when another song begins); and
+  where each pitch sits between the speakers, and how sharply. A music file
+  is heard through as it is loaded, so its beats, its bars and its changes
+  of part are known ahead.
 - **Custom interface**: every panel, icon and glyph is drawn by one shader:
   liquid glass that refracts the visuals behind it, with lit, bevelled edges;
   vector icons; system fonts with full Unicode fallback. It fades out when
@@ -459,7 +462,7 @@ Retina copy), laid out by [packaging/macos/dmg.json](packaging/macos/dmg.json).
 
 | Path | What lives there |
 | --- | --- |
-| `src/audio/` | The engine (`mod.rs`), decoder thread and seeking (`player.rs`), polyphase resampler, FFT, analysis (`analysis.rs`, with the drum net in `drums.rs`, the beat and the bars in `grid.rs` and the song's form in `form.rs`), the scorer that hears files and the demo ahead (`ahead.rs`), the survey that hears a whole file as it is loaded (`survey.rs`), demo synth and the lock-free buffers. Also what the analyzer is measured with: a test band (`band.rs`) and its judge (`judge.rs`), the made-up kits the drum net is taught on (`kit.rs`, `train.rs`) and the scoring against marked recordings (`real.rs`). |
+| `src/audio/` | The engine (`mod.rs`), decoder thread and seeking (`player.rs`), polyphase resampler, FFT, analysis (`analysis.rs`, with the drum net in `drums.rs`, the beat and the bars in `grid.rs` and the song's form in `form.rs`), the scorer that hears files and the demo ahead (`ahead.rs`), the survey that hears a whole file as it is loaded (`survey.rs`) and finds its beats and bars in the whole of it (`whole.rs`), demo synth and the lock-free buffers. Also what the analyzer is measured with: a test band (`band.rs`) and its judge (`judge.rs`), the made-up kits the drum net is taught on (`kit.rs`, `train.rs`) and the scoring against marked recordings (`real.rs`). |
 | `src/gfx/` | wgpu setup, the visualizer pipeline (`renderer.rs`), the preset table, preset drivers and all WGSL (`shaders/`). |
 | `src/ui/` | The UI toolkit (`mod.rs`), text shaping and glyph atlas, icon and logo rasterizers, its renderer, and the interface itself (`view.rs`). |
 | `src/stage.rs` | Analysis + visualizer + interface, shared by the app and headless mode. |
@@ -472,11 +475,14 @@ through atomics-backed ring buffers (`src/audio/ring.rs`).
 When a file is loaded, a second analyzer on a thread of its own hears it
 from end to end, some thirty times faster than it plays
 (`src/audio/survey.rs`), and writes down its beats, its bars, where it goes
-from one part to another and where the beat comes back. The picture reads
-that against where in the file the sound it has just heard lies, so it has
-the song's time from the first second and after every seek, and knows what
-is coming. The demo, system audio and the microphone have no survey and are
-heard only as they sound.
+from one part to another and where the beat comes back. The beats and the
+bars are found in the whole of what has been heard (`src/audio/whole.rs`):
+first twenty seconds in, again each time twice as much has been heard, and
+for good at the file's end. The picture reads that against where in the
+file the sound it has just heard lies, so it has the song's time from the
+first second and after every seek, and knows what is coming. The demo,
+system audio and the microphone have no survey and are heard only as they
+sound.
 
 ### Writing a preset
 
@@ -509,6 +515,9 @@ the scenery. Also there:
   `uBuild`, how much the music is building up; `uDropAge` and `uDropN`, the
   beat coming back after a break; and, when the music is a file, `uPartIn`
   and `uDropIn`, the seconds until the next change and the next drop;
+- another song: `uSongN`, how many songs have begun, and `uSongAge`, how
+  long ago this one did. A song begins with its file, with the first sound
+  after a silence, and where the music plainly becomes other music;
 - slow, structural signals for the scenery: `uEnergy` (breakdown or full),
   `uCentroid` (brightness), `uHarmony` (where the chord sits);
 - `prev(uv)`, the previous frame, for feedback;
@@ -554,7 +563,12 @@ hit the score holds when the song is played here (`src/audio/ahead.rs`), and
 otherwise one it foresees from the patterns of the drums it learns with
 `src/gfx/conductor.rs`. It picks each blow from a library of moves
 (`src/gfx/kata.rs`) and poses two jointed figures (`src/gfx/figure.rs`) so
-that the limb a blow is struck with arrives on the hit.
+that the limb a blow is struck with arrives on the hit. It is also the first
+to act on a song's beginning: when the count of songs goes up
+(`analysis.form.songs`) the two stop and bow to each other before they fight
+on. And since it plans ahead of the music, it asks whether a song is awaited
+(`Grid::expects`: a file has been loaded, or nothing has sounded for a
+second), and throws nothing for what will be a song's first sounds.
 
 A preset can also keep hidden state (`stateful` in the preset table). Instead
 of `scene` it defines `state`, four numbers a pixel that are kept from frame
