@@ -20,6 +20,25 @@
 //! The clock is shown as far on as the new sound is late (`LATE`), so the
 //! grid's beat falls when the music's sounds, and not when it is heard.
 //!
+//! Music repeats at half and at twice its beat as well, and which of them
+//! is the beat the preference for usual tempos only guesses. Where the
+//! kick and the snare plainly take turns, the beat is the level they take
+//! them at, however fast that is (up to 240 a minute): the grid goes over
+//! to it at once the first time they say, keeps to it through a break
+//! where they are silent, and lets it go at a silence or a new tempo, for
+//! what comes next may go otherwise.
+//!
+//! Ten seconds is a long memory when the music changes. So the grid
+//! begins again, with only the newest of what it has heard, at the first
+//! sound after a silence, and where the last few seconds plainly go at a
+//! tempo that is none of the clock's (and no simple multiple of it, which
+//! would be the same music counted another way, or a figure played across
+//! its beat). Either may be another song beginning. After a silence it is
+//! taken for one; with no silence, only where the notes or the balance of
+//! the sound changed with the tempo. Whoever asks is told how many songs
+//! have begun (`songs`), and the form of the music begins again with each
+//! (form.rs).
+//!
 //! The bars it learns over a few of them, from what falls on each beat: a
 //! bar's first beat is where the bass most often comes in and where the
 //! harmony most often changes. Folded in threes and in fours, the same
@@ -43,6 +62,80 @@ const LAGS: usize = 4 * LONGEST + 2;
 /// speed, as many listeners feel it: a beat is then a kick and a snare.)
 const LIKELY: f32 = 50.0;
 const SPREAD: f32 = 1.0;
+/// The shortest beat period considered once the drums have said the beat
+/// is that fast, in samples: 240 beats a minute.
+const FASTEST: usize = 25;
+/// How plainly the kick and the snare must take turns at a level (see
+/// `take_turns`), over the last seconds and smoothed over `TURN_TIME` of
+/// them, for the beat to be counted at it; and how much more plainly than
+/// at the level the clock counts at, for the clock to go over to it.
+const TURNS: f32 = 0.2;
+const TURN_TIME: f32 = 1.5;
+const OVER: f32 = 0.1;
+/// How many of the beats and of the places between them kept must have a
+/// kick, and how many a snare, for the two to say anything.
+const ENOUGH: usize = 4;
+/// For how long they must have said so where they have settled a level
+/// already, in seconds: a few bars played at half speed are not another
+/// beat.
+const AGAINST: f32 = 8.0;
+/// How far from the level the drums settled a tempo is still likely, in
+/// octaves; and how far from it a new tempo may be and the level still
+/// hold (what they settled, they settled of the tempo there was).
+const SETTLED: f32 = 0.5;
+const NEAR: f32 = 0.15;
+/// How many samples after a kick and after a snare is told the new sound
+/// it brought stands highest (each is told `WAITS` after it sounds; see
+/// `HEARD` in whole.rs), and how much a hit counts that many samples from
+/// where it is looked for.
+const TOLD_BEFORE: [f64; 2] = [1.0, 3.0];
+const REACH: [f32; 6] = [1.0, 1.0, 1.0, 0.75, 0.5, 0.25];
+/// How quiet counts as a silence (each band against its loudest lately),
+/// and how long a silence must last, in seconds, for what comes after it
+/// to be heard afresh: it may be another song.
+const HUSH: f32 = 0.01;
+const LET_GO: f32 = 1.0;
+/// How many of the newest samples are asked whether the music still goes
+/// at the clock's tempo, and the longest lag they are asked about.
+const RECENT: usize = 400;
+const FAR: usize = 300;
+/// Another song has begun where, of those samples alone, a tempo stands
+/// this far out from the rest, the clock's own is under this much of it,
+/// and both have been so for this long, in seconds; and that tempo is no
+/// simple multiple of the clock's (not within `SIMPLY` octaves of one of
+/// `SIMPLE`: that would be the same music counted another way, or a
+/// figure played across its beat).
+const PLAINLY: f32 = 2.0;
+const ABSENT: f32 = 0.5;
+const OTHER: f32 = 1.0;
+const SIMPLE: [f32; 9] = [1.0, 2.0, 0.5, 3.0, 1.0 / 3.0, 1.5, 2.0 / 3.0, 4.0 / 3.0, 0.75];
+const SIMPLY: f32 = 0.045;
+/// A break is where the low end has under this much of the new sound it
+/// had at its most in the last `LOW_MEMORY` seconds or so. Through one,
+/// and for as long after it as it is in the samples kept, the clock keeps
+/// the tempo the drums settled against its simple multiples: what is
+/// left plays around the beat, often across it, and the beat is still
+/// the one the drums had.
+const GATE: f32 = 0.35;
+const LOW_MEMORY: f32 = 30.0;
+/// What began again at another tempo is taken for another song where two
+/// of three hold. The notes sounding are unlike those of the `BEFORE` samples
+/// before the newest (by `CHANGED[0]`: one less the cosine between the
+/// two); the balance of the bands has changed (by `CHANGED[1]`: how far
+/// apart the bands' changes in loudness lie, in nepers); the clock had a
+/// firm hold on the music before (`FIRM` at its best in the last
+/// `FIRM_FOR` seconds or so).
+const BEFORE: usize = 600;
+const CHANGED: [f32; 2] = [0.3, 0.3];
+const FIRM: f32 = 0.5;
+const FIRM_FOR: f32 = 8.0;
+/// And where no song was told in the last `LASTS` seconds (a song lasts
+/// longer than that: what changes so soon after one began is its intro
+/// giving way).
+const LASTS: f64 = 20.0;
+/// For how long a tempo gone over to just after beginning again is held
+/// loosely, in seconds.
+const LOOSE: f32 = 3.0;
 /// How often the tempo and the beats are looked for again, in seconds.
 const EVERY: f32 = 0.1;
 /// How far back the beats are looked for, in samples.
@@ -55,7 +148,7 @@ pub const BANDS: [(f32, f32); 5] = [
     (1200.0, 3500.0),
     (3500.0, 14_000.0),
 ];
-const WEIGHTS: [f32; 5] = [1.0, 0.6, 0.8, 0.8, 0.6];
+pub(super) const WEIGHTS: [f32; 5] = [1.0, 0.6, 0.8, 0.8, 0.6];
 /// How long after it sounds each voice is told, in seconds (kick, snare,
 /// hat, note), as measured on the test band (`real_beats` prints them):
 /// a kick waits to be told from a bass note (`DOUBT` in analysis.rs), the
@@ -69,16 +162,19 @@ pub const WAITS: [f32; 4] = [0.03, 0.021, 0.022, 0.06];
 /// has to take the beat in, and what it is new beside trails behind):
 /// the clock is shown that much on from where the beats were found, so
 /// the grid's beat falls where the music's does and not after it.
-const LATE: f32 = 0.05;
+pub(super) const LATE: f32 = 0.05;
 
-/// What the grid is told at one hop of the music (see [`Grid::update`]):
-/// kept of a file's beginning, for a second grid to be told it backwards
+/// What the grid is told at one hop of the music (see [`Grid::update`]),
+/// and whether the kick and the snare were told then (how hard; 0 if
+/// not): kept of a file, for the song to be heard whole (whole.rs), and
+/// of its beginning for a second grid to be told it backwards
 /// (survey.rs).
 #[derive(Clone, Copy)]
 pub struct Hop {
     pub flux: [f32; 5],
     pub level: [f32; 5],
     pub classes: [f32; 12],
+    pub hits: [f32; 2],
     pub live: bool,
 }
 
@@ -129,6 +225,17 @@ impl Told {
         out
     }
 
+    /// What of it a song heard whole is told.
+    pub fn hop(&self) -> Hop {
+        Hop {
+            flux: self.flux,
+            level: self.level,
+            classes: self.classes,
+            hits: [self.kick, self.snare].map(|h| h.unwrap_or(0.0)),
+            live: self.live,
+        }
+    }
+
     pub fn of(n: &[f32]) -> Self {
         let some = |x: f32| (x >= 0.0).then_some(x);
         Self {
@@ -148,9 +255,44 @@ impl Told {
     }
 }
 
+/// How much one row of numbers is like another `lag` places further on:
+/// 1 where they are the same but for their size.
+pub(super) fn echo(a: &[f32], b: &[f32], lag: usize) -> f32 {
+    let n = a.len().min(b.len());
+    if n < lag + 8 {
+        return 0.0;
+    }
+    let (mut sum, mut own_a, mut own_b) = (0.0f32, 0.0f32, 0.0f32);
+    for j in 0..n - lag {
+        sum += a[j] * b[j + lag];
+        own_a += a[j] * a[j];
+        own_b += b[j + lag] * b[j + lag];
+    }
+    let own = (own_a * own_b).sqrt();
+    if own > 1e-12 { sum / own } else { 0.0 }
+}
+
+/// How plainly the kick's and the snare's hits take turns `m` places
+/// apart, each row being what of the drum falls on a beat, halfway to the
+/// next, on the next and so on: the snare comes round every two of them
+/// and not every one, the kick every two or every four (it may sound once
+/// a bar on the beat, with others between the beats), and each falls
+/// between the other's.
+pub(super) fn take_turns(kick: &[f32], snare: &[f32], m: usize) -> f32 {
+    let (a, b) = (kick, snare);
+    let cross = |lag: usize| 0.5 * (echo(a, b, lag) + echo(b, a, lag));
+    (echo(a, a, 2 * m).max(echo(a, a, 4 * m)) - echo(a, a, m))
+        .min(echo(b, b, 2 * m) - echo(b, b, m))
+        .min(cross(m) - cross(2 * m))
+}
+
 /// How much of the sound must be notes for the harmony's changes to
 /// count at all, and to count in full.
 const TUNED: (f32, f32) = (0.12, 0.26);
+/// How many beats are tallied, once the bars have been forgotten, before
+/// one of them is given the first place for good: until then the place
+/// is whichever's looks most like it.
+const CLAIM: u32 = 16;
 /// How many beats running are kept count of, each by its place among
 /// them: enough to fold into bars of three and of four alike.
 const ROUND: usize = 12;
@@ -233,8 +375,57 @@ pub struct Grid {
     flat: Vec<f32>,
     acf: Vec<f32>,
     comb: Vec<f32>,
-    /// How strongly each beat period has stood out lately.
+    /// How strongly each beat period has stood out lately: as it is
+    /// heard, and with the lean toward the likely tempo.
+    raw: Vec<f32>,
     salience: Vec<f32>,
+    /// The kick's and the snare's hits at each sample (how hard; 0 for
+    /// none), and the hardest of each since the last one.
+    struck: [Vec<f32>; 2],
+    hit: [f32; 2],
+    /// How plainly the kick and the snare have taken turns lately half a
+    /// beat apart, a beat apart and two; the beat period they have
+    /// settled the level at, in samples (0 where they have settled none);
+    /// for how long they have said another since, and for how long there
+    /// has been no music, in seconds.
+    taking: [f32; 3],
+    settled: f32,
+    against: f32,
+    quiet: f32,
+    /// Scratch: the autocorrelation of the newest samples alone. For how
+    /// long they have gone at another tempo than the clock's, in seconds.
+    near: Vec<f32>,
+    other_for: f32,
+    /// How many times what was heard was taken for another song; and
+    /// whether whoever plays the music has said that the sound next heard
+    /// after a silence is the same song going on.
+    songs: u32,
+    same: bool,
+    /// When the last song was told, by the grid's own time.
+    told_at: f64,
+    /// How many times the grid has begun again, and when each song was
+    /// told.
+    #[cfg(test)]
+    begun: u32,
+    #[cfg(test)]
+    pub song_log: Vec<f64>,
+    /// How loud each band was at each sample; and the firmest the clock's
+    /// hold has been lately.
+    levels: Vec<[f32; 5]>,
+    level: [f32; 5],
+    firm: f32,
+    /// How much new sound the low end has had at its most lately (over
+    /// the newest samples, falling slowly).
+    usual: f32,
+    /// Whether the low end sounds as it has lately; and for how much
+    /// longer a break is in the samples kept, in seconds.
+    sounding: bool,
+    broken: f32,
+    /// Whether the grid has begun again and not yet gone over to a tempo
+    /// since; and for how much longer the tempo it then went over to is
+    /// held loosely, in seconds.
+    afresh: bool,
+    loose: f32,
     /// The beat period, in seconds, and in samples the whole number of
     /// them it was last settled on (0 before it has been).
     period: f64,
@@ -268,18 +459,23 @@ pub struct Grid {
     /// beats it has led for.
     first: usize,
     rival: (usize, u32),
+    /// How many beats have been tallied since the bars were forgotten,
+    /// and whether a beat has been given the first place on what they
+    /// showed (until then it has no claim to it).
+    tallied: u32,
+    claimed: bool,
 }
 
 impl Grid {
     /// Advance by `dt` seconds on what was told at a hop.
     #[cfg(test)]
     pub fn tell(&mut self, told: &Told, dt: f32) {
-        self.update(&told.flux, &told.level, &told.classes, told.live, dt);
+        self.hear(&told.hop(), dt);
     }
 
     /// Advance by `dt` seconds on a hop that was kept.
     pub fn hear(&mut self, hop: &Hop, dt: f32) {
-        self.update(&hop.flux, &hop.level, &hop.classes, hop.live, dt);
+        self.update(&hop.flux, &hop.level, &hop.classes, hop.hits, hop.live, dt);
     }
 
     pub fn new() -> Self {
@@ -310,7 +506,31 @@ impl Grid {
             flat: vec![0.0; SPAN],
             acf: vec![0.0; LAGS + 1],
             comb: vec![0.0; LONGEST + 2],
+            raw: vec![0.0; LONGEST + 1],
             salience: vec![0.0; LONGEST + 1],
+            struck: [vec![0.0; SPAN], vec![0.0; SPAN]],
+            hit: [0.0; 2],
+            taking: [0.0; 3],
+            settled: 0.0,
+            against: 0.0,
+            quiet: 0.0,
+            near: vec![0.0; FAR + 1],
+            other_for: 0.0,
+            songs: 0,
+            same: false,
+            told_at: f64::NEG_INFINITY,
+            #[cfg(test)]
+            begun: 0,
+            #[cfg(test)]
+            song_log: Vec::new(),
+            levels: vec![[0.0; 5]; SPAN],
+            level: [0.0; 5],
+            firm: 0.0,
+            usual: 0.0,
+            sounding: true,
+            broken: 0.0,
+            afresh: false,
+            loose: 0.0,
             period: 0.5,
             lag: 0,
             clock: 0.0,
@@ -324,6 +544,8 @@ impl Grid {
             other: 0,
             first: 0,
             rival: (0, 0),
+            tallied: 0,
+            claimed: false,
         }
     }
 
@@ -387,9 +609,20 @@ impl Grid {
     /// above where it was a moment ago and `level` how loud it is (both as
     /// the norm of the FFT bins in it); `classes` the sound in each pitch
     /// class (C, C#, ... B); `live` whether music is playing.
-    pub fn update(&mut self, flux: &[f32; 5], level: &[f32; 5], classes: &[f32; 12], live: bool, dt: f32) {
+    pub fn update(
+        &mut self,
+        flux: &[f32; 5],
+        level: &[f32; 5],
+        classes: &[f32; 12],
+        hits: [f32; 2],
+        live: bool,
+        dt: f32,
+    ) {
         let dt = dt.max(1e-4);
         self.time += dt as f64;
+        for (hit, now) in self.hit.iter_mut().zip(hits) {
+            *hit = hit.max(now);
+        }
         // (What all twelve classes share is noise and drums, and no note.)
         let all = classes.iter().sum::<f32>();
         let shared = all / 12.0;
@@ -420,12 +653,44 @@ impl Grid {
         if !live {
             (strength, low) = (0.0, 0.0);
         }
+        self.level = *level;
+        // After a silence, what sounds is heard afresh.
+        let hush = !live || level.iter().zip(&self.peaks).all(|(level, peak)| *level <= HUSH * peak);
+        if hush {
+            self.quiet += dt;
+        } else {
+            if self.quiet >= LET_GO {
+                // It is taken for another song, unless whoever plays the
+                // music has said that the same one goes on.
+                if !self.same {
+                    self.told_song();
+                }
+                // (For the time it may still be the same song: its tempo and its bars
+                // are kept until what sounds now says otherwise. But what
+                // the drums settled they must say again, the clock's hold
+                // is in doubt, and what fell on which beat counts for
+                // little beside what is to come.)
+                self.begin_again(0);
+                self.sure *= 0.5;
+                for tally in [&mut self.heavy, &mut self.turns] {
+                    for v in tally.iter_mut() {
+                        *v *= 0.25;
+                    }
+                }
+            }
+            self.same = false;
+            self.quiet = 0.0;
+        }
         let (t0, v0, l0) = self.last;
         while self.due <= self.time {
             let f = ((self.due - t0) / (self.time - t0).max(1e-9)).clamp(0.0, 1.0) as f32;
             self.strength[self.head] = v0 + (strength - v0) * f;
             self.lows[self.head] = l0 + (low - l0) * f;
             self.tones[self.head] = std::mem::take(&mut self.tone);
+            self.levels[self.head] = self.level;
+            for (struck, hit) in self.struck.iter_mut().zip(&mut self.hit) {
+                struck[self.head] = std::mem::take(hit);
+            }
             self.head = (self.head + 1) % SPAN;
             self.filled = (self.filled + 1).min(SPAN);
             self.due += 1.0 / RATE;
@@ -539,6 +804,7 @@ impl Grid {
             };
             let (this, last) = (notes(0, back), notes(back, 2 * back));
             self.turns[slot] += this.iter().zip(&last).map(|(a, b)| (a - b).max(0.0)).sum::<f32>();
+            self.tallied += 1;
         }
         self.choose_bars();
     }
@@ -550,6 +816,8 @@ impl Grid {
         self.turns = [0.0; ROUND];
         self.rival = (self.first, 0);
         self.other = 0;
+        self.tallied = 0;
+        self.claimed = false;
     }
 
     /// How much each beat of a bar of `meter` beats looks like its first.
@@ -565,6 +833,126 @@ impl Grid {
         let (heavy, turns) = (fold(&self.heavy), fold(&self.turns));
         let tuned = ((self.tuned - TUNED.0) / (TUNED.1 - TUNED.0)).clamp(0.0, 1.0);
         std::array::from_fn(|k| heavy[k] + tuned * turns[k])
+    }
+
+    /// Begin again, with only the newest `keep` samples: what was heard
+    /// before them was other music (another song, or this one before a
+    /// silence) and says nothing of what plays now. The count runs on,
+    /// and the tempo is kept until what plays now shows another; what the
+    /// drums settled, they must say again.
+    fn begin_again(&mut self, keep: usize) {
+        self.filled = self.filled.min(keep);
+        self.raw.fill(0.0);
+        self.salience.fill(0.0);
+        self.unsettle();
+        self.elsewhere = 0.0;
+        self.other_for = 0.0;
+        self.afresh = true;
+        #[cfg(test)]
+        {
+            self.begun += 1;
+        }
+    }
+
+    /// How many times the grid has begun again: at a silence, or where
+    /// the music plainly went on at another tempo.
+    #[cfg(test)]
+    pub fn begun(&self) -> u32 {
+        self.begun
+    }
+
+    /// How many songs have begun in the grid's hearing: the first sound
+    /// after a silence is one beginning, and so is music that plainly
+    /// becomes other music with no silence between.
+    pub fn songs(&self) -> u32 {
+        self.songs
+    }
+
+    /// Whoever plays the music says that what sounds next is another song
+    /// (a file has been loaded): it is one from its first sound, silence
+    /// before it or none.
+    pub fn expect_another(&mut self) {
+        self.quiet = self.quiet.max(LET_GO);
+        self.same = false;
+    }
+
+    /// Or that what sounds next, after the silence there is now, is the
+    /// same song going on (it was paused).
+    pub fn expect_same(&mut self) {
+        self.same = true;
+    }
+
+    /// Whether a song is awaited: a file has been loaded, or nothing has
+    /// sounded for `LET_GO` seconds, and whatever sounds next will be told
+    /// of as a song beginning. For those that plan ahead of the music, and
+    /// would not have what they planned land on a song's first sound.
+    pub fn expects(&self) -> bool {
+        self.quiet >= LET_GO && !self.same
+    }
+
+    /// Whether the period `at` is a simple multiple of the clock's.
+    fn related(&self, at: usize) -> bool {
+        let ratio = at as f32 / self.lag.max(1) as f32;
+        SIMPLE.iter().any(|simple| (ratio / simple).log2().abs() < SIMPLY)
+    }
+
+    fn told_song(&mut self) {
+        self.songs += 1;
+        self.told_at = self.time;
+        #[cfg(test)]
+        self.song_log.push(self.time);
+    }
+
+    /// Whether the newest samples, which go at a tempo that is none of
+    /// the clock's, are of another song than what came before them (see
+    /// `CHANGED`).
+    fn another(&self, n: usize) -> bool {
+        // (With next to nothing before the newest samples, there is
+        // nothing for them to be unlike.)
+        if n < RECENT + LEAST {
+            return false;
+        }
+        let ring = |i: usize| (self.head + SPAN - n + i) % SPAN;
+        let (then, now) = (n.saturating_sub(RECENT + BEFORE)..n - RECENT, n - RECENT..n);
+        // The bands' balance: how much louder each is now than then, and
+        // how far apart those lie (what all the bands share is only the
+        // music being louder or quieter).
+        let loud = |span: std::ops::Range<usize>| -> [f32; 5] {
+            let count = span.len().max(1) as f32;
+            let mut sum = [0.0f32; 5];
+            for i in span {
+                for (sum, level) in sum.iter_mut().zip(&self.levels[ring(i)]) {
+                    *sum += level;
+                }
+            }
+            sum.map(|sum| (sum / count + 1e-9).ln())
+        };
+        let (was, is) = (loud(then.clone()), loud(now.clone()));
+        let louder: [f32; 5] = std::array::from_fn(|b| is[b] - was[b]);
+        let shared = louder.iter().sum::<f32>() / 5.0;
+        let balance = (louder.iter().map(|l| (l - shared) * (l - shared)).sum::<f32>() / 5.0).sqrt();
+        // The notes sounding, then and now.
+        let notes = |span: std::ops::Range<usize>| -> [f32; 12] {
+            let mut sum = [0.0f32; 12];
+            for i in span {
+                for (sum, tone) in sum.iter_mut().zip(&self.tones[ring(i)]) {
+                    *sum += tone;
+                }
+            }
+            sum
+        };
+        let (was, is) = (notes(then), notes(now));
+        let dot = |a: &[f32; 12], b: &[f32; 12]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f32>();
+        let unlike = 1.0 - dot(&was, &is) / (dot(&was, &was) * dot(&is, &is)).sqrt().max(1e-12);
+        (unlike >= CHANGED[0]) as u8 + (balance >= CHANGED[1]) as u8 + (self.firm >= FIRM) as u8 >= 2
+    }
+
+    /// Let go of the level the drums settled: the next music may be
+    /// counted otherwise.
+    fn unsettle(&mut self) {
+        self.settled = 0.0;
+        self.taking = [0.0; 3];
+        self.against = 0.0;
     }
 
     /// Settle how many beats the bar has and which begins it.
@@ -596,6 +984,15 @@ impl Grid {
         let f = self.firstness(meter);
         let best = (0..meter).max_by(|&a, &b| f[a].total_cmp(&f[b])).unwrap_or(0);
         self.first %= meter;
+        // (After the bars were forgotten the beat that had the place has
+        // no claim to it: for the first bars, it is whichever looks most
+        // like the first.)
+        if !self.claimed {
+            self.first = best;
+            self.rival = (best, 0);
+            self.claimed = self.tallied >= CLAIM;
+            return;
+        }
         if best != self.first && f[best] > f[self.first] + 0.1 {
             // (In four, a beat and the one half a bar from it can look
             // much alike, and lead by turns: that is one run, not two.)
@@ -652,22 +1049,126 @@ impl Grid {
         self.acf[lags + 1..=LAGS].fill(0.0);
         let acf = |lag: usize| self.acf.get(lag).copied().unwrap_or(0.0);
         let keep = 1.0 - (-EVERY / 2.0).exp();
-        for (lag, salience) in self.salience.iter_mut().enumerate().take(LONGEST + 1).skip(SHORTEST) {
-            let octaves = (lag as f32 / LIKELY).log2() / SPREAD;
-            let prior = (-0.5 * octaves * octaves).exp();
+        for (lag, kept) in self.raw.iter_mut().enumerate().take(LONGEST + 1).skip(FASTEST) {
             // A beat repeats at twice and four times its period as well;
             // or, in a waltz, at three times.
             let twos = 0.5 * acf(2 * lag) + 0.25 * acf(4 * lag);
             let threes = 0.6 * acf(3 * lag);
-            let s = prior * (acf(lag) + twos.max(threes));
-            *salience += (s - *salience) * keep;
+            let raw = acf(lag) + twos.max(threes);
+            *kept += (raw - *kept) * keep;
         }
-        let range = SHORTEST..=LONGEST;
-        let best = range
-            .clone()
-            .max_by(|&a, &b| self.salience[a].total_cmp(&self.salience[b]))
-            .unwrap_or(LIKELY as usize);
-        let jumped = self.lag == 0 || self.salience[best] > 1.1 * self.salience[self.lag];
+        // The lean: toward the tempo music is most often played at; or,
+        // where the kick and the snare have settled the level the beat is
+        // counted at, toward that and more narrowly.
+        let lean = |lag: usize, likely: f32, spread: f32| {
+            let octaves = (lag as f32 / likely).log2() / spread;
+            (-0.5 * octaves * octaves).exp()
+        };
+
+        self.firm = self.sure.max(self.firm * (-EVERY / FIRM_FOR).exp());
+        // Whether the low end sounds as it has lately: where it has fallen
+        // silent, this is a break.
+        if n >= RECENT {
+            let low = (n - RECENT..n)
+                .map(|i| self.lows[(self.head + SPAN - n + i) % SPAN])
+                .sum::<f32>()
+                / RECENT as f32;
+            self.usual = low.max(self.usual * (-EVERY / LOW_MEMORY).exp());
+            self.sounding = low >= GATE * self.usual;
+        } else {
+            self.sounding = true;
+        }
+        // (And a break is in what the tempo is found from for as long
+        // after it as the samples kept reach back.)
+        self.broken = if self.sounding {
+            (self.broken - EVERY).max(0.0)
+        } else {
+            SPAN as f32 / RATE as f32
+        };
+        // ---- another song -------------------------------------------------------
+        // Where the last few seconds alone plainly go at one tempo, and at
+        // the clock's do not go at all, this is no longer the music the
+        // clock was set by: all that was heard before them is let go, and
+        // the tempo is looked for in them alone.
+        if n > RECENT && self.lag > 0 {
+            let recent = &o[n - RECENT..];
+            for lag in 1..=FAR {
+                let s: f32 = recent[lag..].iter().zip(recent).map(|(a, b)| a * b).sum();
+                self.near[lag] = s / (RECENT - lag) as f32;
+            }
+            let near = |lag: usize| self.near.get(lag).copied().unwrap_or(0.0);
+            let fresh = |lag: usize| {
+                let twos = 0.5 * near(2 * lag) + 0.25 * near(4 * lag);
+                let threes = 0.6 * near(3 * lag);
+                lean(lag, LIKELY, SPREAD) * (near(lag) + twos.max(threes))
+            };
+            let all: Vec<f32> = (SHORTEST..=LONGEST).map(fresh).collect();
+            let mean = all.iter().sum::<f32>() / all.len() as f32;
+            // (The tempo they go at, and how far it stands out.)
+            let (at, most) = all
+                .iter()
+                .enumerate()
+                .max_by(|a, b| a.1.total_cmp(b.1))
+                .map_or((0, 0.0), |(i, &most)| (SHORTEST + i, most));
+            let own = (self.lag.saturating_sub(2).max(FASTEST)..=(self.lag + 2).min(LONGEST))
+                .map(fresh)
+                .fold(0.0, f32::max);
+            // (Not where the tempo they go at is a simple multiple of the
+            // clock's: that is the same music counted another way, or a
+            // figure played across its beat.)
+            if !self.related(at) && most > PLAINLY * mean && own < ABSENT * most {
+                self.other_for += EVERY;
+                if self.other_for >= OTHER {
+                    if self.time - self.told_at >= LASTS && self.another(n) {
+                        self.told_song();
+                    }
+                    self.begin_again(RECENT);
+                    return;
+                }
+            } else {
+                self.other_for = (self.other_for - EVERY).max(0.0);
+            }
+        }
+
+        // ---- the tempo, chosen --------------------------------------------------
+        let (best, jumped, shortest) = loop {
+            let (likely, spread, shortest) = if self.settled > 0.0 {
+                (self.settled, SETTLED, FASTEST)
+            } else {
+                (LIKELY, SPREAD, SHORTEST)
+            };
+            for lag in FASTEST..=LONGEST {
+                self.salience[lag] = lean(lag, likely, spread) * self.raw[lag];
+            }
+            let best = (shortest..=LONGEST)
+                .max_by(|&a, &b| self.salience[a].total_cmp(&self.salience[b]))
+                .unwrap_or(LIKELY as usize);
+            // (A tempo gone over to just after beginning again was chosen
+            // from little: while more is heard, whichever stands out most
+            // is gone over to.)
+            let edge = if self.loose > 0.0 { 1.0 } else { 1.1 };
+            let jumped = self.lag < shortest || self.salience[best] > edge * self.salience[self.lag];
+            // (What the drums settled, they settled of the tempo there
+            // was: at another, they have yet to say.)
+            let new = jumped && self.lag.abs_diff(best) * 25 > self.lag;
+            // (And through a break, what they settled is kept against its
+            // simple multiples, which a figure played across the beat
+            // goes at.)
+            if new
+                && self.broken > 0.0
+                && self.settled > 0.0
+                && self.lag >= shortest
+                && (self.lag as f32 / self.settled).log2().abs() <= NEAR
+                && self.related(best)
+            {
+                break (best, false, shortest);
+            }
+            if new && self.settled > 0.0 && (best as f32 / self.settled).log2().abs() > NEAR {
+                self.unsettle();
+                continue;
+            }
+            break (best, jumped, shortest);
+        };
         if jumped {
             // A tempo more than a few percent from the last is a new one: it
             // has to earn its hold, and the bars counted at the old one say
@@ -676,19 +1177,26 @@ impl Grid {
                 self.sure *= 0.5;
                 self.wander = 0.25;
                 self.forget_bars();
+                if std::mem::take(&mut self.afresh) {
+                    self.loose = LOOSE;
+                }
             }
             self.lag = best;
         } else {
             // Follow a tempo that drifts: the best within a couple of samples.
-            let near = self.lag.saturating_sub(2).max(SHORTEST)..=(self.lag + 2).min(LONGEST);
+            let near = self.lag.saturating_sub(2).max(shortest)..=(self.lag + 2).min(LONGEST);
             self.lag = near
                 .max_by(|&a, &b| self.salience[a].total_cmp(&self.salience[b]))
                 .unwrap_or(self.lag);
         }
+        self.loose = (self.loose - EVERY).max(0.0);
+        if n == SPAN {
+            self.afresh = false;
+        }
         // Between samples, where the peak's crest is.
         let lag = self.lag;
         let (a, b, c) = (
-            self.salience[(lag - 1).max(SHORTEST)],
+            self.salience[(lag - 1).max(shortest)],
             self.salience[lag],
             self.salience[(lag + 1).min(LONGEST)],
         );
@@ -732,7 +1240,11 @@ impl Grid {
         } else {
             self.period += (period - self.period) * (1.0 - (-EVERY as f64 / 1.0).exp());
         }
-        let mean_salience = range.clone().map(|l| self.salience[l]).sum::<f32>() / range.count() as f32;
+        // (How far the tempo stands out is told with the usual lean,
+        // whatever the drums have settled: the same of the same music.)
+        let stands = |l: usize| lean(l, LIKELY, SPREAD) * self.raw[l];
+        let stood = stands(lag);
+        let mean_salience = (SHORTEST..=LONGEST).map(stands).sum::<f32>() / (LONGEST - SHORTEST + 1) as f32;
 
         // ---- the beats ---------------------------------------------------------
         // A comb of the period laid back over the last few seconds from each
@@ -809,6 +1321,64 @@ impl Grid {
         let measured = ((phi as f64 + crest as f64) / p).rem_euclid(1.0);
         let off = (measured - self.clock.fract() + 0.5).rem_euclid(1.0) - 0.5;
 
+        // ---- the level -----------------------------------------------------------
+        // Music repeats at half and at twice its beat as well, and how well
+        // it repeats cannot say which of them is the beat. Where the kick
+        // and the snare plainly take turns, the beat is the level they take
+        // them at: read off the beats just found and the places halfway
+        // between them, as far back as is kept.
+        let ring = |i: f64| (self.head + SPAN - n + (i.round().max(0.0) as usize).min(n - 1)) % SPAN;
+        let mut places = Vec::with_capacity(2 * (n as f64 / p) as usize + 2);
+        let mut at = newest - (phi as f64 + crest as f64);
+        while at >= 0.0 {
+            places.extend([at, at - 0.5 * p]);
+            at -= p;
+        }
+        places.reverse();
+        let rows = [0, 1].map(|v| {
+            places
+                .iter()
+                .map(|&x| {
+                    (-5i64..=5)
+                        .map(|d| REACH[d.unsigned_abs() as usize] * self.struck[v][ring(x - TOLD_BEFORE[v] + d as f64)])
+                        .fold(0.0, f32::max)
+                })
+                .collect::<Vec<f32>>()
+        });
+        let enough = rows
+            .iter()
+            .all(|row| row.iter().filter(|&&v| v > 0.0).count() >= ENOUGH);
+        let keep = 1.0 - (-EVERY / TURN_TIME).exp();
+        for (l, m) in [1, 2, 4].into_iter().enumerate() {
+            let now = if enough { take_turns(&rows[0], &rows[1], m) } else { 0.0 };
+            self.taking[l] += (now - self.taking[l]) * keep;
+        }
+        const LEVELS: [f32; 3] = [0.5, 1.0, 2.0];
+        let fits = |l: usize| (FASTEST as f32..=LONGEST as f32).contains(&(p as f32 * LEVELS[l]));
+        let most = (0..3)
+            .filter(|&l| fits(l))
+            .max_by(|&a, &b| self.taking[a].total_cmp(&self.taking[b]))
+            .filter(|&l| self.taking[l] >= TURNS);
+        match most {
+            // The level the clock counts at: kept to, as the tempo drifts.
+            Some(1) => {
+                self.settled = p as f32;
+                self.against = (self.against - EVERY).max(0.0);
+            }
+            // Another: gone over to at once where none is settled yet, and
+            // where one is, once they have said so for a good while. (What
+            // was taken turns at is of the old level's places.)
+            Some(l) if self.taking[l] > self.taking[1] + OVER => {
+                self.against += EVERY;
+                if self.settled == 0.0 || self.against >= AGAINST {
+                    self.settled = p as f32 * LEVELS[l];
+                    self.taking = [0.0; 3];
+                    self.against = 0.0;
+                }
+            }
+            _ => self.against = (self.against - EVERY).max(0.0),
+        }
+
         // ---- how sure ------------------------------------------------------------
         // A tempo that stands out from the others, a comb that catches far
         // more at one offset than at the rest, and beats found where the
@@ -819,9 +1389,7 @@ impl Grid {
             |peak: f32, mean: f32, from: f32, to: f32| ((peak / mean.max(1e-9) - from) / (to - from)).clamp(0.0, 1.0);
         self.wander += (off.abs() as f32 - self.wander) * (1.0 - (-EVERY / 1.0).exp());
         let steady = 1.0 - ((self.wander - 0.03) / 0.09).clamp(0.0, 1.0);
-        let sure = (standout(self.salience[lag], mean_salience, 1.3, 2.8) * standout(caught, mean_catch, 1.2, 2.2))
-            .sqrt()
-            * steady;
+        let sure = (standout(stood, mean_salience, 1.3, 2.8) * standout(caught, mean_catch, 1.2, 2.2)).sqrt() * steady;
         self.sure += (sure - self.sure) * (1.0 - (-EVERY / 0.8).exp());
         // A clock that has no hold yet is moved most of the way at once; one
         // that has, a little at a time, so one odd beat does not throw it.

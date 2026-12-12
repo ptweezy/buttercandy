@@ -39,11 +39,12 @@ use std::sync::Mutex;
 use super::analysis::{Analysis, PACE};
 use super::band::{RATE, Track, Truth};
 use super::form::Form;
-use super::grid::{Grid, Hop, Told};
+use super::grid::{Grid, Told};
 use super::judge::{self, Onsets};
 use super::player;
 use super::ring::Tap;
 use super::survey::{Scribe, Song};
+use super::whole;
 
 /// How hard a marked hit counts as struck: one that must be heard, and one
 /// that may be (a ghost note, a pedaled hat).
@@ -468,14 +469,10 @@ fn surveyed(told: &[Told]) -> Song {
             grid.heard(),
             PACE as f32,
         );
-        scribe.keep(Hop {
-            flux: hop.flux,
-            level: hop.level,
-            classes: hop.classes,
-            live: hop.live,
-        });
+        scribe.keep(hop.hop());
         scribe.look((i + 1) as f64 * PACE, &grid, &form, &mut song);
     }
+    scribe.finish(&mut song);
     song
 }
 
@@ -1435,6 +1432,883 @@ fn beat_evidence() {
                 .map(|&m| format!("{:3.0}", 100.0 * m as f32 / of.len().max(1) as f32))
                 .collect();
             println!("{name:16} | {}", pct.join(" "));
+        }
+    }
+}
+
+/// A piece with its marks: its style, its beats, the first of each bar,
+/// the beats to its bar, and what the grid is told of it.
+type Marked = (&'static str, Vec<f64>, Vec<f64>, usize, Vec<Told>);
+
+/// The pieces a grid's numbers are chosen by (or, with `BUTTERCANDY_HELD`
+/// set, those left out): each as its style, its marked beats, the beats
+/// to its bar, and what the grid is told of it. The Ballroom set, then
+/// the RWC popular songs (as the style `rwc-p`).
+fn chosen() -> Vec<Marked> {
+    let held = std::env::var("BUTTERCANDY_HELD").is_ok() as usize;
+    let read = |path: &PathBuf| std::fs::read_to_string(path).unwrap_or_default();
+    let mut out = Vec::new();
+    let pieces = ballroom();
+    let heard = all_told("ballroom.told", &pieces, |(_, name, audio, _)| {
+        player::decode(audio, RATE).unwrap_or_else(|e| panic!("{name}: {e}"))
+    });
+    for (i, ((style, _, _, marks), told)) in pieces.iter().zip(heard).enumerate() {
+        if i % 2 == held {
+            let (beats, firsts, meter) = marked_beats(&read(marks));
+            out.push((*style, beats, firsts, meter, told));
+        }
+    }
+    let pieces = rwc();
+    let heard = all_told("rwc-p.told", &pieces, |(name, audio, _)| {
+        player::decode(audio, RATE).unwrap_or_else(|e| panic!("{name}: {e}"))
+    });
+    for (i, ((_, _, marks), told)) in pieces.iter().zip(heard).enumerate() {
+        if i % 2 == held {
+            let beats: Vec<Vec<f64>> = table(&read(&marks[0]), ';').collect();
+            out.push((
+                "rwc-p",
+                beats.iter().map(|b| b[0]).collect(),
+                beats.iter().filter(|b| b[1] == 1.0).map(|b| b[0]).collect(),
+                beats.iter().map(|b| b[1] as usize).max().unwrap_or(4),
+                told,
+            ));
+        }
+    }
+    out
+}
+
+/// A piece as a song heard whole keeps it (whole.rs).
+fn moments(told: &[Told]) -> Vec<whole::Moment> {
+    let mut heard = whole::Heard::new();
+    for hop in told {
+        heard.hear(&hop.hop(), PACE as f32);
+    }
+    heard.done().to_vec()
+}
+
+/// How a song heard whole (whole.rs) was found to go, against how it is
+/// marked.
+struct Whole {
+    /// The F-measure of its beats: all of them, those after the first ten
+    /// seconds (as the grid is judged), and those at the best of as found,
+    /// twice and half as fast; and at which.
+    all: f64,
+    late_on: f64,
+    best: (f64, f32),
+    /// The tempo found and the music's, in beats a minute.
+    tempo: f64,
+    true_tempo: f64,
+    /// Beats to the bar, found (the most common) and marked.
+    meter: usize,
+    true_meter: usize,
+    /// The share of the marked first beats that are found as first beats.
+    firsts: f64,
+    /// How late the beats found are, at the middle, in seconds.
+    late: f64,
+    /// For each marked bar, which beat of its own bars the map had on its
+    /// first, or `.` where it had no beat.
+    bars: String,
+}
+
+fn whole_of(beats: &[f64], firsts: &[f64], meter: usize, map: &whole::Map) -> Whole {
+    let found = &map.beats;
+    let median = |times: &[f64]| {
+        let mut gaps: Vec<f64> = times.windows(2).map(|w| w[1] - w[0]).collect();
+        gaps.sort_by(f64::total_cmp);
+        gaps.get(gaps.len() / 2).copied().unwrap_or(1.0)
+    };
+    let after = |times: &[f64]| times.iter().copied().filter(|&t| t >= 10.0).collect::<Vec<f64>>();
+    let all = judge::f_measure(beats, found, 0.07);
+    let mut best = (all, 1.0);
+    let mut doubled = Vec::with_capacity(found.len() * 2);
+    for w in found.windows(2) {
+        doubled.extend([w[0], (w[0] + w[1]) * 0.5]);
+    }
+    let halves = [0, 1].map(|from| found.iter().copied().skip(from).step_by(2).collect::<Vec<f64>>());
+    for (level, times) in [(2.0, &doubled), (0.5, &halves[0]), (0.5, &halves[1])] {
+        let f = judge::f_measure(beats, times, 0.07);
+        if f > best.0 + 0.05 {
+            best = (f, level);
+        }
+    }
+    let mut lates: Vec<f64> = found
+        .iter()
+        .filter_map(|&t| {
+            let i = beats.partition_point(|&b| b < t);
+            let near = [i.checked_sub(1), Some(i)]
+                .into_iter()
+                .flatten()
+                .filter_map(|i| beats.get(i));
+            near.map(|b| t - b).min_by(|a, b| a.abs().total_cmp(&b.abs()))
+        })
+        .collect();
+    lates.sort_by(f64::total_cmp);
+    let mut counts = [0usize; 8];
+    for &(m, _) in &map.bars {
+        counts[(m as usize).min(7)] += 1;
+    }
+    let first_at = |d: f64| {
+        let i = found.partition_point(|&t| t < d - 0.07);
+        found
+            .get(i)
+            .filter(|&&t| t <= d + 0.07)
+            .and_then(|_| map.bars.get(i))
+            .map(|&(m, first)| (i + m as usize - first as usize % m as usize) % m as usize)
+    };
+    Whole {
+        all,
+        late_on: judge::f_measure(&after(beats), &after(found), 0.07),
+        best,
+        tempo: 60.0 / median(found),
+        true_tempo: 60.0 / median(beats),
+        meter: (0..8).max_by_key(|&m| counts[m]).unwrap_or(4),
+        true_meter: meter,
+        firsts: firsts.iter().filter(|&&d| first_at(d) == Some(0)).count() as f64 / firsts.len().max(1) as f64,
+        late: lates.get(lates.len() / 2).copied().unwrap_or(0.0),
+        bars: firsts
+            .iter()
+            .map(|&d| first_at(d).map_or('.', |b| char::from_digit(b as u32, 10).unwrap_or('?')))
+            .collect(),
+    }
+}
+
+/// How well a song heard whole is found to go (whole.rs): for each style
+/// of the Ballroom set and for the RWC popular songs, how many of the
+/// beats found are the music's (the F-measure: over the whole piece,
+/// after its first ten seconds, and at the best of as found, twice and
+/// half as fast), how often the tempo is the music's or a plain mistake
+/// for it, how often the beats to the bar are, and how many first beats
+/// of bars are found. `BUTTERCANDY_HELD`, `BUTTERCANDY_EACH` and
+/// `BUTTERCANDY_SETS` as for `real_beats`.
+#[test]
+#[ignore = "needs the recordings; prints a table"]
+fn whole_beats() {
+    let every = std::env::var("BUTTERCANDY_EACH").is_ok();
+    let only = std::env::var("BUTTERCANDY_SETS").unwrap_or_default();
+    let pieces = chosen();
+    let scores = each(&pieces, |(_, beats, firsts, meter, told)| {
+        let m = moments(told);
+        let map = whole::map(&m);
+        let why = if every { whole::explain(&m) } else { String::new() };
+        (whole_of(beats, firsts, *meter, &map), why)
+    });
+    println!(
+        "                         | beats F           | tempo, % of pieces at       | right, %    | late    | bar 1 where beats"
+    );
+    println!(
+        "style             pieces |   all  10 s  best |   x1   x2  x.5 3:2,3:4 2:3,4:3 | meter bar 1 |         | and meter are right"
+    );
+    let mut styles: Vec<&str> = pieces.iter().map(|p| p.0).collect();
+    styles.dedup();
+    styles.insert(styles.len().saturating_sub(1), "ballroom");
+    for style in styles {
+        if !only.is_empty() && !only.split(',').any(|o| o == style) {
+            continue;
+        }
+        let of: Vec<&Whole> = pieces
+            .iter()
+            .zip(&scores)
+            .filter(|(p, _)| p.0 == style || (style == "ballroom" && p.0 != "rwc-p"))
+            .map(|(_, s)| &s.0)
+            .collect();
+        let why: Vec<&String> = pieces
+            .iter()
+            .zip(&scores)
+            .filter(|(p, _)| p.0 == style)
+            .map(|(_, s)| &s.1)
+            .collect();
+        let n = of.len().max(1) as f64;
+        let mean = |f: &dyn Fn(&Whole) -> f64| of.iter().map(|w| f(w)).sum::<f64>() / n;
+        let share = |f: &dyn Fn(&Whole) -> bool| 100.0 * of.iter().filter(|w| f(w)).count() as f64 / n;
+        let at = |w: &Whole, by: f64| (w.tempo / (w.true_tempo * by) - 1.0).abs() < 0.04;
+        let mut lates: Vec<f64> = of.iter().map(|w| w.late).collect();
+        lates.sort_by(f64::total_cmp);
+        let right: Vec<&&Whole> = of.iter().filter(|w| w.all >= 0.8 && w.meter == w.true_meter).collect();
+        println!(
+            "{style:19} {:4} | {:5.1} {:5.1} {:5.1} | {:4.0} {:4.0} {:4.0} {:4.0} {:4.0} | {:4.0}% {:4.0}% | {:+4.0} ms | {:4.0}% of {:3}",
+            of.len(),
+            100.0 * mean(&|w| w.all),
+            100.0 * mean(&|w| w.late_on),
+            100.0 * mean(&|w| w.best.0),
+            share(&|w| at(w, 1.0)),
+            share(&|w| at(w, 2.0)),
+            share(&|w| at(w, 0.5)),
+            share(&|w| at(w, 1.5) || at(w, 0.75)),
+            share(&|w| at(w, 2.0 / 3.0) || at(w, 4.0 / 3.0)),
+            share(&|w| w.meter == w.true_meter),
+            100.0 * mean(&|w| w.firsts),
+            1000.0 * lates.get(lates.len() / 2).copied().unwrap_or(0.0),
+            100.0 * right.iter().map(|w| w.firsts).sum::<f64>() / right.len().max(1) as f64,
+            right.len(),
+        );
+        if every && style != "ballroom" {
+            for (w, why) in of.iter().zip(&why) {
+                println!(
+                    "    in {}, found in {}: F {:5.1} (best {:5.1} at x{}), tempo {:6.1} of {:6.1}, bar 1 {:3.0}%, bars {}\n        {why}",
+                    w.true_meter,
+                    w.meter,
+                    100.0 * w.all,
+                    100.0 * w.best.0,
+                    w.best.1,
+                    w.tempo,
+                    w.true_tempo,
+                    100.0 * w.firsts,
+                    &w.bars[..w.bars.len().min(70)]
+                );
+            }
+        }
+    }
+    // The band's songs, heard whole the same way.
+    let songs: Vec<Track> = super::band::SONGS.iter().map(|name| super::band::song(name)).collect();
+    let heard = all_told("band.told", &songs, |song| song.audio.clone());
+    println!("song      | beats F  at best | tempo found / true | meter | bar 1 | bars");
+    for (song, told) in songs.iter().zip(&heard) {
+        let truth = &song.truth;
+        if truth.beats.is_empty() {
+            continue;
+        }
+        let m = moments(told);
+        let w = whole_of(&truth.beats, &truth.downbeats, truth.meter, &whole::map(&m));
+        println!(
+            "{:9} | {:6.1}   {:6.1}  | {:8.1} / {:5.1}   | {} / {} | {:4.0}% | {}",
+            song.name,
+            100.0 * w.all,
+            100.0 * w.best.0,
+            w.tempo,
+            w.true_tempo,
+            w.meter,
+            w.true_meter,
+            100.0 * w.firsts,
+            &w.bars[..w.bars.len().min(60)]
+        );
+        if every {
+            println!("        {}", whole::explain(&m));
+            // What falls on each beat of the bar as it is marked: the low
+            // end's new sound and the harmony's changes, each as a share.
+            let mut fallen = [[0.0f32; 4]; 2];
+            for (t, heavy, turn) in whole::firsts(&m) {
+                let i = truth.beats.partition_point(|&b| b < t - 0.07);
+                let Some(&beat) = truth.beats.get(i).filter(|&&b| b <= t + 0.07) else {
+                    continue;
+                };
+                let bar = truth.downbeats.partition_point(|&d| d <= beat + 0.01);
+                let Some(&first) = bar.checked_sub(1).and_then(|b| truth.downbeats.get(b)) else {
+                    continue;
+                };
+                let of_bar = truth.beats[..=i]
+                    .iter()
+                    .rev()
+                    .take_while(|&&b| b > first + 0.01)
+                    .count();
+                fallen[0][of_bar.min(3)] += heavy;
+                fallen[1][of_bar.min(3)] += turn;
+            }
+            let share = |row: [f32; 4]| row.map(|v| v / row.iter().sum::<f32>().max(1e-9));
+            println!(
+                "        on each beat of the bar: low {:.2?}, harmony {:.2?}",
+                share(fallen[0]),
+                share(fallen[1])
+            );
+        }
+    }
+}
+
+/// How the music's time is told of a file, which is heard through when
+/// it is loaded (survey.rs): the table `real_beats` prints of the grid
+/// hearing the music as it plays, of the same pieces known ahead; then,
+/// of each group, how many of the beats in a piece's first ten seconds
+/// are counted (the F-measure) known ahead, as the grid counted them
+/// while the file was heard through, and hearing it as it plays. Then
+/// the band's songs. `BUTTERCANDY_HELD` and `BUTTERCANDY_SETS` as for
+/// `real_beats`.
+#[test]
+#[ignore = "needs the recordings; prints a table"]
+fn known_beats() {
+    let only = std::env::var("BUTTERCANDY_SETS").unwrap_or_default();
+    let of = |truth: &Truth, told: &[Told]| {
+        let (frames, _) = replay(told);
+        let song = surveyed(told);
+        let ahead = known(&song, &frames);
+        let first = early(truth, &ahead);
+        let counted = known(&song.counted(), &frames);
+        (
+            kept_of(truth, &ahead),
+            [first, early(truth, &counted), early(truth, &frames)],
+            kept_of(truth, &counted),
+        )
+    };
+    let pieces = chosen();
+    let scores = each(&pieces, |(_, beats, firsts, meter, told)| {
+        let truth = Truth {
+            seconds: told.len() as f64 * PACE,
+            beats: beats.clone(),
+            downbeats: firsts.clone(),
+            meter: *meter,
+            ..Truth::default()
+        };
+        of(&truth, told)
+    });
+    println!(
+        "                         | beats F     | tempo, % of pieces at       | right, %    | hold         | late"
+    );
+    println!("style             pieces |  as is best |   x1   x2  x.5 3:2,3:4 2:3,4:3 | meter bar 1 | after never |");
+    let mut styles: Vec<&str> = pieces.iter().map(|p| p.0).collect();
+    styles.dedup();
+    styles.insert(styles.len().saturating_sub(1), "ballroom");
+    let mut firsts = Vec::new();
+    for style in styles {
+        if !only.is_empty() && !only.split(',').any(|o| o == style) {
+            continue;
+        }
+        let of: Vec<_> = pieces
+            .iter()
+            .zip(&scores)
+            .filter(|(p, _)| p.0 == style || (style == "ballroom" && p.0 != "rwc-p"))
+            .map(|(_, s)| s)
+            .collect();
+        beats_row(style, &of.iter().map(|s| &s.0).collect::<Vec<_>>());
+        if style == "ballroom" || style == "rwc-p" {
+            beats_row(
+                &format!("{style}, counted"),
+                &of.iter().map(|s| &s.2).collect::<Vec<_>>(),
+            );
+            let n = of.len().max(1) as f64;
+            let mean = |k: usize| 100.0 * of.iter().map(|s| s.1[k]).sum::<f64>() / n;
+            firsts.push(format!(
+                "{style}: of the beats in a piece's first ten seconds {:.1}% are counted (F) known ahead, {:.1}% as the grid counted them while the file was heard through, {:.1}% hearing it as it plays",
+                mean(0),
+                mean(1),
+                mean(2)
+            ));
+        }
+    }
+    for line in firsts {
+        println!("{line}");
+    }
+    let songs: Vec<Track> = super::band::SONGS.iter().map(|name| super::band::song(name)).collect();
+    let heard = all_told("band.told", &songs, |song| song.audio.clone());
+    println!(
+        "song      | beats F  at best | tempo heard / true | meter | bar 1 | hold | first 10 s | as it plays: F, bar 1, hold"
+    );
+    for (song, told) in songs.iter().zip(&heard) {
+        let (k, first, _) = of(&song.truth, told);
+        let live = kept(&song.truth, told);
+        let t = &k.time;
+        if song.truth.beats.is_empty() {
+            println!(
+                "{:9} | no beat: hold {:.2} on average (as it plays {:.2})",
+                song.name, t.lock, live.time.lock
+            );
+            continue;
+        }
+        println!(
+            "{:9} | {:6.1}   {:6.1}  | {:8.1} / {:5.1}   | {} / {} | {:4.0}% | {:4.2} | {:9.1}  | {:5.1} {:4.0}% {:4.2}",
+            song.name,
+            100.0 * t.beats,
+            100.0 * t.best.0,
+            t.tempo,
+            t.true_tempo,
+            k.heard_meter,
+            k.meter,
+            100.0 * t.downbeats,
+            t.lock,
+            100.0 * first[0],
+            100.0 * live.time.beats,
+            100.0 * live.time.downbeats,
+            live.time.lock,
+        );
+    }
+}
+
+/// How soon a song's beats settle as a file is heard through
+/// (survey.rs): its beats are found in all of it heard so far after its
+/// first twenty seconds, and again each time it has been heard twice as
+/// far. For each of those, of the pieces long enough: in how many the
+/// beats found then are the ones found in the whole piece (the tempo to
+/// within 4%, the beat to within 0.15 of one, at nine places in ten over
+/// the first quarter of what had been heard), and in how many the bars
+/// are too. And the same of the beats the grid counted as the file was
+/// heard through, which are what there is to go by until the first.
+#[test]
+#[ignore = "needs the recordings; prints a table"]
+fn map_settles() {
+    /// Whether the beats are the same, and the bars: found in what was
+    /// heard, and as the grid counted them.
+    type Settled = ((bool, bool), (bool, bool));
+    const UP_TO: [usize; 4] = [20, 40, 80, 160];
+    // Whether two songs' time is the same over the first `seconds`: the
+    // beats, and the bars with them.
+    let same = |a: &Song, b: &Song, seconds: f64| {
+        let (mut beats, mut bars, mut all) = (0, 0, 0);
+        for step in 2..(seconds * 2.0) as usize {
+            let at = step as f64 * 0.5;
+            all += 1;
+            let (Some(a), Some(b)) = (a.at(at), b.at(at)) else {
+                continue;
+            };
+            let (a, b) = (a.time, b.time);
+            let apart = (a.beats.fract() - b.beats.fract() + 0.5).rem_euclid(1.0) - 0.5;
+            if (a.period / b.period - 1.0).abs() < 0.04 && apart.abs() < 0.15 {
+                beats += 1;
+                // (The beat each is on: the nearer whole count.)
+                let of_bar =
+                    |k: &super::grid::Known| (k.beats.round() as i64 - k.first as i64).rem_euclid(k.meter as i64);
+                bars += (a.meter == b.meter && of_bar(&a) == of_bar(&b)) as usize;
+            }
+        }
+        (beats * 10 >= all * 9, bars * 10 >= all * 9)
+    };
+    let pieces = chosen();
+    let scores = each(&pieces, |(_, _, _, _, told)| {
+        let m = moments(told);
+        let whole = Song::of(whole::map(&m));
+        let counted = surveyed(told).counted();
+        let mut out = Vec::new();
+        for seconds in UP_TO {
+            if m.len() < seconds * 110 {
+                break;
+            }
+            let then = Song::of(whole::map(&m[..seconds * 100]));
+            let quarter = seconds as f64 / 4.0;
+            out.push((same(&then, &whole, quarter), same(&counted, &whole, quarter)));
+        }
+        out
+    });
+    println!("                         | found in what was heard | as the grid counted them");
+    println!("       heard to   pieces |  beats    bars          |  beats    bars");
+    for (set, name) in [(false, "ballroom"), (true, "rwc-p")] {
+        for (k, seconds) in UP_TO.iter().enumerate() {
+            let of: Vec<_> = pieces
+                .iter()
+                .zip(&scores)
+                .filter(|(p, s)| (p.0 == "rwc-p") == set && s.len() > k)
+                .map(|(_, s)| s[k])
+                .collect();
+            if of.is_empty() {
+                continue;
+            }
+            let share =
+                |f: &dyn Fn(&Settled) -> bool| 100.0 * of.iter().filter(|s| f(s)).count() as f64 / of.len() as f64;
+            println!(
+                "{name:9} {seconds:4} s   {:5} |  {:4.0}%   {:4.0}%          |  {:4.0}%   {:4.0}%",
+                of.len(),
+                share(&|s| s.0.0),
+                share(&|s| s.0.1),
+                share(&|s| s.1.0),
+                share(&|s| s.1.1),
+            );
+        }
+    }
+}
+
+/// How soon the grid has a piece's beats when the piece comes after
+/// another, as the next song does when music plays on: each piece heard
+/// alone, heard straight after another (of some other style), and heard
+/// after it and two seconds of silence. For each: how many of its beats
+/// in its first ten seconds are counted and how many after that (F, as
+/// heard), how often the tempo is the music's, and how long it is until
+/// the beats counted are the piece's (the first five seconds in which
+/// eight in ten are, at the level heard or at twice or half it).
+#[test]
+#[ignore = "needs the recordings; prints a table"]
+fn after_another() {
+    let pieces = chosen();
+    // (How long of the piece before is played: all of a ballroom excerpt,
+    // forty seconds of a song.)
+    const BEFORE: usize = (40.0 / PACE) as usize;
+    const GAP: f64 = 2.0;
+    // The beats counted in frames, and when they are first a piece's.
+    let counted = |frames: &[judge::Frame]| -> Vec<f64> {
+        frames
+            .windows(2)
+            .filter(|w| w[1].beats.floor() > w[0].beats.floor())
+            .map(|w| w[1].t)
+            .collect()
+    };
+    let caught = |beats: &[f64], heard: &[f64]| -> Option<f64> {
+        let within = |list: &[f64], from: f64| -> Vec<f64> {
+            list.iter().copied().filter(|&t| t >= from && t < from + 5.0).collect()
+        };
+        let end = beats.last().copied().unwrap_or(0.0);
+        (0..)
+            .map(|k| k as f64 * 0.5)
+            .take_while(|&from| from + 5.0 <= end)
+            .find(|&from| {
+                let (truth, heard) = (within(beats, from), within(heard, from));
+                let mut doubled = Vec::new();
+                for w in heard.windows(2) {
+                    doubled.extend([w[0], 0.5 * (w[0] + w[1])]);
+                }
+                let halves = [0, 1].map(|k| heard.iter().copied().skip(k).step_by(2).collect::<Vec<f64>>());
+                [&heard, &doubled, &halves[0], &halves[1]]
+                    .into_iter()
+                    .any(|h| judge::f_measure(&truth, h, 0.07) >= 0.8)
+            })
+    };
+    let quiet = |seconds: f64| -> Vec<Told> {
+        (0..(seconds / PACE) as usize)
+            .map(|i| {
+                let mut hop = Told::of(&[0.0; Told::NUMBERS]);
+                (hop.kick, hop.snare, hop.hat, hop.note, hop.chord) = (None, None, None, None, None);
+                // (The analyzer says the music is gone a little under a
+                // second and a half into a silence.)
+                hop.live = (i as f64 * PACE) < 1.43;
+                hop
+            })
+            .collect()
+    };
+    println!("                            | beats F          | tempo  | the piece's beats | begun again");
+    println!("set       heard      pieces | first 10 s after | right  | after  never      | times a piece");
+    for set in ["ballroom", "rwc-p"] {
+        let of: Vec<&Marked> = pieces.iter().filter(|p| (p.0 == "rwc-p") == (set == "rwc-p")).collect();
+        let n = of.len();
+        if n < 4 {
+            continue;
+        }
+        let jobs: Vec<(usize, usize)> = (0..3).flat_map(|how| (0..n).map(move |i| (how, i))).collect();
+        let scores = each(&jobs, |&(how, i)| {
+            let (_, beats, firsts, meter, told) = of[i];
+            let before = &of[(i + n / 2 + 3) % n].4;
+            let before = &before[..before.len().min(BEFORE)];
+            let mut all: Vec<Told> = Vec::new();
+            match how {
+                0 => {}
+                1 => all.extend_from_slice(before),
+                _ => {
+                    all.extend_from_slice(before);
+                    all.extend(quiet(GAP));
+                }
+            }
+            let from = all.len();
+            all.extend_from_slice(told);
+            if how == 2 {
+                // (And that it is back, a tenth of a second into it.)
+                for hop in all[from..].iter_mut().take((0.1 / PACE) as usize) {
+                    hop.live = false;
+                }
+            }
+            let (frames, grid) = replay(&all);
+            let frames: Vec<judge::Frame> = frames[from..]
+                .iter()
+                .map(|f| judge::Frame {
+                    t: f.t - from as f64 * PACE,
+                    ..*f
+                })
+                .collect();
+            let truth = Truth {
+                seconds: told.len() as f64 * PACE,
+                beats: beats.clone(),
+                downbeats: firsts.clone(),
+                meter: *meter,
+                ..Truth::default()
+            };
+            let time = judge::time(&truth, &frames);
+            (
+                early(&truth, &frames),
+                time.beats,
+                (time.tempo / time.true_tempo - 1.0).abs() < 0.04,
+                caught(beats, &counted(&frames)),
+                grid.begun(),
+                grid.song_log.clone(),
+                from as f64 * PACE,
+                all.len() as f64 * PACE,
+            )
+        });
+        for (how, name) in ["alone", "after one", "after a gap"].into_iter().enumerate() {
+            let of: Vec<_> = jobs
+                .iter()
+                .zip(&scores)
+                .filter(|(j, _)| j.0 == how)
+                .map(|(_, s)| s)
+                .collect();
+            let m = of.len() as f64;
+            let mut found: Vec<f64> = of.iter().filter_map(|s| s.3).collect();
+            found.sort_by(f64::total_cmp);
+            println!(
+                "{set:9} {name:11} {:5} |      {:5.1} {:5.1} |  {:3.0}%  | {:4.1} s  {:3.0}%      | {:4.2}",
+                of.len(),
+                100.0 * of.iter().map(|s| s.0).sum::<f64>() / m,
+                100.0 * of.iter().map(|s| s.1).sum::<f64>() / m,
+                100.0 * of.iter().filter(|s| s.2).count() as f64 / m,
+                found.get(found.len() / 2).copied().unwrap_or(0.0),
+                100.0 - 100.0 * found.len() as f64 / m,
+                of.iter().map(|s| s.4 as f64).sum::<f64>() / m,
+            );
+        }
+        // Another song, as the grid tells one: how often the piece's
+        // beginning is told (within its first ten seconds), how long into
+        // it, and how many times a minute one is told that is not there.
+        println!("set       heard       | another song told  | wrongly, a minute");
+        for (how, name) in ["alone", "after one", "after a gap"].into_iter().enumerate() {
+            let (mut told, mut wrong, mut minutes, mut pieces) = (Vec::new(), 0usize, 0.0, 0usize);
+            for (_, s) in jobs.iter().zip(&scores).filter(|(j, _)| j.0 == how) {
+                let (log, from, length) = (&s.5, s.6, s.7);
+                (minutes, pieces) = (minutes + length / 60.0, pieces + 1);
+                let mut first = None;
+                for &at in log {
+                    if how > 0 && at >= from - 0.5 && at < from + 10.0 {
+                        first = first.or(Some(at - from));
+                    } else {
+                        wrong += 1;
+                    }
+                }
+                told.extend(first);
+            }
+            told.sort_by(f64::total_cmp);
+            println!(
+                "{set:9} {name:11} |  {:3.0}%  after {:3.1} s |  {:5.3}",
+                100.0 * told.len() as f64 / pieces.max(1) as f64,
+                told.get(told.len() / 2).copied().unwrap_or(0.0),
+                wrong as f64 / minutes,
+            );
+        }
+    }
+}
+
+/// How long finding a song's beats in the whole of it takes (whole.rs),
+/// on one thread: for the longest of the RWC popular songs, and for an
+/// hour made of it over and over, as a long mix would be.
+#[test]
+#[ignore = "needs the recordings; prints a table"]
+fn map_takes() {
+    let pieces = chosen();
+    let Some((_, _, _, _, told)) = pieces.iter().max_by_key(|p| p.4.len()) else {
+        return;
+    };
+    let song = moments(told);
+    let hour: Vec<whole::Moment> = song.iter().cycle().take(360_000).copied().collect();
+    for (name, m) in [("a song", &song), ("an hour", &hour)] {
+        let start = std::time::Instant::now();
+        let map = whole::map(m);
+        println!(
+            "{name}: {:.0} s of music, {} beats, found in {:.0} ms",
+            m.len() as f64 / whole::RATE,
+            map.beats.len(),
+            start.elapsed().as_secs_f64() * 1000.0
+        );
+    }
+}
+
+/// How plainly a song heard whole has its beats (`Map::held`), beside
+/// how firmly the grid holds the same music as it hears it: for each of
+/// the band's songs and each style of the recordings, both on average
+/// after the first ten seconds; what the map's is made of (how far the
+/// tempo stands out, how much the beats catch, how far off the tempo
+/// they are apart); and the share of the pieces that each has under 0.3,
+/// which is where a picture stops going by the beat.
+#[test]
+#[ignore = "needs the recordings; prints a table"]
+fn plain_beats() {
+    /// The grid's hold, the map's, and what the map's is of.
+    type Plain = (f32, f32, [f32; 5]);
+    let mean = |v: &[f32]| v.iter().sum::<f32>() / v.len().max(1) as f32;
+    let of = |told: &Vec<Told>| {
+        let (frames, _) = replay(told);
+        let live: Vec<f32> = frames.iter().filter(|f| f.t >= 10.0).map(|f| f.lock).collect();
+        let m = moments(told);
+        let map = whole::map(&m);
+        let held: Vec<f32> = map
+            .beats
+            .iter()
+            .zip(&map.held)
+            .filter(|(t, _)| **t >= 10.0)
+            .map(|(_, h)| *h)
+            .collect();
+        let plain: Vec<[f32; 5]> = whole::plain(&m)
+            .into_iter()
+            .filter(|(t, _)| *t >= 10.0)
+            .map(|(_, p)| p)
+            .collect();
+        let made = [0, 1, 2, 3, 4].map(|k| mean(&plain.iter().map(|p| p[k]).collect::<Vec<f32>>()));
+        (mean(&live), mean(&held), made)
+    };
+    println!("                    | hold, on average | under 0.3, %  | the map's is of                       | least");
+    println!("             pieces | grid   map       | grid   map    | stands catches   off   again  loud   | loud");
+    let row = |name: &str, scores: &[&Plain]| {
+        let n = scores.len().max(1) as f32;
+        let under = |f: &dyn Fn(&Plain) -> f32| 100.0 * scores.iter().filter(|s| f(s) < 0.3).count() as f32 / n;
+        println!(
+            "{name:15} {:4} | {:4.2}   {:4.2}      | {:4.0}   {:4.0}    | {:5.2}  {:5.2}   {:5.3}  {:5.2}  {:5.2}  | {:5.2}",
+            scores.len(),
+            scores.iter().map(|s| s.0).sum::<f32>() / n,
+            scores.iter().map(|s| s.1).sum::<f32>() / n,
+            under(&|s| s.0),
+            under(&|s| s.1),
+            scores.iter().map(|s| s.2[0]).sum::<f32>() / n,
+            scores.iter().map(|s| s.2[1]).sum::<f32>() / n,
+            scores.iter().map(|s| s.2[2]).sum::<f32>() / n,
+            scores.iter().map(|s| s.2[3]).sum::<f32>() / n,
+            scores.iter().map(|s| s.2[4]).sum::<f32>() / n,
+            scores.iter().map(|s| s.2[4]).fold(f32::MAX, f32::min),
+        );
+    };
+    let songs: Vec<Track> = super::band::SONGS.iter().map(|name| super::band::song(name)).collect();
+    let heard = all_told("band.told", &songs, |song| song.audio.clone());
+    let scores = each(&heard, of);
+    for (song, score) in songs.iter().zip(&scores) {
+        row(song.name, &[score]);
+    }
+    let pieces = chosen();
+    let scores = each(&pieces, |(_, _, _, _, told)| of(told));
+    let mut styles: Vec<&str> = pieces.iter().map(|p| p.0).collect();
+    styles.dedup();
+    for style in styles {
+        let of: Vec<_> = pieces
+            .iter()
+            .zip(&scores)
+            .filter(|(p, _)| p.0 == style)
+            .map(|(_, s)| s)
+            .collect();
+        row(style, &of);
+    }
+}
+
+/// How many moments after a kick or a snare sounds (where its hit is
+/// kept) the new sound it brought stands highest: for each lag, how much
+/// of the hits' curve falls on the new sound's that much later.
+#[test]
+#[ignore = "needs the recordings; prints a table"]
+fn hit_lag() {
+    let pieces = chosen();
+    let sums = each(&pieces, |(_, _, _, _, told)| {
+        let m = moments(told);
+        let new = whole::stand_out(&m.iter().map(|m| m.new).collect::<Vec<f32>>());
+        let mut out = [[0.0f64; 15]; 2];
+        for (v, out) in out.iter_mut().enumerate() {
+            let hits: Vec<usize> = m
+                .iter()
+                .enumerate()
+                .filter(|(_, m)| m.hits[v] > 0.0)
+                .map(|(i, _)| i)
+                .collect();
+            for (lag, o) in out.iter_mut().enumerate() {
+                let sum: f32 = hits
+                    .iter()
+                    .filter_map(|&i| (i + lag).checked_sub(3).and_then(|j| new.get(j)))
+                    .sum();
+                *o = sum as f64 / hits.len().max(1) as f64;
+            }
+        }
+        out
+    });
+    for (v, name) in ["kick", "snare"].iter().enumerate() {
+        let row: Vec<String> = (0..15)
+            .map(|lag| {
+                format!(
+                    "{:+}:{:.2}",
+                    lag as i32 - 3,
+                    sums.iter().map(|s| s[v][lag]).sum::<f64>() / sums.len() as f64
+                )
+            })
+            .collect();
+        println!("{name}: {}", row.join(" "));
+    }
+}
+
+/// A yardstick: the beats and bars the Beat This! tracker found in the
+/// same recordings (kept beside them, under `_yardstick`, and no part of
+/// this program), scored as `whole_beats` scores this program's. Twice:
+/// by the tracker as it is given out (`final0`, which was taught on these
+/// very recordings, so it is the most there is to be had), and by the
+/// ones each taught without the piece it is asked of (`folds`, the fair
+/// one).
+#[test]
+#[ignore = "needs the recordings and the yardstick's beats; prints a table"]
+fn yardstick() {
+    let held = std::env::var("BUTTERCANDY_HELD").is_ok() as usize;
+    let read = |path: &PathBuf| std::fs::read_to_string(path).unwrap_or_default();
+    let dir = root().join("_yardstick/beat-this");
+    // Each piece of the half: its style, its name, and its marks.
+    let mut pieces = Vec::new();
+    for (i, (style, name, _, marks)) in ballroom().iter().enumerate() {
+        if i % 2 == held {
+            pieces.push((*style, format!("ballroom/{name}"), marked_beats(&read(marks))));
+        }
+    }
+    for (i, (name, _, marks)) in rwc().iter().enumerate() {
+        if i % 2 == held {
+            let beats: Vec<Vec<f64>> = table(&read(&marks[0]), ';').collect();
+            pieces.push((
+                "rwc-p",
+                format!("rwc-p/{name}"),
+                (
+                    beats.iter().map(|b| b[0]).collect(),
+                    beats.iter().filter(|b| b[1] == 1.0).map(|b| b[0]).collect(),
+                    beats.iter().map(|b| b[1] as usize).max().unwrap_or(4),
+                ),
+            ));
+        }
+    }
+    for way in ["final0", "folds"] {
+        let scores: Vec<Option<Whole>> = pieces
+            .iter()
+            .map(|(_, name, (beats, firsts, meter))| {
+                let text = std::fs::read_to_string(dir.join(way).join(format!("{name}.beats"))).ok()?;
+                // Each beat found and which of its bar it is (0 before
+                // the first bar found: counted back from that bar).
+                let found: Vec<(f64, usize)> = text
+                    .lines()
+                    .filter_map(|line| {
+                        let mut words = line.split_whitespace();
+                        Some((words.next()?.parse().ok()?, words.next()?.parse().ok()?))
+                    })
+                    .collect();
+                let m = found.iter().map(|f| f.1).max().unwrap_or(4).clamp(2, 7);
+                let first = found.iter().position(|f| f.1 == 1).unwrap_or(0);
+                // (`bars` holds, for each beat, a beat that begins its
+                // bar, as a place among the beats.)
+                let map = whole::Map {
+                    beats: found.iter().map(|f| f.0).collect(),
+                    held: Vec::new(),
+                    bars: found
+                        .iter()
+                        .enumerate()
+                        .map(|(i, &(_, n))| {
+                            let begins = if n == 0 { first % m } else { (i + m - (n - 1) % m) % m };
+                            (m as u8, begins as u8)
+                        })
+                        .collect(),
+                };
+                Some(whole_of(beats, firsts, *meter, &map))
+            })
+            .collect();
+        println!(
+            "{way}: {} of {} pieces have beats",
+            scores.iter().flatten().count(),
+            pieces.len()
+        );
+        println!(
+            "style             pieces |   all  10 s  best |   x1 | meter bar 1 | bar 1 where beats and meter are right"
+        );
+        let mut styles: Vec<&str> = pieces.iter().map(|p| p.0).collect();
+        styles.dedup();
+        styles.insert(styles.len().saturating_sub(1), "ballroom");
+        for style in styles {
+            let of: Vec<&Whole> = pieces
+                .iter()
+                .zip(&scores)
+                .filter(|(p, _)| p.0 == style || (style == "ballroom" && p.0 != "rwc-p"))
+                .filter_map(|(_, s)| s.as_ref())
+                .collect();
+            let n = of.len().max(1) as f64;
+            let mean = |f: &dyn Fn(&Whole) -> f64| of.iter().map(|w| f(w)).sum::<f64>() / n;
+            let right: Vec<&&Whole> = of.iter().filter(|w| w.all >= 0.8 && w.meter == w.true_meter).collect();
+            println!(
+                "{style:19} {:4} | {:5.1} {:5.1} {:5.1} | {:4.0} | {:4.0}% {:4.0}% | {:4.0}% of {:3}",
+                of.len(),
+                100.0 * mean(&|w| w.all),
+                100.0 * mean(&|w| w.late_on),
+                100.0 * mean(&|w| w.best.0),
+                100.0
+                    * of.iter()
+                        .filter(|w| (w.tempo / w.true_tempo - 1.0).abs() < 0.04)
+                        .count() as f64
+                    / n,
+                100.0 * of.iter().filter(|w| w.meter == w.true_meter).count() as f64 / n,
+                100.0 * mean(&|w| w.firsts),
+                100.0 * right.iter().map(|w| w.firsts).sum::<f64>() / right.len().max(1) as f64,
+                right.len(),
+            );
         }
     }
 }

@@ -80,6 +80,8 @@ fn loadGlobals() {
   uPartN = G.o.y;
   uPartAge = G.o.z;
   uBuild = G.o.w;
+  uSongN = G.p.x;
+  uSongAge = G.p.y;
   uPartIn = G.l.w;
   uDropIn = G.m.w;
   uDrive = G.drive;
