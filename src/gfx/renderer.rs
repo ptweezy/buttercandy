@@ -54,6 +54,7 @@ struct Globals {
     m: [f32; 4],
     n: [f32; 4],
     o: [f32; 4],
+    p: [f32; 4],
     drive: [[f32; 4]; PARAMS],
 }
 
@@ -1265,6 +1266,7 @@ impl Renderer {
                 analysis.form.age,
                 analysis.form.build,
             ],
+            p: [analysis.form.songs, analysis.form.song_age, 0.0, 0.0],
             drive: [[0.0; 4]; PARAMS],
         };
 

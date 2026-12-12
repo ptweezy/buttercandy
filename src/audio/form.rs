@@ -23,6 +23,10 @@
 //! told at once is the beat coming back: the first kick after two bars
 //! with next to none (a drop, or the band coming in again).
 //!
+//! A song that begins is told as well (the grid says when: at the first
+//! sound after a silence, or where the music plainly becomes other music),
+//! and its parts are numbered from the first again.
+//!
 //! None of this is sure. On a hundred pop songs whose sections people
 //! marked, about six in ten of the changes told are a marked section's
 //! beginning (four in ten would be by chance), and two moments told as
@@ -82,6 +86,11 @@ pub struct Form {
     /// comes back. [`AGE_CAP`] where that is not known, or is far off.
     pub next_in: f32,
     pub drop_in: f32,
+    /// How many songs have begun since the app started listening, and
+    /// seconds since this one did, capped at [`AGE_CAP`]. (The grid says
+    /// when one does: grid.rs.)
+    pub songs: f32,
+    pub song_age: f32,
     /// The beat under way: which it is, its sums so far, and over how
     /// many hops of sound.
     beat: i64,
@@ -129,6 +138,8 @@ impl Form {
             drops: 0.0,
             next_in: AGE_CAP,
             drop_in: AGE_CAP,
+            songs: 0.0,
+            song_age: AGE_CAP,
             beat: i64::MIN,
             sum: [0.0; SUMS],
             hops: 0.0,
@@ -167,6 +178,7 @@ impl Form {
     ) {
         self.age = (self.age + dt).min(AGE_CAP);
         self.drop_age = (self.drop_age + dt).min(AGE_CAP);
+        self.song_age = (self.song_age + dt).min(AGE_CAP);
         self.clock = beats;
         let beat = beats.floor() as i64;
         if beat != self.beat {
@@ -193,6 +205,23 @@ impl Form {
             *sum += (class - shared).max(0.0);
         }
         self.hops += 1.0;
+    }
+
+    /// Another song has begun. Its parts are numbered from the first
+    /// again, and nothing heard of the last song is held against it: not
+    /// its parts, nor how loud it was, nor that it had a beat.
+    pub fn begin_song(&mut self) {
+        self.songs += 1.0;
+        self.song_age = 0.0;
+        self.part = 0;
+        self.parts.clear();
+        self.filled = 0;
+        self.unlike = [0.0; 2];
+        self.usual = 0.0;
+        self.since = 0;
+        self.build = 0.0;
+        self.loudest = 0.0;
+        (self.kicking, self.kicked, self.entry) = (0.0, 0.0, None);
     }
 
     /// A kick. It is the beat coming back if the last two bars had one

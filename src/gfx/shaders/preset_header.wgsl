@@ -74,6 +74,7 @@ struct Globals {
   m: vec4f, // key: tonic, minor, sure; seconds to the next drop
   n: vec4f, // stereo: width, balance, stereo; drops so far
   o: vec4f, // the form: part, changes of part, seconds since the last, build
+  p: vec4f, // the song: how many have begun, seconds since this one did
   drive: array<vec4f, 10>,
 }
 
@@ -226,6 +227,14 @@ var<private> uBuild: f32;
 // never), and how many times it has. Told with that kick, like uKick.
 var<private> uDropAge: f32;
 var<private> uDropN: f32;
+// Another song: how many songs have begun since the app started listening
+// (hash it for a look that lasts a song), and seconds since this one did
+// (10 = long ago or never). A song begins with the first sound after a
+// silence of a second or more, with a file as it is loaded, and where
+// music plainly becomes other music with no silence between: that last is
+// told a few seconds in, and only four times in ten.
+var<private> uSongN: f32;
+var<private> uSongAge: f32;
 // What is coming, when the music is a file (which is heard through when it
 // is loaded): seconds until the next change of part, and until the beat
 // next comes back. 10 when that is ten seconds off or more, when there is

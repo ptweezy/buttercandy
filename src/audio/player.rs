@@ -409,8 +409,11 @@ fn survey(shared: &Arc<PlayerShared>, stop: &mut Arc<AtomicBool>, file: Option<(
         let mut piece = Vec::new();
         while !heard.done {
             piece.clear();
-            heard.done = !matches!(stream.pump(rate, &mut piece), Ok(true));
+            let more = matches!(stream.pump(rate, &mut piece), Ok(true));
             surveyor.hear(&piece, &mut heard);
+            if !more {
+                surveyor.finish(&mut heard);
+            }
             if stop.load(Ordering::Relaxed) {
                 return;
             }
@@ -710,6 +713,13 @@ mod tests {
             let known = song.at(1.0).expect("the song's time, a second in");
             assert!((60.0 / known.time.period - 124.0).abs() < 1.5);
             assert!(song.at(track.truth.seconds - 2.0).is_some());
+            // Its beats are the ones found in the whole of it: in the
+            // intro, where only what falls between the beats sounds, they
+            // are where the kick has them once it comes in.
+            for &beat in track.truth.beats.iter().filter(|b| (1.0..7.0).contains(*b)) {
+                let on = song.at(beat).expect("known in the intro").time.beats;
+                assert!((on - on.round()).abs() < 0.12, "the beat at {beat:.2} s is at {on:.2}");
+            }
         }
         // Stopped, there is no song.
         commands.send(Cmd::Stop).unwrap();
