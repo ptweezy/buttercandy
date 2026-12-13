@@ -218,7 +218,6 @@ pub fn probe(path: &Path) -> Option<TrackInfo> {
 }
 
 /// Decode a whole file to interleaved stereo at `rate`.
-#[cfg(test)]
 pub fn decode(path: &Path, rate: u32) -> Result<Vec<f32>, String> {
     let mut stream = Stream::new(open(path)?, rate)?;
     let mut out = Vec::new();

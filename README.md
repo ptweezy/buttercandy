@@ -20,7 +20,7 @@ or a **microphone**.
 
 ![Marcus's Duel, the first Collaboration](docs/collaboration.jpg)
 
-![The nine Classics](docs/presets.jpg)
+![The ten Classics](docs/presets.jpg)
 
 ## Features
 
@@ -31,9 +31,9 @@ or a **microphone**.
     more, with a queue, seeking, tags and cover art. Drop files or folders on
     the window.
   - *Microphone / line-in*.
-- **Twenty-six presets** that show what the music is doing, not just how
+- **Twenty-seven presets** that show what the music is doing, not just how
   loud it is, in five genres: the *Liquidic* presets, the *Fractals*, the
-  *Diagrams*, the *Collaboration* presets and the nine *Classics*. Presets
+  *Diagrams*, the *Collaboration* presets and the ten *Classics*. Presets
   cross-dissolve, and can auto-cycle on the beat within their genre.
 - **The Liquidic presets** keep a record of the song. Each voice works one
   tool of a real craft, and what it leaves stays in the picture until what
@@ -173,8 +173,8 @@ or a **microphone**.
     when the one that gave it sends the other the length of the room in slow
     motion; and while no drum plays, they bow and show their forms, a move to
     each note.
-- **The Classics** are the scenes buttercandy began with: in each one, every
-  voice of the music has something of its own to move.
+- **The Classics** are the kind of scene buttercandy began with: in each
+  one, every voice of the music has something of its own to move.
   - *Skyline*: the spectrum as a city on water. The kick rings the water,
     the snare streaks the sky, the tune lights the windows.
   - *Corona*: a star. The kick is its shock wave, the snare a jet, the tune
@@ -194,7 +194,15 @@ or a **microphone**.
     the trunk and high notes the twigs. The kick climbs it, the snare cracks
     a bough, the bass line lights the roots, and the tune ripens the fruit
     and draws a constellation in the sky for each note it sounds.
-- **Sixteen palettes** that recolor every preset *and* the interface, from
+  - *Cat's Eye*: a glass marble ruled with fine lines, that the drums light.
+    Each snare is a sweep: a pleated wedge that opens from a sliver, as
+    bright as the sound is loud just then, goes hollow, leaves its outline
+    and blazes up as it arrives, while blue beams leave past the rim. The
+    kick is a cross that flares at the rim and leaves two embers to cool,
+    the hats flick a sliver, the bass line is a haze through the middle, the
+    tune a bent ray that swings with the pitch, and every line sways with
+    the waveform.
+- **Seventeen palettes** that recolor every preset *and* the interface, from
   candy pastels to a thermal camera. Each one also assigns the five voices
   their colors.
 - **HDR pipeline**: presets render to 16-bit float with feedback buffers,
@@ -424,7 +432,8 @@ cargo run --release -- --shot wallpaper.png --preset synthgrid --palette synthwa
 `--ui <state>` also draws the interface (`hero`, `demo`, `player`, `queue`,
 `palette`, `settings`, `genres`, `help`, `drop`), `--oldest` draws it as
 the oldest system buttercandy runs on has it, `--skip` and `--seconds`
-choose the moment, and `--silent` renders the idle animation.
+choose the moment, `--silent` renders the idle animation, and
+`--track song.flac` renders to a sound file of yours instead of the demo.
 `--sheet 3x2 --every 0.8` saves a contact sheet of successive frames,
 `--sheet palettes` the same moment in every palette and `--sheet presets`
 in every preset of the chosen preset's genre; a name ending
