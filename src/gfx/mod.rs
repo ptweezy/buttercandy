@@ -1,6 +1,7 @@
 //! GPU plumbing shared by the visualizer and the interface.
 
 pub mod about;
+mod cats_eye;
 mod conductor;
 pub mod driver;
 mod duel;

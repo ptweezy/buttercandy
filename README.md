@@ -19,7 +19,7 @@ or a **microphone**.
 
 ![Marcus's Duel, the first Collaboration](docs/collaboration.jpg)
 
-![The nine Classics](docs/presets.jpg)
+![The ten Classics](docs/presets.jpg)
 
 ## Features
 
@@ -30,7 +30,7 @@ or a **microphone**.
     more, with a queue, seeking, tags and cover art. Drop files or folders on
     the window.
   - *Microphone / line-in*.
-- **Twenty-six presets** that show what the music is doing, not just how
+- **Twenty-seven presets** that show what the music is doing, not just how
   loud it is, in five genres. Presets cross-dissolve, and can auto-cycle on
   the beat within their genre. Press `I` for the story of the one on screen:
   what it is, and where the idea came from.
@@ -42,9 +42,9 @@ or a **microphone**.
     its partials, where each sound sits and the shape of the song.
   - *Collaboration*: presets made with friends and named for them, so far a
     stick-figure fight that lands every blow on a drum.
-  - *Classics*: the nine scenes buttercandy began with, from a city of
-    spectrum bars to a neon highway.
-- **Sixteen palettes** that recolor every preset *and* the interface, from
+  - *Classics*: the kind of scene buttercandy began with, from a city of
+    spectrum bars and a neon highway to a glass marble the drums light.
+- **Seventeen palettes** that recolor every preset *and* the interface, from
   candy pastels to a thermal camera. Each one also assigns the five voices
   their colors.
 - **HDR pipeline**: presets render to 16-bit float with feedback buffers,
@@ -275,7 +275,8 @@ cargo run --release -- --shot wallpaper.png --preset synthgrid --palette synthwa
 `--ui <state>` also draws the interface (`hero`, `demo`, `player`, `queue`,
 `palette`, `settings`, `genres`, `help`, `drop`, `key`, `about`), `--oldest`
 draws it as the oldest system buttercandy runs on has it, `--skip` and
-`--seconds` choose the moment, and `--silent` renders the idle animation.
+`--seconds` choose the moment, `--silent` renders the idle animation, and
+`--track song.flac` renders to a sound file of yours instead of the demo.
 `--sheet 3x2 --every 0.8` saves a contact sheet of successive frames,
 `--sheet palettes` the same moment in every palette and `--sheet presets`
 in every preset of the chosen preset's genre; a name ending

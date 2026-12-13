@@ -3,7 +3,9 @@
 ## 1.0.5
 
 - Windows now has an installer, with a Start menu entry and an optional desktop shortcut. The standalone `.exe` is still there.
+- A new Classic, Cat's Eye: a glass marble ruled with fine lines, that the drums light. A new palette, Filament, comes with it.
 - Press `I` for a sheet that tells what the preset on screen is and where the idea for it came from.
+- What a kick sets off lasts its full length again, in every preset. Since 1.0.3 it was over in half the time.
 
 ## 1.0.4
 

@@ -136,6 +136,16 @@ pub const PALETTES: &[Palette] = &[
         voices: [0xe8436b, 0xffe89a, 0xfffbe6, 0x7a2bc4, 0xff9c5e],
         accent: [0xff9c5e, 0xa02c8f],
     },
+    // A lamp's filament: white-hot, gold, then red as it cools, with olive,
+    // teal and blue beside them. The snare is the gold and the kick the
+    // amber.
+    Palette {
+        id: "filament",
+        name: "Filament",
+        stops: &[0xfff2d0, 0xf2c15a, 0xe0862e, 0xd23a22, 0x8a9a35, 0x3fc4b0],
+        voices: [0xf2a03c, 0xe3cd80, 0x6f9cf0, 0x8fa832, 0x36d1bd],
+        accent: [0xf2c15a, 0xd23a22],
+    },
 ];
 
 pub const PALETTE_TEXELS: usize = 256;

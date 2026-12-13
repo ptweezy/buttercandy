@@ -268,6 +268,18 @@ const STORIES: &[About] = &[
                pass the same note in every octave above it: each note of the scale owns a \
                sector of the crown, and a chord lights as many sectors as it has notes.",
     },
+    About {
+        id: "cats-eye",
+        what: "A glass marble ruled with fine lines, turning slowly in the dark. The drums \
+               light it: wedges of light sweep across it, and crosses flare out to its rim and \
+               cool to embers.",
+        from: "It is modeled on a short clip of another visualizer: the marble's lens, its \
+               ruling and which sound draws which figure were measured off the clip, frame by \
+               frame, against the clip's own sound. The marble works as a lens does: the flat \
+               picture behind it is seen whole at its middle and again, turned inside out, \
+               toward its rim, where red, green and blue bend apart and fringe every edge, as \
+               they do in glass.",
+    },
 ];
 
 #[cfg(test)]

@@ -37,11 +37,12 @@ buttercandy [options] [files or folders...]
                        rock-candy, pearl), a diagram (groove, tonnetz,
                        loom, soundstage, refrain), a collaboration (duel)
                        or a classic (skyline, corona, wormhole, synthgrid,
-                       ribbon, kaleido, sprinkles, gumdrop, sugarplum)
+                       ribbon, kaleido, sprinkles, gumdrop, sugarplum,
+                       cats-eye)
   --palette <id>       start with a palette: buttercandy, aurora, synthwave,
                        ember, lagoon, sherbet, toxic, noir, bubblegum, citrus,
                        peppermint, caramel, jellybean, moonlight, frost,
-                       inferno
+                       inferno, filament
   --system             visualize system audio (what happens by default)
   --demo               start the built-in demo track instead
   --mic                start visualizing the default input device instead
@@ -77,6 +78,8 @@ Headless rendering (no window, no audio device):
   --oldest             draw the interface as on the oldest system buttercandy
                        runs on, with what that system lacks dimmed
   --silent             render without audio (the idle animation)
+  --track <file>       render to this sound file instead of the demo track,
+                       from its start (so --skip counts from there)
   --preset-file <wgsl> render this preset file instead of the built-in preset
                        of the same name (or the one given with --preset);
                        a compile error is printed and exits non-zero
@@ -142,6 +145,8 @@ pub struct Opts {
     pub fps: f32,
     pub motion: bool,
     pub solo: Option<usize>,
+    /// Render to this sound file instead of the demo track.
+    pub track: Option<String>,
     pub logo_sheet: Option<String>,
     /// Save the app icon here, and exit.
     pub icon: Option<String>,
@@ -190,6 +195,7 @@ fn parse() -> Result<Opts, String> {
         fps: 60.0,
         motion: false,
         solo: None,
+        track: None,
         logo_sheet: None,
         icon: None,
         tile: false,
@@ -268,6 +274,7 @@ fn parse() -> Result<Opts, String> {
                 let voice = shot::VOICES.iter().position(|name| *name == v);
                 o.solo = Some(voice.ok_or(format!("--solo: '{v}' is not one of {}", shot::VOICES.join(", ")))?);
             }
+            "--track" => o.track = Some(value("--track")?),
             "--logo-sheet" => o.logo_sheet = Some(value("--logo-sheet")?),
             "--icon" => o.icon = Some(value("--icon")?),
             "--tile" => o.tile = true,
