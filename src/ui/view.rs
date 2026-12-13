@@ -174,6 +174,8 @@ const GENRE_PAD: f32 = 6.0;
 /// top level with the queue's, its margin, and the height of what comes
 /// before its paragraphs (the genre and the preset's name).
 const ABOUT_W: f32 = 360.0;
+/// Its distance from the left edge, and from what makes way for it.
+const ABOUT_X: f32 = 20.0;
 const ABOUT_TOP: f32 = 78.0;
 const ABOUT_PAD: f32 = 22.0;
 const ABOUT_HEAD: f32 = 80.0;
@@ -620,6 +622,7 @@ impl View {
             cx.ui.blockers.push(s.rect);
         }
 
+        let landing = m.source == Source::None && !self.queue_open;
         cx.ui.alpha = vis;
         if vis > 0.004 {
             // Scrims keep the chrome legible over bright visuals.
@@ -633,7 +636,6 @@ impl View {
                 true,
             );
 
-            let landing = m.source == Source::None && !self.queue_open;
             if landing {
                 // Quieten the visuals behind the landing screen.
                 cx.ui.rect(Rect::new(0.0, 0.0, w, h), 0.0, [0.02, 0.01, 0.04, 0.34]);
@@ -644,7 +646,7 @@ impl View {
                 self.popover = Popover::None;
             }
             if landing {
-                self.hero(&mut cx, w, dock.y);
+                self.hero(&mut cx, w, dock.y, sheet.as_ref());
             }
             self.dock(&mut cx, dock);
             if self.queue_open {
@@ -686,7 +688,7 @@ impl View {
             m_pos.1 < 76.0 || dock.inset(-10.0).contains(m_pos) || (self.queue_open && queue.contains(m_pos));
 
         // ---- always-visible layers ------------------------------------------
-        voices_key(&mut cx, dock.y, sheet.as_ref().map(|s| s.rect));
+        voices_key(&mut cx, dock.y, sheet.as_ref().map(|s| s.rect), landing);
         cx.ui.alpha = 1.0;
         self.draw_toasts(&mut cx, w, dock.y, dt);
         if m.dropping {
@@ -941,7 +943,7 @@ impl View {
             self.about_scroll = 0.0;
             cx.ui.reset_anim(id("about-text", preset));
         }
-        let sheet_w = ABOUT_W.min(w - 40.0);
+        let sheet_w = ABOUT_W.min(w - ABOUT_X * 2.0);
         let text_w = sheet_w - ABOUT_PAD * 2.0;
         let (what, from) = match about::of(PRESETS[preset].id) {
             Some(story) => (
@@ -952,10 +954,12 @@ impl View {
         };
         let content =
             ABOUT_HEAD + what.len() as f32 * WHAT_LINE + ABOUT_GAP + from.len() as f32 * FROM_LINE + ABOUT_PAD - 4.0;
-        let room = (dock_top - 14.0 - ABOUT_TOP).max(120.0);
+        // Level with the queue, or below the frame rate where it is shown.
+        let top = ABOUT_TOP + if cx.m.settings.show_fps { 14.0 } else { 0.0 };
+        let room = (dock_top - 14.0 - top).max(120.0);
         let h = cx.ui.anim(id("about-h", 0), content.min(room), 16.0);
         Some(Sheet {
-            rect: Rect::new(20.0 - (1.0 - open) * 24.0, ABOUT_TOP, sheet_w, h),
+            rect: Rect::new(ABOUT_X - (1.0 - open) * 24.0, top, sheet_w, h),
             open,
             preset,
             what,
@@ -1029,7 +1033,7 @@ impl View {
         cx.ui.alpha = outer;
     }
 
-    fn hero(&mut self, cx: &mut Cx, w: f32, dock_top: f32) {
+    fn hero(&mut self, cx: &mut Cx, w: f32, dock_top: f32, sheet: Option<&Sheet>) {
         let (a1, a2) = (cx.a1, cx.a2);
 
         // The three places music comes from. The demo track is not one of
@@ -1088,9 +1092,28 @@ impl View {
         let logo_w = logo_h * logo::aspect(Logo::Full);
         let block_h = logo_h + lead + grid_h + if tips { 68.0 } else { 44.0 };
         let top = ((76.0 + dock_top - block_h) * 0.5).max(84.0);
+        let gy = top + logo_h + lead;
+
+        // The about sheet does not cover the landing: whatever of it the
+        // sheet would hide moves right, as far as it must and no further
+        // than the window allows, and moves back when the sheet closes.
+        let target = match sheet {
+            Some(s) if self.about_open => {
+                let edge = ABOUT_X * 2.0 + s.rect.w;
+                let mut need: f32 = 0.0;
+                for (y, h, width) in [(top, logo_h, logo_w), (gy, grid_h, grid_w)] {
+                    if y < s.rect.bottom() && y + h > s.rect.y {
+                        need = need.max(edge - (w - width) * 0.5);
+                    }
+                }
+                need.min((w - logo_w.max(grid_w)) * 0.5 - ABOUT_X).max(0.0)
+            }
+            _ => 0.0,
+        };
+        let mid = w * 0.5 + cx.ui.anim(id("hero-shift", 0), target, 14.0);
 
         // The logo, with a warm glow behind it.
-        let mark = Rect::new((w - logo_w) * 0.5, top, logo_w, logo_h);
+        let mark = Rect::new(mid - logo_w * 0.5, top, logo_w, logo_h);
         cx.ui.shadow(
             Rect::new(
                 mark.x + logo_w * 0.16,
@@ -1104,8 +1127,7 @@ impl View {
         );
         cx.ui.logo(Logo::Full, mark);
 
-        let gy = mark.bottom() + lead;
-        let gx = (w - grid_w) * 0.5;
+        let gx = mid - grid_w * 0.5;
         for (i, (icon, title, hint, key, action, enabled)) in cards.into_iter().enumerate() {
             let base = Rect::new(gx + (cw + gap) * i as f32, gy, cw, ch);
             let wid = id("hero-card", i);
@@ -1158,7 +1180,7 @@ impl View {
         if tips {
             cx.ui.label(
                 "Drop audio files anywhere  ·  press ? for shortcuts",
-                Rect::new(0.0, y, w, 20.0),
+                Rect::new(mid - w * 0.5, y, w, 20.0),
                 12.5,
                 REGULAR,
                 dim(0.45),
@@ -1172,7 +1194,7 @@ impl View {
         let (ask, link, size) = ("Nothing to play?", "Try the demo track", 12.5);
         let ask_w = cx.ui.text_width(ask, size, REGULAR);
         let link_w = cx.ui.text_width(link, size, MEDIUM);
-        let x = (w - ask_w - 5.0 - link_w) * 0.5;
+        let x = mid - (ask_w + 5.0 + link_w) * 0.5;
         cx.ui
             .label(ask, Rect::new(x, y, ask_w, 20.0), size, REGULAR, dim(0.45), Align::Left);
         let lr = Rect::new(x + ask_w + 5.0, y, link_w, 20.0);
@@ -1994,25 +2016,26 @@ impl View {
 /// analyzer is hearing the music right. It sits at the left edge, clear of
 /// the middle of the picture, and stays up when the rest of the interface
 /// fades away. While the sheet about the preset (`sheet`) is open, the key
-/// moves under it, or beside it where there is no room below.
-fn voices_key(cx: &mut Cx, dock_top: f32, sheet: Option<Rect>) {
+/// moves under it, or beside it where there is no room below. On the
+/// landing screen (`landing`) the cards take that place, so there the key,
+/// with nothing to show before the music starts, steps aside instead.
+fn voices_key(cx: &mut Cx, dock_top: f32, sheet: Option<Rect>, landing: bool) {
     const NAMES: [&str; 5] = ["Kick", "Snare", "Hats", "Bass", "Tune"];
-    let shown = cx
-        .ui
-        .anim(id("voices-key", 0), cx.m.settings.show_key as u32 as f32, 14.0);
+    let (row, pad) = (27.0, 13.0);
+    let (w, h) = (96.0, row * NAMES.len() as f32 + pad * 2.0);
+    let home = (16.0, ((76.0 + dock_top - h) * 0.5).max(84.0));
+    let (x, y, beside) = match sheet {
+        Some(s) if s.bottom() + 12.0 + h <= dock_top - 12.0 => (s.x, s.bottom() + 12.0, false),
+        Some(s) => (s.right() + 12.0, home.1, true),
+        None => (home.0, home.1, false),
+    };
+    let wanted = cx.m.settings.show_key && !(landing && beside);
+    let shown = cx.ui.anim(id("voices-key", 0), wanted as u32 as f32, 14.0);
     if shown < 0.004 {
         return;
     }
     cx.ui.alpha = shown;
     let colors = PALETTES[cx.m.palette].voices;
-    let (row, pad) = (27.0, 13.0);
-    let (w, h) = (96.0, row * NAMES.len() as f32 + pad * 2.0);
-    let home = (16.0, ((76.0 + dock_top - h) * 0.5).max(84.0));
-    let (x, y) = match sheet {
-        Some(s) if s.bottom() + 12.0 + h <= dock_top - 12.0 => (s.x, s.bottom() + 12.0),
-        Some(s) => (s.right() + 12.0, home.1),
-        None => home,
-    };
     let x = cx.ui.anim(id("voices-key-x", 0), x, 14.0);
     let y = cx.ui.anim(id("voices-key-y", 0), y, 14.0);
     let r = Rect::new(x - (1.0 - shown) * 12.0, y, w, h);
