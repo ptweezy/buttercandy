@@ -813,9 +813,7 @@ impl View {
             .map(|&p| cx.ui.text_width(PRESETS[p].name, 13.0, SEMIBOLD) + 26.0)
             .collect();
         let tabs_w: f32 = widths.iter().sum::<f32>() + 8.0;
-        // The button for the sheet about the preset follows the tabs.
-        let about_w = 40.0;
-        let total = genre_w + gap + tabs_w + gap + about_w;
+        let total = genre_w + gap + tabs_w;
         let side = (brand_right.max(w - actions_left)) + 18.0;
         if total <= w - side * 2.0 {
             let x0 = (w - total) * 0.5;
@@ -854,7 +852,6 @@ impl View {
                     cx.out.push(Action::SetPreset(preset));
                 }
             }
-            self.about_button(cx, bar.right() + gap + about_w * 0.5, cy);
         } else {
             let bar_w = 212.0f32.min(w - 2.0 * (pad + 40.0) - 180.0).max(150.0);
             let bar = Rect::new(((w - bar_w) * 0.5).max(brand_right + 12.0), cy - 20.0, bar_w, 40.0);
@@ -897,30 +894,6 @@ impl View {
                 TEXT,
                 Align::Center,
             );
-            // The button for the sheet goes to the right of the stepper
-            // while there is room for it; the I key works either way.
-            let about_x = bar.right() + gap + about_w * 0.5;
-            if about_x + about_w * 0.5 <= actions_left - 12.0 {
-                self.about_button(cx, about_x, cy);
-            }
-        }
-    }
-
-    /// The button that opens the sheet about the preset on screen, lit
-    /// while it is open.
-    fn about_button(&mut self, cx: &mut Cx, x: f32, cy: f32) {
-        let open = self.about_open;
-        if cx.icon_button(
-            "about",
-            x,
-            cy,
-            40.0,
-            Icon::Info,
-            if open { "" } else { "About this preset (I)" },
-            if open { Style::Accent } else { Style::Glass },
-            true,
-        ) {
-            self.about_open = !open;
         }
     }
 
