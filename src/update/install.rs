@@ -190,7 +190,14 @@ impl Staging {
         }
         #[cfg(not(target_os = "macos"))]
         {
-            self.swap_files(&unpacked.join("buttercandy"), version)
+            self.swap_files(&unpacked.join("buttercandy"), version)?;
+            // A copy the Windows installer put here is listed with its
+            // version, which is no longer the one it was installed as.
+            #[cfg(windows)]
+            if let Some(dir) = self.target.parent() {
+                super::listing::record_version(dir, &version.to_string());
+            }
+            Ok(())
         }
     }
 
@@ -417,6 +424,13 @@ mod tests {
                 "C:\\Users\\me\\Apps\\buttercandy\\buttercandy.exe",
                 "windows",
                 own("C:\\Users\\me\\Apps\\buttercandy\\buttercandy.exe"),
+            ),
+            // Where the installer puts it: its own too, whoever ran the
+            // installer, winget included.
+            (
+                "C:\\Users\\me\\AppData\\Local\\Programs\\buttercandy\\buttercandy.exe",
+                "windows",
+                own("C:\\Users\\me\\AppData\\Local\\Programs\\buttercandy\\buttercandy.exe"),
             ),
             (
                 "C:\\Users\\me\\scoop\\apps\\buttercandy\\0.2.0\\buttercandy.exe",

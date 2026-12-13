@@ -37,15 +37,15 @@ fi
 cat <<'EOF'
 ## Downloads
 
-- Windows, x64: `buttercandy-windows-amd64.exe`
-- Windows, ARM64: `buttercandy-windows-arm64.exe`
+- Windows, x64: `buttercandy-windows-amd64-setup.exe`, or the program by itself, `buttercandy-windows-amd64.exe`
+- Windows, ARM64: `buttercandy-windows-arm64-setup.exe`, or the program by itself, `buttercandy-windows-arm64.exe`
 - macOS 11 or newer, Apple silicon and Intel: `buttercandy-macos-universal.dmg`
 - Linux, x64: `buttercandy-linux-amd64.tar.gz`
 - Linux, ARM64: `buttercandy-linux-arm64.tar.gz`
 
 `SHA256SUMS` holds the checksum of each file.
 
-- **Windows:** run the `.exe` for your system; there is nothing to install.
+- **Windows:** run the `-setup.exe` for your system. It installs buttercandy for you alone, with a Start menu entry, and asks for no administrator. The other `.exe` is the program by itself, to run from wherever you save it.
 - **macOS:** open the disk image and drag buttercandy to Applications. Capturing system audio needs macOS 14.6 or newer; before that, files, the demo track and the microphone all work.
 - **Linux:** unpack, then run `./buttercandy --install-desktop` once to add it to the applications menu. It needs a Vulkan driver and glibc 2.39 or newer (Ubuntu 24.04, Fedora 40, Debian 13).
 - **Homebrew (macOS):** `brew install --cask ptweezy/tap/buttercandy`.

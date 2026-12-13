@@ -247,10 +247,13 @@ ready-made build, with a `SHA256SUMS` file to check it against:
 
 | System | Download | Then |
 | --- | --- | --- |
-| Windows, x64 or ARM64 | [`buttercandy-windows-amd64.exe`][windows-amd64] or [`-arm64.exe`][windows-arm64] | Run it; there is nothing to install. |
+| Windows, x64 or ARM64 | [`buttercandy-windows-amd64-setup.exe`][windows-amd64-setup] or [`-arm64-setup.exe`][windows-arm64-setup] | Run it. It installs buttercandy for you alone, with a Start menu entry, and asks for no administrator. |
+| Windows, nothing installed | [`buttercandy-windows-amd64.exe`][windows-amd64] or [`-arm64.exe`][windows-arm64] | The program by itself: run it from wherever you save it. |
 | macOS 11 or newer, Apple silicon or Intel | [`buttercandy-macos-universal.dmg`][macos] | Open it and drag buttercandy to Applications. Capturing system audio needs macOS 14.6 or newer. |
 | Linux, x64 or ARM64 | [`buttercandy-linux-amd64.tar.gz`][linux-amd64] or [`-arm64.tar.gz`][linux-arm64] | Unpack, then run `./buttercandy --install-desktop` once (see below). Needs a Vulkan driver and glibc 2.39 or newer. |
 
+[windows-amd64-setup]: https://github.com/ptweezy/buttercandy/releases/latest/download/buttercandy-windows-amd64-setup.exe
+[windows-arm64-setup]: https://github.com/ptweezy/buttercandy/releases/latest/download/buttercandy-windows-arm64-setup.exe
 [windows-amd64]: https://github.com/ptweezy/buttercandy/releases/latest/download/buttercandy-windows-amd64.exe
 [windows-arm64]: https://github.com/ptweezy/buttercandy/releases/latest/download/buttercandy-windows-arm64.exe
 [macos]: https://github.com/ptweezy/buttercandy/releases/latest/download/buttercandy-macos-universal.dmg
@@ -273,14 +276,17 @@ it asks GitHub whether a newer release is out, and if so fetches it, checks
 it, and puts it in place of the copy you have. The next time you open
 buttercandy it is the new version; until then the one that is running carries
 on undisturbed, and a note says what is waiting. That holds however you
-installed it: saved or unpacked anywhere you can write to, dragged to
-Applications, or with the Homebrew cask.
+installed it: saved or unpacked anywhere you can write to, with the Windows
+installer, dragged to Applications, or with the Homebrew cask.
 
 With the cask, `brew upgrade` works too, and the two never undo each other:
 Homebrew reads the version of the app you have, upgrades it if it is behind,
-and leaves it be if buttercandy has already updated itself.
+and leaves it be if buttercandy has already updated itself. A copy the
+Windows installer put in place does the same for Windows: when it updates
+itself it corrects the version Installed apps shows, so nothing there, winget
+included, takes it for an old one.
 
-A copy a package manager owns (Scoop, winget, a Linux distribution, Nix) is
+A copy a package manager owns (Scoop, a Linux distribution, Nix) is
 left to the package manager, and buttercandy only says which command updates
 it. A copy that cannot replace itself (in a folder only an administrator can
 write to, or opened straight from the disk image) says where to get the new
@@ -595,8 +601,9 @@ writes `src/audio/drums.bin`.
 
 One workflow, [release.yml](.github/workflows/release.yml), does both jobs.
 Every push and pull request is formatted, linted, tested and built into the
-same downloads a release ships. A release is that run plus a tag and a GitHub
-Release, and happens only when:
+same downloads a release ships, and the Windows installer is installed and
+removed again on both of its architectures. A release is that run plus a tag
+and a GitHub Release, and happens only when:
 
 - a commit pushed to `main` has a subject starting with `[release]` or
   `[release:patch]` (both make a patch release), `[release:minor]` or
@@ -619,7 +626,8 @@ to make it and how to check a release with it, and its private half in the
 `HOMEBREW_TAP_TOKEN` secret, each release also moves the Homebrew cask in
 `ptweezy/homebrew-tap` on to its disk image. With a `WINGET_TOKEN` secret,
 each release is also sent to winget, as a pull request to
-`microsoft/winget-pkgs` for the package `ptweezy.buttercandy`.
+`microsoft/winget-pkgs` for the package `ptweezy.buttercandy`, which runs the
+Windows installer.
 
 ## Not yet
 

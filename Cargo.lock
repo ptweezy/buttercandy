@@ -295,6 +295,7 @@ dependencies = [
  "tar",
  "ureq",
  "wgpu",
+ "windows-sys 0.61.2",
  "winit",
 ]
 

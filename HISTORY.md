@@ -1,5 +1,11 @@
 # History
 
+## 1.0.5
+
+- Windows has an installer, `buttercandy-windows-amd64-setup.exe` or `-arm64-setup.exe`. It installs buttercandy for you alone, without asking for an administrator, adds it to the Start menu, and lists it under Installed apps, where it can be removed.
+  - An installed copy keeps itself up to date like any other, and keeps the version Windows shows for it right as it does.
+  - The program by itself is still a download, to run from wherever you save it.
+
 ## 1.0.4
 
 - When the system will not let the window be drawn to, as Windows can for a while after it opens, buttercandy no longer stops without a word. The window stays open, says in its title that it is waiting for the display, and the picture starts as soon as it can.

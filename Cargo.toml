@@ -43,6 +43,12 @@ ureq = { version = "3.5", default-features = false, features = ["native-tls-no-d
 [target.'cfg(not(any(windows, target_os = "macos")))'.dependencies]
 ureq = { version = "3.5", default-features = false, features = ["rustls", "platform-verifier"] }
 
+# The registry, where a copy the Windows installer put in place is listed
+# with its version: src/update/listing.rs. The crate is in the build already
+# (the file dialogs use it, among others); this adds one feature of it.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Registry"] }
+
 # Asks which macOS this is (`available!`), for the features that need a
 # newer one than buttercandy itself does: src/support.rs. wgpu, winit and
 # cpal already build on it.
