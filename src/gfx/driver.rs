@@ -51,6 +51,7 @@ pub trait Driver {
 /// The driver of the preset called `id`, if it has one.
 pub fn for_preset(id: &str) -> Option<Box<dyn Driver>> {
     match id {
+        "cats-eye" => Some(Box::new(super::cats_eye::Trace::new())),
         "jawbreaker" => Some(Box::new(super::jawbreaker::Dive::new())),
         "lollipop" => Some(Box::new(super::lollipop::Swirl::new())),
         "humbug" => Some(Box::new(super::humbug::Fall::new())),

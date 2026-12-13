@@ -1,5 +1,6 @@
 //! Headless rendering: drive the whole pipeline offscreen with the demo synth
-//! as the audio source and save a PNG. No window, no audio device.
+//! (or a sound file) as the audio source and save a PNG. No window, no audio
+//! device.
 //!
 //! This is how the visuals and interface are checked without a human in the
 //! loop, and it doubles as a way to render wallpapers.
@@ -86,13 +87,15 @@ fn difference(a: &[u8], b: &[u8]) -> f32 {
 }
 
 /// Render the demo track and capture `shots` frames, `every` frames apart.
-/// `body`, if given, replaces the preset's built-in shader.
+/// `body`, if given, replaces the preset's built-in shader, and `track` the
+/// demo track: a sound file's samples, interleaved stereo at `RATE`.
 fn take(
     gpu: &Gpu,
     o: &Opts,
     preset: usize,
     pal: usize,
     body: Option<&str>,
+    track: Option<&[f32]>,
     solo: Option<usize>,
     shots: usize,
     every: usize,
@@ -166,14 +169,23 @@ fn take(
     // The first frame captured, and the last.
     let first = skip + (o.seconds * fps).max(1.0) as usize - 1;
     let last = first + (shots - 1) * every;
-    // The demo is played here, so it is known ahead, as in the app: its
-    // score, heard all at once from a second synth playing the same.
+    // The music is played here, so it is known ahead, as in the app: its
+    // score, heard all at once from a second synth playing the same (or
+    // from the sound file, with silence after its end).
     let reach = (ahead::REACH * RATE as f64) as u64;
     let hits = (!silent).then(|| {
-        let mut twin = DemoSynth::new(RATE);
-        twin.voices = synth.voices;
         let mut all = vec![0.0f32; audio.len() * (last + 1) + reach as usize * 2];
-        twin.render(&mut all);
+        match track {
+            Some(track) => {
+                let n = track.len().min(all.len());
+                all[..n].copy_from_slice(&track[..n]);
+            }
+            None => {
+                let mut twin = DemoSynth::new(RATE);
+                twin.voices = synth.voices;
+                twin.render(&mut all);
+            }
+        }
         let a = &stage.analysis;
         ahead::score(&all, RATE, a.sensitivity, a.reactivity)
     });
@@ -194,7 +206,15 @@ fn take(
     let mut before: Option<Vec<u8>> = None;
     for i in 0..=last {
         if !silent {
-            synth.render(&mut audio);
+            match track {
+                Some(track) => {
+                    let at = i * audio.len();
+                    for (k, s) in audio.iter_mut().enumerate() {
+                        *s = track.get(at + k).copied().unwrap_or(0.0);
+                    }
+                }
+                None => synth.render(&mut audio),
+            }
             tap.push_interleaved(&audio, 2);
         }
         stage.analysis.update((!silent).then_some(&tap), dt);
@@ -352,6 +372,13 @@ pub fn run(o: &Opts, path: &str) -> Result<(), String> {
         None => None,
     };
     let body = body.as_deref();
+    let track = match &o.track {
+        Some(file) => {
+            Some(crate::audio::player::decode(std::path::Path::new(file), RATE).map_err(|e| format!("{file}: {e}"))?)
+        }
+        None => None,
+    };
+    let track = track.as_deref();
 
     // Each cell of the sheet: its frame, from one take or from several.
     let every = ((o.every * o.fps).round() as usize).max(1);
@@ -359,7 +386,7 @@ pub fn run(o: &Opts, path: &str) -> Result<(), String> {
     // Down each column of a voices sheet: four moments across a beat.
     const VOICE_ROWS: u32 = 4;
     let (cols, takes) = match o.sheet {
-        None => (1, vec![take(&gpu, o, preset, pal, body, solo, 1, 1)?]),
+        None => (1, vec![take(&gpu, o, preset, pal, body, track, solo, 1, 1)?]),
         Some(Sheet::Times { cols, rows }) => (
             cols,
             vec![take(
@@ -368,6 +395,7 @@ pub fn run(o: &Opts, path: &str) -> Result<(), String> {
                 preset,
                 pal,
                 body,
+                track,
                 solo,
                 (cols * rows).max(1) as usize,
                 every,
@@ -376,13 +404,25 @@ pub fn run(o: &Opts, path: &str) -> Result<(), String> {
         Some(Sheet::Palettes) => (
             4,
             (0..palette::PALETTES.len())
-                .map(|pal| take(&gpu, o, preset, pal, body, solo, 1, 1))
+                .map(|pal| take(&gpu, o, preset, pal, body, track, solo, 1, 1))
                 .collect::<Result<_, _>>()?,
         ),
         Some(Sheet::Voices) => (
             VOICES.len() as u32,
             (0..VOICES.len())
-                .map(|voice| take(&gpu, o, preset, pal, body, Some(voice), VOICE_ROWS as usize, every))
+                .map(|voice| {
+                    take(
+                        &gpu,
+                        o,
+                        preset,
+                        pal,
+                        body,
+                        track,
+                        Some(voice),
+                        VOICE_ROWS as usize,
+                        every,
+                    )
+                })
                 .collect::<Result<_, _>>()?,
         ),
         Some(Sheet::Presets) => (
@@ -394,7 +434,7 @@ pub fn run(o: &Opts, path: &str) -> Result<(), String> {
                         Some(_) => pal,
                         None => palette::index_of(PRESETS[i].showcase),
                     };
-                    take(&gpu, o, i, pal, body.filter(|_| i == preset), solo, 1, 1)
+                    take(&gpu, o, i, pal, body.filter(|_| i == preset), track, solo, 1, 1)
                 })
                 .collect::<Result<_, _>>()?,
         ),

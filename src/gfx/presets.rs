@@ -125,6 +125,7 @@ pub const PRESETS: &[Preset] = &[
     preset!(CLASSICS, "sprinkles", "Sprinkles", "sherbet"),
     preset!(CLASSICS, "gumdrop", "Gumdrop", "buttercandy"),
     preset!(CLASSICS, "sugarplum", "Sugarplum", "jellybean"),
+    preset!(CLASSICS, "cats-eye", "Cat's Eye", "filament"),
 ];
 
 pub const FULLSCREEN: &str = include_str!("shaders/fullscreen.wgsl");
