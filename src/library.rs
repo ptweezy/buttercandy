@@ -7,10 +7,20 @@ pub const EXTENSIONS: &[&str] = &[
     "mp3", "flac", "wav", "ogg", "oga", "m4a", "m4b", "mp4", "aac", "aiff", "aif", "caf", "mka", "mp2", "mp1",
 ];
 
+/// Whether `path` names a file we can decode, by its extension. A file whose
+/// name begins with `._` is not one, whatever its extension: it is where a
+/// Mac keeps the metadata of the file it is named after, beside that file on
+/// a drive that cannot hold it (FAT, exFAT, a network share), and in a
+/// `__MACOSX` folder in the zips it makes.
 pub fn is_audio(path: &Path) -> bool {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| EXTENSIONS.iter().any(|x| x.eq_ignore_ascii_case(e)))
+    let sidecar = path
+        .file_name()
+        .is_some_and(|name| name.as_encoded_bytes().starts_with(b"._"));
+    !sidecar
+        && path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| EXTENSIONS.iter().any(|x| x.eq_ignore_ascii_case(e)))
 }
 
 fn walk(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
@@ -99,5 +109,29 @@ mod tests {
         assert!(is_audio(Path::new("x.flac")));
         assert!(!is_audio(Path::new("cover.jpg")));
         assert!(!is_audio(Path::new("noext")));
+    }
+
+    /// The files a Mac keeps a song's metadata in, named `._` and the song's
+    /// name, beside it on some drives and under `__MACOSX` in its zips, are
+    /// not songs: a folder that has them lists each song once, and one
+    /// dropped by itself adds nothing.
+    #[test]
+    fn a_macs_sidecar_files_are_not_songs() {
+        assert!(!is_audio(Path::new("Album/._01 Song.mp3")));
+        assert!(is_audio(Path::new("Album/01 Song.mp3")));
+        let dir = std::env::temp_dir().join(format!("buttercandy-sidecars-{}", std::process::id()));
+        let (album, zipped) = (dir.join("Album"), dir.join("__MACOSX").join("Album"));
+        for folder in [&album, &zipped] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        for name in ["01 Song.mp3", "._01 Song.mp3", "02 Other.m4a", "._02 Other.m4a"] {
+            std::fs::write(album.join(name), b"").unwrap();
+        }
+        std::fs::write(zipped.join("._01 Song.mp3"), b"").unwrap();
+        let listed = expand(vec![dir.clone()]);
+        let dropped = expand(vec![album.join("._01 Song.mp3")]);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(listed, vec![album.join("01 Song.mp3"), album.join("02 Other.m4a")]);
+        assert!(dropped.is_empty());
     }
 }

@@ -13,6 +13,7 @@ mod fft;
 pub mod form;
 pub mod grid;
 pub mod harmony;
+mod id3;
 #[cfg(test)]
 pub mod judge;
 #[cfg(test)]

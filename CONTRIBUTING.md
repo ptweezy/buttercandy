@@ -110,6 +110,11 @@ cargo run --release -- --shot palettes.png --preset-file my.wgsl --sheet palette
 A stranger should be able to label the five columns of the first sheet, and
 the second should look good in every palette.
 
+Then give it its story in `src/gfx/about.rs`, a sentence or two on what the
+picture is and a short paragraph on where the idea came from: the craft, the
+mathematics or the history behind it. The `I` key shows it beside the
+picture.
+
 ### Palettes
 
 A palette is one entry in `src/palette.rs`: a cyclic gradient, a color for

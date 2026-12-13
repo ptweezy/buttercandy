@@ -4,24 +4,30 @@
 //! (ahead.rs), a few seconds before the speakers have it.
 
 use std::fs::File;
+use std::io::{Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use symphonia::core::audio::SampleBuffer;
-use symphonia::core::codecs::{CODEC_TYPE_NULL, Decoder, DecoderOptions};
+use symphonia::core::audio::GenericAudioBufferRef;
+use symphonia::core::codecs::audio::well_known::{CODEC_ID_MP1, CODEC_ID_MP2, CODEC_ID_MP3};
+use symphonia::core::codecs::audio::{AudioCodecId, AudioCodecParameters, AudioDecoder, AudioDecoderOptions};
 use symphonia::core::errors::Error as SymError;
-use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo};
+use symphonia::core::formats::probe::Hint;
+use symphonia::core::formats::well_known::FORMAT_ID_OGG;
+use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo, TrackType};
 use symphonia::core::io::MediaSourceStream;
-use symphonia::core::meta::{MetadataOptions, MetadataRevision, StandardTagKey};
-use symphonia::core::probe::Hint;
-use symphonia::core::units::{Time, TimeBase};
+use symphonia::core::meta::well_known::{METADATA_ID_APEV1, METADATA_ID_APEV2, METADATA_ID_ID3V1};
+use symphonia::core::meta::{MetadataId, MetadataOptions, MetadataRevision, StandardTag};
+use symphonia::core::packet::Packet;
+use symphonia::core::units::{Time, TimeBase, Timestamp};
 
 use super::AudioEvent;
 use super::ahead::{self, Hit, Score, Scorer};
 use super::demo::DemoSynth;
+use super::id3;
 use super::resample::Resampler;
 use super::ring::SpscRing;
 use super::survey::{Song, Surveyor};
@@ -122,91 +128,275 @@ pub enum Cmd {
 
 struct Stream {
     format: Box<dyn FormatReader>,
-    decoder: Box<dyn Decoder>,
+    decoder: Box<dyn AudioDecoder>,
     track_id: u32,
     time_base: Option<TimeBase>,
     resampler: Resampler,
     in_rate: u32,
     out_rate: u32,
-    sample_buf: Option<SampleBuffer<f32>>,
+    /// The last packet decoded, its channels interleaved.
+    interleaved: Vec<f32>,
     stereo: Vec<f32>,
     /// Input frames still to discard after a seek landed early.
     skip: u64,
     done: bool,
+    /// Whether the stream is MP3 (MPEG Layer III).
+    mp3: bool,
+    /// Whether the stream is MPEG audio, Layers I to III.
+    mpeg: bool,
+    /// Whether the decoder cuts what the file says to cut (see `Opened`).
+    gapless: bool,
 }
 
+/// Take the title, artist, album and cover from `rev` that `info` and `art`
+/// do not have yet: from the tags of the media as a whole, then of its
+/// tracks.
 fn read_tags(rev: &MetadataRevision, info: &mut TrackInfo, art: &mut Option<Vec<u8>>) {
-    for tag in rev.tags() {
-        let value = tag.value.to_string();
-        let value = value.trim();
-        if value.is_empty() {
-            continue;
+    let tracks = rev.per_track.iter().map(|track| &track.metadata);
+    for meta in std::iter::once(&rev.media).chain(tracks) {
+        for tag in &meta.tags {
+            let (slot, value) = match &tag.std {
+                Some(StandardTag::TrackTitle(value)) => (&mut info.title, value),
+                Some(StandardTag::Artist(value)) => (&mut info.artist, value),
+                Some(StandardTag::Album(value)) => (&mut info.album, value),
+                _ => continue,
+            };
+            let value = value.trim();
+            if !value.is_empty() {
+                slot.get_or_insert_with(|| value.to_string());
+            }
         }
-        let slot = match tag.std_key {
-            Some(StandardTagKey::TrackTitle) => &mut info.title,
-            Some(StandardTagKey::Artist) => &mut info.artist,
-            Some(StandardTagKey::Album) => &mut info.album,
-            _ => continue,
-        };
-        slot.get_or_insert_with(|| value.to_string());
+        if art.is_none()
+            && let Some(visual) = meta.visuals.first()
+        {
+            *art = Some(visual.data.to_vec());
+        }
     }
-    if art.is_none()
-        && let Some(visual) = rev.visuals().first()
-    {
-        *art = Some(visual.data.to_vec());
+}
+
+/// Tags kept at the end of a file, ID3v1 and APE: what they hold, an MP3's
+/// ID3v2 tag holds too, and more (ID3v1 cuts every name at 30 letters).
+const END_TAGS: [MetadataId; 3] = [METADATA_ID_ID3V1, METADATA_ID_APEV1, METADATA_ID_APEV2];
+
+/// All of `format`'s tags, oldest first: any read while it was probed for
+/// (at the end of the file, then at its start), then its own.
+fn revisions(format: &mut dyn FormatReader) -> Vec<MetadataRevision> {
+    let mut log = format.metadata();
+    let mut revisions = Vec::new();
+    while let Some(rev) = log.pop() {
+        revisions.push(rev);
     }
+    revisions.extend(log.current().cloned());
+    revisions
 }
 
 struct Opened {
     format: Box<dyn FormatReader>,
     track_id: u32,
-    params: symphonia::core::codecs::CodecParameters,
+    params: AudioCodecParameters,
+    time_base: Option<TimeBase>,
+    /// The length the file gives, in frames.
+    num_frames: Option<u64>,
+    /// The encoder's delay the file gives, in frames.
+    delay: Option<u32>,
+    /// Whether the decoder cuts what the file says to cut: an encoder's
+    /// delay and padding, and anything past the length it gives.
+    gapless: bool,
     info: TrackInfo,
     art: Option<Vec<u8>>,
 }
 
+/// Append `decoded` to `stereo` as interleaved stereo (copied through
+/// `interleaved`), and give its sample rate.
+fn to_stereo(decoded: GenericAudioBufferRef<'_>, interleaved: &mut Vec<f32>, stereo: &mut Vec<f32>) -> u32 {
+    let rate = decoded.spec().rate();
+    let channels = decoded.spec().channels().count().max(1);
+    decoded.copy_to_vec_interleaved(interleaved);
+    match channels {
+        1 => stereo.extend(interleaved.iter().flat_map(|&s| [s, s])),
+        2 => stereo.extend_from_slice(interleaved),
+        _ => stereo.extend(interleaved.chunks_exact(channels).flat_map(|f| [f[0], f[1]])),
+    }
+    rate
+}
+
+/// `dur` in `time_base`, in seconds.
+fn in_seconds(dur: u64, time_base: TimeBase) -> f64 {
+    dur as f64 * f64::from(time_base.numer.get()) / f64::from(time_base.denom.get())
+}
+
+/// The most silence one refused packet stands for, in frames: as long as
+/// the longest packet of any format (a FLAC block), whatever a broken file
+/// claims.
+const MOST_SILENCE: u64 = 1 << 16;
+
+/// The frames, at `rate`, of a packet that lasts `dur` in `time_base`.
+fn silence(dur: u64, time_base: Option<TimeBase>, rate: u32) -> usize {
+    let frames = match time_base {
+        Some(tb) => (in_seconds(dur, tb) * f64::from(rate)).round() as u64,
+        None => dur,
+    };
+    frames.min(MOST_SILENCE) as usize
+}
+
+/// MPEG audio, Layers I to III: symphonia reads all three with the one
+/// reader, which guesses the length of a file that does not give it.
+const MPEG: [AudioCodecId; 3] = [CODEC_ID_MP1, CODEC_ID_MP2, CODEC_ID_MP3];
+
+/// The frames (samples per channel) in an MPEG audio frame, by its header:
+/// 384 in Layer I, 1152 in Layer II, and in Layer III 1152 at the rates of
+/// MPEG-1 and 576 at those of MPEG-2 and 2.5.
+fn mpeg_frames(frame: &[u8]) -> Option<u64> {
+    let &[0xff, bits, ..] = frame else { return None };
+    match (bits >> 5, (bits >> 1) & 3, (bits >> 3) & 3) {
+        (7, 3, _) => Some(384),
+        (7, 2, _) | (7, 1, 3) => Some(1152),
+        (7, 1, 0 | 2) => Some(576),
+        _ => None,
+    }
+}
+
+/// The delay of an MPEG audio decoder, in frames. Symphonia adds it to the
+/// encoder's delay a LAME header gives, and gives it alone for a LAME
+/// header whose delay was never filled in, as LAME wrote them before 3.90.
+const DECODER_DELAY: u32 = 529;
+
 fn open(path: &Path) -> Result<Opened, String> {
+    let mut opened = open_with(path)?;
+    // An MPEG audio file that gives no encoder delay (in a LAME header) may
+    // give no length either (in a Xing, Info or VBRI header), or one it
+    // cannot be held to (old encoders wrote some wrong). Symphonia then
+    // guesses the length from the first frames, and with gapless playback on
+    // it ends the audio where the guess does: often a frame early, and far
+    // off either way if the bitrate varies. So the frames of such a file are
+    // counted, and if they are not what symphonia says, the file is decoded
+    // with nothing cut, and its length is theirs.
+    if MPEG.contains(&opened.params.codec) && opened.delay.is_none_or(|delay| delay <= DECODER_DELAY) {
+        let counted = length(opened.format.as_mut(), opened.track_id);
+        let right = counted.is_none() || counted == opened.num_frames;
+        opened = open_with(path)?;
+        if let (false, Some(frames), Some(rate)) = (right, counted, opened.params.sample_rate) {
+            opened.gapless = false;
+            opened.num_frames = counted;
+            opened.info.duration = Some(frames as f64 / f64::from(rate));
+        }
+    }
+    Ok(opened)
+}
+
+/// The length in frames (samples per channel) of the MPEG audio track
+/// `track`, as its frames hold it, nothing cut, read through to the end;
+/// None if the stream breaks off before its end.
+fn length(format: &mut dyn FormatReader, track: u32) -> Option<u64> {
+    let mut frames = 0;
+    loop {
+        match format.next_packet() {
+            Ok(Some(packet)) if packet.track_id == track => frames += mpeg_frames(&packet.data)?,
+            Ok(Some(_)) => {}
+            Ok(None) => return Some(frames),
+            Err(SymError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Some(frames),
+            Err(_) => return None,
+        }
+    }
+}
+
+/// `path` opened, to be decoded with gapless playback (an encoder's delay
+/// and padding cut off, and the audio ended at the length the file gives);
+/// `open` may turn that off.
+fn open_with(path: &Path) -> Result<Opened, String> {
     let file = File::open(path).map_err(|e| e.to_string())?;
-    let mss = MediaSourceStream::new(Box::new(file), Default::default());
     let mut hint = Hint::new();
     if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
         hint.with_extension(ext);
     }
-    let format_opts = FormatOptions {
-        enable_gapless: true,
-        ..Default::default()
+    // The container, from where `mss` is, and any tags met on the way and
+    // at the end of the file.
+    let find =
+        |mss| symphonia::default::get_probe().probe(&hint, mss, FormatOptions::default(), MetadataOptions::default());
+    let mut frames = None;
+    let mut format = match find(MediaSourceStream::new(Box::new(file), Default::default())) {
+        Ok(format) => format,
+        // Symphonia refuses a whole file over some ID3v2 frames it cannot
+        // read. Then the audio is looked for from where the tags end, and
+        // the tags are read a frame at a time (id3.rs).
+        Err(e) => {
+            let refused = format!("unsupported file ({e})");
+            let mut file = File::open(path).map_err(|_| refused.clone())?;
+            let Some(tags) = id3::read(&mut file) else {
+                return Err(refused);
+            };
+            let mut mss = MediaSourceStream::new(Box::new(file), Default::default());
+            mss.seek(SeekFrom::Start(tags.end)).map_err(|_| refused.clone())?;
+            frames = Some(tags.frames);
+            find(mss).map_err(|_| refused)?
+        }
     };
-    let mut probed = symphonia::default::get_probe()
-        .format(&hint, mss, &format_opts, &MetadataOptions::default())
-        .map_err(|e| format!("unsupported file ({e})"))?;
 
     let mut info = TrackInfo::default();
     let mut art = None;
-    // Tags can live in the container or in a wrapper read while probing (ID3).
-    if let Some(rev) = probed.format.metadata().current() {
+    // Tags live in the container, or around it: ID3v2 at the start of the
+    // file, read while probing, or ID3v1 and APE at its end, read last. The
+    // newest are read first: the container's own, then those at the start.
+    let (end_tags, tags): (Vec<_>, Vec<_>) = revisions(format.as_mut())
+        .into_iter()
+        .rev()
+        .partition(|rev| END_TAGS.contains(&rev.info.metadata));
+    for rev in &tags {
         read_tags(rev, &mut info, &mut art);
     }
-    if let Some(mut meta) = probed.metadata.get()
-        && let Some(rev) = meta.skip_to_latest()
-    {
+    // Symphonia passes over ID3v2 frames it cannot read (compressed ones,
+    // as iTunes wrote some covers), or gives up on the rest of the tag. So
+    // what is still missing is looked for in the frames of the tag, read a
+    // frame at a time.
+    let missing = info.title.is_none() || info.artist.is_none() || info.album.is_none() || art.is_none();
+    let frames = match frames {
+        Some(frames) => frames,
+        None if missing => File::open(path)
+            .ok()
+            .and_then(|mut file| id3::read(&mut file))
+            .map_or_else(Vec::new, |tags| tags.frames),
+        None => Vec::new(),
+    };
+    for rev in frames.iter().chain(&end_tags) {
         read_tags(rev, &mut info, &mut art);
     }
 
-    let track = probed
-        .format
-        .tracks()
-        .iter()
-        .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
+    let track = format
+        .first_track_known_codec(TrackType::Audio)
         .ok_or("no audio track")?;
-    let params = track.codec_params.clone();
-    let track_id = track.id;
-    if let (Some(frames), Some(rate)) = (params.n_frames, params.sample_rate) {
-        info.duration = Some(frames as f64 / rate as f64);
-    }
+    let params = track
+        .codec_params
+        .as_ref()
+        .and_then(|params| params.audio())
+        .ok_or("no audio track")?
+        .clone();
+    let (track_id, time_base, num_frames, delay) = (track.id, track.time_base, track.num_frames, track.delay);
+    // How long the track lasts: in its own time, or in frames, or as the
+    // file as a whole gives it. Symphonia's Ogg reader gives where a stream
+    // ends as both, which is its length only if what plays begins at 0. What
+    // plays begins where the stream's first page does (its start), past what
+    // the decoder discards there (its delay), and never before 0: later in a
+    // stream cut from a longer one.
+    let start = if format.format_info().format == FORMAT_ID_OGG {
+        u64::try_from(track.start_ts.get().saturating_add(i64::from(delay.unwrap_or(0)))).unwrap_or(0)
+    } else {
+        0
+    };
+    let media = format.media_info();
+    info.duration = track
+        .duration
+        .zip(time_base)
+        .map(|(dur, tb)| in_seconds(dur.get().saturating_sub(start), tb))
+        .or_else(|| Some(num_frames?.saturating_sub(start) as f64 / f64::from(params.sample_rate?)))
+        .or_else(|| Some(in_seconds(media.duration?.get(), media.time_base?)));
     Ok(Opened {
-        format: probed.format,
+        format,
         track_id,
         params,
+        time_base,
+        num_frames,
+        delay,
+        gapless: true,
         info,
         art,
     })
@@ -218,7 +408,6 @@ pub fn probe(path: &Path) -> Option<TrackInfo> {
 }
 
 /// Decode a whole file to interleaved stereo at `rate`.
-#[cfg(test)]
 pub fn decode(path: &Path, rate: u32) -> Result<Vec<f32>, String> {
     let mut stream = Stream::new(open(path)?, rate)?;
     let mut out = Vec::new();
@@ -234,22 +423,26 @@ fn decode_art(bytes: &[u8]) -> Option<Vec<u8>> {
 
 impl Stream {
     fn new(opened: Opened, out_rate: u32) -> Result<Self, String> {
+        let options = AudioDecoderOptions::default().gapless(opened.gapless);
         let decoder = symphonia::default::get_codecs()
-            .make(&opened.params, &DecoderOptions::default())
+            .make_audio_decoder(&opened.params, &options)
             .map_err(|e| format!("unsupported codec ({e})"))?;
         let in_rate = opened.params.sample_rate.unwrap_or(44_100);
         Ok(Self {
             format: opened.format,
             decoder,
             track_id: opened.track_id,
-            time_base: opened.params.time_base,
+            time_base: opened.time_base,
             resampler: Resampler::new(in_rate, out_rate),
             in_rate,
             out_rate,
-            sample_buf: None,
+            interleaved: Vec::new(),
             stereo: Vec::new(),
             skip: 0,
             done: false,
+            mp3: opened.params.codec == CODEC_ID_MP3,
+            mpeg: MPEG.contains(&opened.params.codec),
+            gapless: opened.gapless,
         })
     }
 
@@ -258,42 +451,41 @@ impl Stream {
     fn pump(&mut self, out_rate: u32, out: &mut Vec<f32>) -> Result<bool, String> {
         loop {
             let packet = match self.format.next_packet() {
-                Ok(p) => p,
+                Ok(Some(p)) => p,
+                Ok(None) => return Ok(false),
                 Err(SymError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(false),
                 Err(SymError::ResetRequired) => return Ok(false),
                 Err(e) => return Err(e.to_string()),
             };
-            if packet.track_id() != self.track_id {
+            if packet.track_id != self.track_id {
                 continue;
             }
-            let decoded = match self.decoder.decode(&packet) {
-                Ok(d) => d,
-                // A corrupt packet is skipped, not fatal.
-                Err(SymError::DecodeError(_)) | Err(SymError::IoError(_)) => continue,
+            self.stereo.clear();
+            let rate = match self.decoder.decode(&packet) {
+                Ok(decoded) => Some(to_stereo(decoded, &mut self.interleaved, &mut self.stereo)),
+                Err(SymError::DecodeError(_)) | Err(SymError::IoError(_)) => None,
                 Err(e) => return Err(e.to_string()),
             };
-            let spec = *decoded.spec();
-            if spec.rate != self.in_rate || out_rate != self.out_rate {
-                self.in_rate = spec.rate;
+            // A packet the decoder will not take, a corrupt one or one
+            // symphonia wrongly refuses, is not fatal. It is heard as silence
+            // as long as the packet, so that what follows keeps its time (the
+            // seek bar, and the song as heard through); in MP3, as a silent
+            // frame in its place, so that the sound before it dies away.
+            let rate = match rate.or_else(|| self.stand_in(&packet)) {
+                Some(rate) => rate,
+                None => {
+                    let frames = silence(self.heard_dur(&packet), self.time_base, self.in_rate);
+                    if frames == 0 {
+                        continue;
+                    }
+                    self.stereo.resize(2 * frames, 0.0);
+                    self.in_rate
+                }
+            };
+            if rate != self.in_rate || out_rate != self.out_rate {
+                self.in_rate = rate;
                 self.out_rate = out_rate;
-                self.resampler = Resampler::new(spec.rate, out_rate);
-            }
-            let channels = spec.channels.count().max(1);
-            let needed = decoded.capacity() * channels;
-            if self.sample_buf.as_ref().is_none_or(|b| b.capacity() < needed) {
-                self.sample_buf = Some(SampleBuffer::new(decoded.capacity() as u64, spec));
-            }
-            let buf = self.sample_buf.as_mut().unwrap();
-            buf.copy_interleaved_ref(decoded);
-            let samples = buf.samples();
-
-            self.stereo.clear();
-            match channels {
-                1 => self.stereo.extend(samples.iter().flat_map(|&s| [s, s])),
-                2 => self.stereo.extend_from_slice(samples),
-                _ => self
-                    .stereo
-                    .extend(samples.chunks_exact(channels).flat_map(|f| [f[0], f[1]])),
+                self.resampler = Resampler::new(rate, out_rate);
             }
             if self.skip > 0 {
                 let drop = (self.skip as usize).min(self.stereo.len() / 2);
@@ -308,9 +500,51 @@ impl Stream {
         }
     }
 
+    /// How long `packet` would be heard, in its track's time: its duration,
+    /// less what gapless playback cuts from it. Symphonia's MPEG audio
+    /// reader gives each packet the duration of its whole frame, however
+    /// much is to be cut, so that is read from the frame's header and the
+    /// cuts taken off here: a frame past the end of the song (junk after
+    /// it, as some files have) is heard not at all.
+    fn heard_dur(&self, packet: &Packet) -> u64 {
+        if !self.mpeg {
+            return packet.dur.get();
+        }
+        let whole = mpeg_frames(&packet.data).unwrap_or(packet.dur.get());
+        if !self.gapless {
+            return whole;
+        }
+        whole
+            .saturating_sub(packet.trim_start.get())
+            .saturating_sub(packet.trim_end.get())
+    }
+
+    /// In place of an MP3 frame the decoder refused, decode a silent frame:
+    /// the same header with nothing after it, which plays out what the
+    /// frame before left sounding, as a frame of silence would. Appends it
+    /// to `self.stereo` and gives its rate; then resets the decoder, whose
+    /// bit reservoir now holds the stand-in's empty bytes and would lend
+    /// them to the next frame. None for any other codec, or if the decoder
+    /// refuses the stand-in too.
+    fn stand_in(&mut self, packet: &Packet) -> Option<u32> {
+        if !self.mp3 || packet.data.len() < 4 {
+            return None;
+        }
+        let mut silent = vec![0; packet.data.len()];
+        silent[..4].copy_from_slice(&packet.data[..4]);
+        let mut stand_in = packet.as_packet_ref();
+        stand_in.data = &silent;
+        let rate = match self.decoder.decode_ref(&stand_in) {
+            Ok(decoded) => to_stereo(decoded, &mut self.interleaved, &mut self.stereo),
+            Err(_) => return None,
+        };
+        self.decoder.reset();
+        Some(rate)
+    }
+
     fn seek(&mut self, seconds: f64) -> Option<f64> {
         let to = SeekTo::Time {
-            time: Time::from(seconds.max(0.0)),
+            time: Time::try_from_secs_f64(seconds.max(0.0))?,
             track_id: Some(self.track_id),
         };
         let seeked = self.format.seek(SeekMode::Accurate, to).ok()?;
@@ -319,10 +553,9 @@ impl Stream {
         self.done = false;
         self.skip = 0;
         let Some(tb) = self.time_base else { return Some(seconds) };
-        let secs = |ts: u64| {
-            let t = tb.calc_time(ts);
-            t.seconds as f64 + t.frac
-        };
+        // What comes before a track's start (an encoder's delay) is cut, so
+        // what is heard begins at the start at the earliest.
+        let secs = |ts: Timestamp| in_seconds(ts.get().max(0) as u64, tb);
         let (actual, required) = (secs(seeked.actual_ts), secs(seeked.required_ts));
         // Readers land on the packet boundary at or before the target; drop
         // the difference so playback resumes exactly where it was asked to.
@@ -930,6 +1163,425 @@ mod tests {
                 "{part}: only {all_found} of {all} hits were in the score"
             );
         }
+    }
+
+    /// How many frames of MP3 the files of the tests below have.
+    const MP3_FRAMES: usize = 40;
+
+    /// A frame of MPEG-1 Layer III, 44.1 kHz, mono: silence, all of it zero
+    /// but the header. At 32 kbit/s it is 104 bytes, or 105 `padded`; at
+    /// 64 kbit/s, 208.
+    fn mpeg_frame(kbits: u8, padded: bool) -> Vec<u8> {
+        let index = match kbits {
+            32 => 1,
+            64 => 5,
+            _ => unreachable!("no test needs {kbits} kbit/s"),
+        };
+        let mut frame = vec![0; 144_000 * usize::from(kbits) / 44_100 + usize::from(padded)];
+        frame[..4].copy_from_slice(&[0xff, 0xfb, (index << 4) | (u8::from(padded) << 1), 0xc0]);
+        frame
+    }
+
+    /// `n` frames of MPEG-1 Layer III, 44.1 kHz, mono, 32 kbit/s: silence,
+    /// 104 bytes to the frame.
+    fn mp3(n: usize) -> Vec<u8> {
+        mpeg_frame(32, false).repeat(n)
+    }
+
+    /// A file of `bytes` as symphonia's probe finds it, by itself.
+    fn probed(bytes: &[u8]) -> Result<Box<dyn FormatReader>, SymError> {
+        let mss = MediaSourceStream::new(Box::new(std::io::Cursor::new(bytes.to_vec())), Default::default());
+        symphonia::default::get_probe().probe(&Hint::new(), mss, FormatOptions::default(), MetadataOptions::default())
+    }
+
+    /// The length symphonia gives a file of `bytes`, in frames.
+    fn given_length(bytes: &[u8]) -> Option<u64> {
+        let format = probed(bytes).ok()?;
+        format.tracks().first()?.num_frames
+    }
+
+    /// A small cover, in PNG.
+    fn cover() -> Vec<u8> {
+        let image = image::RgbaImage::from_fn(8, 8, |x, y| image::Rgba([x as u8 * 32, y as u8 * 32, 160, 255]));
+        let mut png = Vec::new();
+        image
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        png
+    }
+
+    /// What the player makes of a file: its tags, its cover, and its audio
+    /// at 44.1 kHz.
+    struct Played {
+        info: TrackInfo,
+        art: Option<Vec<u8>>,
+        audio: Vec<f32>,
+    }
+
+    fn play(path: &Path) -> Result<Played, String> {
+        let Opened { info, art, .. } = open(path)?;
+        let audio = decode(path, 44_100)?;
+        Ok(Played { info, art, audio })
+    }
+
+    /// `play` a file of `bytes`.
+    fn play_bytes(name: &str, bytes: &[u8]) -> Result<Played, String> {
+        let path = std::env::temp_dir().join(format!("buttercandy-{name}-{}.mp3", std::process::id()));
+        std::fs::write(&path, bytes).unwrap();
+        let played = play(&path);
+        let _ = std::fs::remove_file(&path);
+        played
+    }
+
+    /// `play` a file of `tag` and then `MP3_FRAMES` frames of MP3.
+    fn play_mp3(name: &str, tag: &[u8]) -> Result<Played, String> {
+        play_bytes(name, &[tag, &mp3(MP3_FRAMES)[..]].concat())
+    }
+
+    /// A file of MP3 after an ID3v2 tag that symphonia by itself cannot
+    /// read all of (it passes over some frames, and refuses the whole file
+    /// over others) opens and plays through all the same, with the tags and
+    /// the cover it would have with the tag written `plain`. Returns the
+    /// cover it has.
+    fn opens_as_if_plain(name: &str, plain: &[u8], refused: &[u8]) -> Option<Vec<u8>> {
+        // What symphonia makes of a tag by itself, if it opens the file.
+        let alone = |tag: &[u8]| {
+            let mut format = probed(&[tag, &mp3(MP3_FRAMES)[..]].concat()).ok()?;
+            let (mut info, mut art) = (TrackInfo::default(), None);
+            for rev in revisions(format.as_mut()).iter().rev() {
+                read_tags(rev, &mut info, &mut art);
+            }
+            Some((info.title, info.artist, info.album, art))
+        };
+        let read = alone(plain);
+        assert!(
+            read.as_ref()
+                .is_some_and(|(title, ..)| title.as_deref() == Some("Title")),
+            "{name}: symphonia reads the plain tag"
+        );
+        assert_ne!(alone(refused), read, "{name}: symphonia misses something by itself");
+
+        let plain = play_mp3(&format!("{name}-plain"), plain).unwrap();
+        assert_eq!(plain.info.title.as_deref(), Some("Title"));
+        assert_eq!(plain.audio.len(), MP3_FRAMES * 1152 * 2, "{name}: all of the audio");
+        let mended = play_mp3(&format!("{name}-refused"), refused).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let tags = |info: &TrackInfo| {
+            (
+                info.title.clone(),
+                info.artist.clone(),
+                info.album.clone(),
+                info.duration,
+            )
+        };
+        assert_eq!(tags(&mended.info), tags(&plain.info), "{name}");
+        assert_eq!(mended.art, plain.art, "{name}: the cover");
+        assert!(mended.audio == plain.audio, "{name}: the same audio");
+        mended.art
+    }
+
+    /// An MP3 whose ID3v2 tag has a compressed frame in it (iTunes
+    /// compressed some covers), which symphonia passes over, and an
+    /// encrypted one, opens and plays through, with its tags and its cover.
+    #[test]
+    fn mp3s_with_compressed_tag_frames_open() {
+        use crate::audio::id3::tests::{compressed, frame, picture, tag, text};
+        let cover = cover();
+        for major in [3, 4] {
+            let title = frame(major, "TIT2", 0, &text("Title"));
+            let rest = [
+                frame(major, "TPE1", 0, &text("Artist")),
+                frame(major, "TALB", 0, &text("Album")),
+            ];
+            let plain = [title.clone(), frame(major, "APIC", 0, &picture(&cover))];
+            // The cover compressed, and a frame encrypted (its method, then
+            // its data), which is left out.
+            let encrypted = if major == 3 { 0x0040 } else { 0x0004 };
+            let refused = [
+                title,
+                compressed(major, "APIC", &picture(&cover)),
+                frame(major, "TCOP", encrypted, &[0x80, 1, 2, 3]),
+            ];
+            let (plain, refused) = (
+                tag(major, 0, &[&plain[..], &rest[..]].concat()),
+                tag(major, 0, &[&refused[..], &rest[..]].concat()),
+            );
+            let art = opens_as_if_plain(&format!("compressed-{major}"), &plain, &refused);
+            assert_eq!(art.as_deref(), Some(&cover[..]));
+            assert!(art.as_deref().and_then(decode_art).is_some());
+
+            // With no audio after the tag, the file is refused, as before.
+            let path = std::env::temp_dir().join(format!("buttercandy-no-audio-{major}-{}.mp3", std::process::id()));
+            std::fs::write(&path, [&refused[..], &b"and no audio after it"[..]].concat()).unwrap();
+            let Err(error) = open(&path) else { panic!("opened") };
+            assert!(error.starts_with("unsupported file ("), "{error}");
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+
+    /// An MP3 whose ID3v2.4 tag has frame sizes written the ID3v2.3 way,
+    /// as iTunes wrote some, which leads symphonia astray in the tag, opens
+    /// and plays through, with its tags.
+    #[test]
+    fn mp3s_with_id3v23_sizes_in_an_id3v24_tag_open() {
+        use crate::audio::id3::tests::{frame, itunes, tag, text};
+        // Comments of 130 bytes, a size no syncsafe one can be (0x82 has the
+        // top bit set), and of 300 (0x01 0x2c), which read syncsafe is 172
+        // bytes, after which comes no frame.
+        let comment = |len: usize| [&b"\0eng\0"[..], &b"a comment ".repeat(len)[..len - 5]].concat();
+        let rest = [
+            frame(4, "TIT2", 0, &text("Title")),
+            frame(4, "TPE1", 0, &text("Artist")),
+            frame(4, "TALB", 0, &text("Album")),
+        ];
+        let plain = [frame(4, "COMM", 0, &comment(130)), frame(4, "COMM", 0, &comment(300))];
+        let refused = [itunes("COMM", &comment(130)), itunes("COMM", &comment(300))];
+        let art = opens_as_if_plain(
+            "itunes",
+            &tag(4, 0, &[&plain[..], &rest[..]].concat()),
+            &tag(4, 0, &[&refused[..], &rest[..]].concat()),
+        );
+        assert!(art.is_none(), "it has no cover");
+    }
+
+    /// An MP3 that gives no length (no Xing header), which symphonia
+    /// guesses from its first frames, plays every frame and has their
+    /// length: when the guess is a frame short (the first frames padded, as
+    /// an encoder pads some to keep its bitrate), and when the bitrate
+    /// changes and the guess is far short (where the audio was cut) or far
+    /// long.
+    #[test]
+    fn mp3s_that_give_no_length_have_their_own() {
+        let (padded, plain, loud) = (mpeg_frame(32, true), mpeg_frame(32, false), mpeg_frame(64, false));
+        for (name, frames) in [
+            ("padded", [vec![padded.clone(); 17], vec![plain.clone(); 23]].concat()),
+            (
+                "louder-first",
+                [vec![loud.clone(); 20], vec![plain.clone(); 40]].concat(),
+            ),
+            (
+                "quieter-first",
+                [vec![plain.clone(); 20], vec![loud.clone(); 40]].concat(),
+            ),
+        ] {
+            let bytes = frames.concat();
+            let length = frames.len() * 1152;
+            assert_ne!(
+                given_length(&bytes),
+                Some(length as u64),
+                "{name}: symphonia guesses wrong"
+            );
+            let played = play_bytes(name, &bytes).unwrap();
+            assert_eq!(played.audio.len(), length * 2, "{name}: every frame");
+            assert_eq!(
+                played.info.duration,
+                Some(length as f64 / 44_100.0),
+                "{name}: its length"
+            );
+        }
+    }
+
+    /// A first frame like `mpeg_frame(32, false)` that holds, after its
+    /// header and 17 bytes of side information, a Xing tag that gives
+    /// `frames` as the frame count, and its LAME extension: `encoder`, its
+    /// revision, lowpass, three replay gains, flags and bitrate, then the
+    /// encoder's delay and padding: `delay` and `padding` (12 bits each,
+    /// counted from 529), or both left empty.
+    fn xing_frame(frames: usize, encoder: &[u8; 9], delay_padding: Option<(u32, u32)>) -> Vec<u8> {
+        let trim = delay_padding.map_or(0, |(delay, padding)| ((delay - 529) << 12) | (padding + 529));
+        let tag = [
+            &b"Xing"[..],
+            &1u32.to_be_bytes()[..],
+            &(frames as u32).to_be_bytes()[..],
+            &encoder[..],
+            &[0; 12][..],
+            &trim.to_be_bytes()[1..],
+        ]
+        .concat();
+        let mut first = mpeg_frame(32, false);
+        first[21..21 + tag.len()].copy_from_slice(&tag);
+        first
+    }
+
+    /// An MP3 that gives its encoder's delay and padding (in a LAME header,
+    /// here as FFmpeg writes it) has them cut off as ever, and the length it
+    /// gives.
+    #[test]
+    fn mp3s_that_give_an_encoder_delay_have_it_cut() {
+        let (delay, padding) = (1105, 1000);
+        let first = xing_frame(MP3_FRAMES, b"Lavf58.76", Some((delay, padding)));
+        let played = play_bytes("lame", &[first, mp3(MP3_FRAMES)].concat()).unwrap();
+        let length = MP3_FRAMES * 1152 - (delay + padding) as usize;
+        assert_eq!(played.audio.len(), length * 2);
+        assert_eq!(played.info.duration, Some(length as f64 / 44_100.0));
+    }
+
+    /// An MP3 whose LAME header leaves the encoder's delay empty, as LAME
+    /// wrote them before 3.90, and gives a frame count that is wrong, as
+    /// some old encoders wrote it, plays every frame and has their length:
+    /// it is counted, as an MP3 that gives no delay is.
+    #[test]
+    fn mp3s_with_an_empty_lame_delay_have_their_frames_counted() {
+        let first = xing_frame(MP3_FRAMES + 4, b"LAME3.89 ", None);
+        let bytes = [first, mp3(MP3_FRAMES)].concat();
+        let length = MP3_FRAMES * 1152;
+        assert_ne!(
+            given_length(&bytes),
+            Some(length as u64),
+            "symphonia believes the count"
+        );
+        let played = play_bytes("empty-lame", &bytes).unwrap();
+        assert_eq!(played.audio.len(), length * 2, "every frame");
+        assert_eq!(played.info.duration, Some(length as f64 / 44_100.0), "their length");
+    }
+
+    /// Frames the decoder refuses after the end an MP3 gives, as junk after
+    /// the song in some files is, are not heard: the song plays to its
+    /// length and no further.
+    #[test]
+    fn refused_mp3_frames_after_the_end_are_not_heard() {
+        let (delay, padding) = (1105, 1000);
+        let first = xing_frame(MP3_FRAMES, b"Lavf58.76", Some((delay, padding)));
+        // Frames at 48 kHz, 32 kbit/s and so 96 bytes long, which the
+        // decoder of a 44.1 kHz song will not take, silent or not.
+        let mut junk = [0; 96];
+        junk[..4].copy_from_slice(&[0xff, 0xfb, 0x14, 0xc0]);
+        let bytes = [first, mp3(MP3_FRAMES), junk.repeat(5)].concat();
+        assert_eq!(refusals(&bytes), 5, "the decoder refuses the junk");
+        let played = play_bytes("junk-after", &bytes).unwrap();
+        let length = MP3_FRAMES * 1152 - (delay + padding) as usize;
+        assert_eq!(played.audio.len(), length * 2);
+        assert_eq!(played.info.duration, Some(length as f64 / 44_100.0));
+    }
+
+    /// An MP3 whose only tag is an ID3v1 tag at its end, as old rippers
+    /// wrote them, shows that tag's title, artist and album, and plays
+    /// every frame and nothing of the tag.
+    #[test]
+    fn mp3s_with_only_an_id3v1_tag_show_it() {
+        let field = |text: &str, len: usize| {
+            let mut bytes = text.as_bytes().to_vec();
+            bytes.resize(len, 0);
+            bytes
+        };
+        // "TAG", the title, artist and album, the year, a comment, and the
+        // genre (none).
+        let tag = [
+            b"TAG".to_vec(),
+            field("Old Song", 30),
+            field("Old Band", 30),
+            field("Old Album", 30),
+            field("1999", 4),
+            field("", 30),
+            vec![255],
+        ]
+        .concat();
+        let played = play_bytes("id3v1", &[mp3(MP3_FRAMES), tag].concat()).unwrap();
+        assert_eq!(played.info.title.as_deref(), Some("Old Song"));
+        assert_eq!(played.info.artist.as_deref(), Some("Old Band"));
+        assert_eq!(played.info.album.as_deref(), Some("Old Album"));
+        assert_eq!(played.audio.len(), MP3_FRAMES * 1152 * 2);
+    }
+
+    /// A frame like `mpeg_frame(32, false)` with `fields` of its side
+    /// information set, each a bit offset into it, a width in bits and a
+    /// value. Mono side information begins with 18 bits (main_data_begin,
+    /// private bits, scfsi), then each granule's 59: part2_3_length (12
+    /// bits), big_values (9) and so on, to count1table_select (the last).
+    fn mpeg_frame_with(fields: &[(usize, usize, u32)]) -> Vec<u8> {
+        let mut frame = mpeg_frame(32, false);
+        for &(at, width, value) in fields {
+            for i in 0..width {
+                if (value >> (width - 1 - i)) & 1 == 1 {
+                    let bit = 32 + at + i;
+                    frame[bit / 8] |= 0x80 >> (bit % 8);
+                }
+            }
+        }
+        frame
+    }
+
+    /// How many packets of `bytes` symphonia's decoder refuses.
+    fn refusals(bytes: &[u8]) -> usize {
+        let mut format = probed(bytes).unwrap();
+        let params = format.tracks()[0]
+            .codec_params
+            .as_ref()
+            .and_then(|p| p.audio())
+            .unwrap()
+            .clone();
+        let mut decoder = symphonia::default::get_codecs()
+            .make_audio_decoder(&params, &AudioDecoderOptions::default())
+            .unwrap();
+        let mut refused = 0;
+        while let Ok(Some(packet)) = format.next_packet() {
+            refused += usize::from(decoder.decode(&packet).is_err());
+        }
+        refused
+    }
+
+    /// Frames the decoder refuses are heard as silence as long as they are,
+    /// so the song keeps its length, and what follows them its time.
+    #[test]
+    fn frames_the_decoder_refuses_are_heard_as_silence() {
+        // Frames whose first granule's data fills them to the last bit (in
+        // count1 quadruples of table B, eight bits each), so that the second
+        // granule, which has none, begins at their very end. LAME writes such
+        // frames in the silence of 320 kbit/s songs, and symphonia refused
+        // them before 0.6.1.
+        let full = mpeg_frame_with(&[(18, 12, 8 * (104 - 4 - 17)), (76, 1, 1)]);
+        // A frame with more big_values than a granule has room for, which
+        // no decoder takes.
+        let corrupt = mpeg_frame_with(&[(30, 9, 289)]);
+        let plain = mpeg_frame(32, false);
+        let frames = [
+            vec![plain.clone(); 10],
+            vec![full; 2],
+            vec![plain.clone(); 10],
+            vec![corrupt],
+            vec![plain; 17],
+        ]
+        .concat();
+        let bytes = frames.concat();
+        assert_eq!(
+            refusals(&bytes),
+            1,
+            "the decoder refuses the corrupt frame, and only it"
+        );
+        let played = play_bytes("refused", &bytes).unwrap();
+        assert_eq!(played.audio.len(), frames.len() * 1152 * 2);
+        assert!(played.audio.iter().all(|s| s.abs() < 1e-6));
+    }
+
+    /// An MP3 frame the decoder refuses plays as a silent frame in its
+    /// place would: the sound of the frame before it dies away there, and
+    /// none of it is left over to sound a frame late.
+    #[test]
+    fn refused_mp3_frames_play_as_silent_frames_would() {
+        // A frame with one loud pair of lines in each granule: big_values 1,
+        // global_gain 210, Huffman table 1, in which five zero bits are the
+        // pair (1, 1) and its two plus signs.
+        let loud = mpeg_frame_with(&[
+            (18, 12, 5),
+            (30, 9, 1),
+            (39, 8, 210),
+            (52, 5, 1),
+            (77, 12, 5),
+            (89, 9, 1),
+            (98, 8, 210),
+            (111, 5, 1),
+        ]);
+        let corrupt = mpeg_frame_with(&[(30, 9, 289)]);
+        let plain = mpeg_frame(32, false);
+        let after_loud = |second: &[u8]| [loud.clone(), second.to_vec(), plain.repeat(38)].concat();
+        assert_eq!(refusals(&after_loud(&corrupt)), 1);
+        let silent = play_bytes("silent-second", &after_loud(&plain)).unwrap().audio;
+        let refused = play_bytes("refused-second", &after_loud(&corrupt)).unwrap().audio;
+        assert!(
+            silent[2 * 1152..4 * 1152].iter().any(|s| s.abs() > 1e-3),
+            "the loud frame sounds on into the second"
+        );
+        assert_eq!(refused.len(), silent.len());
+        assert!(refused.iter().zip(&silent).all(|(a, b)| (a - b).abs() < 1e-6));
     }
 
     #[test]

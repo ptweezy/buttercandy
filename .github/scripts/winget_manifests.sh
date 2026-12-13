@@ -3,23 +3,33 @@
 #
 #   winget_manifests.sh VERSION AMD64_SHA256 ARM64_SHA256 REPOSITORY RELEASE_DATE OUTDIR
 #
-# REPOSITORY is owner/name on GitHub, and the package is owner.buttercandy.
-# The workflow sends the three files to microsoft/winget-pkgs, so that
+# The two digests are of the installers, buttercandy-windows-amd64-setup.exe
+# and buttercandy-windows-arm64-setup.exe. REPOSITORY is owner/name on GitHub,
+# and the package is owner.buttercandy. The workflow sends the three files to
+# microsoft/winget-pkgs, so that
 #
 #   winget install owner.buttercandy
 #
-# installs the release's exe for the machine's architecture. winget calls a
-# bare exe a portable package: it keeps the file under
-# %LOCALAPPDATA%\Microsoft\WinGet\Packages, puts the command `buttercandy` on
-# the PATH, and lists the program under Installed apps so that it can be
-# removed. It adds no Start menu entry. A copy winget installed leaves
-# updating to winget (src/update/install.rs): `winget upgrade buttercandy`.
+# runs the release's installer for the machine's architecture
+# (packaging/windows/buttercandy.iss), silently and for the user alone. The
+# copy it leaves keeps itself up to date like any other, and corrects the
+# version winget sees as it does (src/update/listing.rs).
+#
+# winget would take the bare exes too, as a portable package, and until 1.0.4
+# that is what was sent. Both times Microsoft's test marked the package as if
+# its virus scan had found something (Validation-Defender-Error), when the
+# scan had not run: the test machine was already scanning. Its logs show the
+# x64 test of a portable package also starting the eighteen or so programs
+# of a OneDrive update that lands meanwhile, which puts the scan some nine
+# minutes later. Over two days in December 2026 the mark went to 21 of the
+# 40 bare-exe packages sent to winget, to 32 of the 129 zipped ones, and to
+# none of the 63 with an Inno Setup installer.
 set -euo pipefail
 
 usage="usage: winget_manifests.sh VERSION AMD64_SHA256 ARM64_SHA256 REPOSITORY RELEASE_DATE OUTDIR"
 version="${1:?$usage}"
-amd64="${2:?missing the SHA-256 of the x64 exe}"
-arm64="${3:?missing the SHA-256 of the ARM64 exe}"
+amd64="${2:?missing the SHA-256 of the x64 installer}"
+arm64="${3:?missing the SHA-256 of the ARM64 installer}"
 repo="${4:?missing the repository}"
 date="${5:?missing the release date}"
 out="${6:?missing the output directory}"
@@ -62,27 +72,29 @@ ManifestType: version
 ManifestVersion: $schema
 EOF
 
-# The first command names the link winget makes, so the program is run as
-# `buttercandy` whatever the download is called. The exes are built against
-# the Visual C++ runtime, which nearly every machine has; naming it has
-# winget install it on one that does not.
+# winget knows how to run an Inno Setup installer silently. The scope and
+# the product code are what the installer does and writes: for the user
+# alone, under the AppId of buttercandy.iss, by which winget finds the copy
+# again. The exes are built against the Visual C++ runtime, which nearly
+# every machine has; naming it has winget install it on one that does not.
 cat > "$out/$package.installer.yaml" <<EOF
 # yaml-language-server: \$schema=https://aka.ms/winget-manifest.installer.$schema.schema.json
 PackageIdentifier: $package
 PackageVersion: $version
-InstallerType: portable
-Commands:
-- buttercandy
+InstallerType: inno
+Scope: user
+UpgradeBehavior: install
+ProductCode: '{D3D44DC2-FEAD-47BA-A931-5E17B79E1ADA}_is1'
 ReleaseDate: $date
 Installers:
 - Architecture: x64
-  InstallerUrl: $url/releases/download/$version/buttercandy-windows-amd64.exe
+  InstallerUrl: $url/releases/download/$version/buttercandy-windows-amd64-setup.exe
   InstallerSha256: $amd64
   Dependencies:
     PackageDependencies:
     - PackageIdentifier: Microsoft.VCRedist.2015+.x64
 - Architecture: arm64
-  InstallerUrl: $url/releases/download/$version/buttercandy-windows-arm64.exe
+  InstallerUrl: $url/releases/download/$version/buttercandy-windows-arm64-setup.exe
   InstallerSha256: $arm64
   Dependencies:
     PackageDependencies:

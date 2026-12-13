@@ -148,6 +148,25 @@ impl Form {
         }
     }
 
+    /// Go on in part `part`, as told from elsewhere. A file heard through
+    /// before numbers its parts as that hearing found them, which may be
+    /// further on than the parts heard here: each part's sums are kept as
+    /// far as that number. (A part not heard here begins as the last bar.)
+    pub fn tell_part(&mut self, part: usize) {
+        self.part = part;
+        // (The first part's sums begin with its first bar: `build`.)
+        if part > 0 && self.parts.len() <= part {
+            let bar = if self.filled >= AFTER {
+                self.mean(1, AFTER)
+            } else {
+                [0.0; SUMS]
+            };
+            while self.parts.len() <= part {
+                self.parts.push((bar, AFTER as f32));
+            }
+        }
+    }
+
     /// Hear `dt` seconds more: how loud each band is and how much new
     /// sound it has (`level` and `flux`, as the grid is told them), how
     /// much of each note of the scale sounds (`classes`), which of the

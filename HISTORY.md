@@ -1,5 +1,18 @@
 # History
 
+## 1.0.5
+
+- Windows now has an installer, with a Start menu entry and an optional desktop shortcut. The standalone `.exe` is still there.
+- A new Classic, Cat's Eye: a glass marble ruled with fine lines, that the drums light. A new palette, Filament, comes with it.
+- Press `I` for a sheet that tells what the preset on screen is and where the idea for it came from.
+- What a kick sets off lasts its full length again, in every preset. Since 1.0.3 it was over in half the time.
+- Some MP3s that would not open now play, with their titles and covers.
+- MP3s that don't say how long they are now show their real length and play to the very end.
+- Some MP3s no longer drift out of step with the visuals after a seek, and play to the end of the seek bar.
+- Older MP3s whose tags are at the end of the file now show their title, artist and album.
+- Music a Mac has copied or zipped no longer lists every song twice.
+- Playing a music file no longer crashes buttercandy when the song moves on to another part.
+
 ## 1.0.4
 
 - When the system will not let the window be drawn to, as Windows can for a while after it opens, buttercandy no longer stops without a word. The window stays open, says in its title that it is waiting for the display, and the picture starts as soon as it can.

@@ -48,6 +48,15 @@ const CONFIRM: f32 = 0.02;
 /// times as long).
 const SNARES_APART: f32 = 0.12;
 const HATS_APART: f32 = 0.07;
+/// How soon after one another two kicks may be, in seconds: 0.08, and a
+/// hair over. (The sound is looked at every [`PACE`], and at most sample
+/// rates 16 looks come to 0.08 s on the nose: the hair is so that those
+/// 16 are still too soon whichever way the sum of them is rounded.)
+const KICKS_APART: f32 = 0.0801;
+/// How long after a kick the low end is still taken for the kick's swell,
+/// and no reading of the bass line is taken, in seconds: 0.1, and a hair
+/// over, as `KICKS_APART` is over 0.08 (here it is 20 looks).
+const KICK_SWELL: f32 = 0.1001;
 /// How much surer of a snare or a hat the drum net has to be with no
 /// reactivity than with all of it; and how hard one has to be with none,
 /// beside the hardest of late, to count at all (with all of it, every
@@ -1154,7 +1163,7 @@ impl Analysis {
             level: 0.0,
             beat: Onset::new(30.0, 200.0, 0.23, 4.5),
             onsets: [
-                Onset::new(30.0, 150.0, 0.16, 5.0),
+                Onset::new(30.0, 150.0, KICKS_APART, 5.0),
                 Onset::new(300.0, 2500.0, 0.12, 7.0),
                 Onset::new(4000.0, 14_000.0, 0.07, 11.0),
             ],
@@ -1398,7 +1407,8 @@ impl Analysis {
         let form = &mut self.form;
         (form.next_in, form.drop_in) = (AGE_CAP, AGE_CAP);
         if let Some(k) = known {
-            (form.part, form.changes, form.age, form.next_in) = (k.part, k.changes, k.age, k.next_in);
+            form.tell_part(k.part);
+            (form.changes, form.age, form.next_in) = (k.changes, k.age, k.next_in);
             (form.drops, form.drop_age, form.drop_in) = (k.drops, k.drop_age, k.drop_in);
         }
     }
@@ -1576,7 +1586,6 @@ impl Analysis {
         // net below hears kicks too, but this is the better ear for them:
         // on recordings of real bands it is right more often.)
         let kick = &mut self.onsets[0];
-        kick.tick(dt);
         let before = (kick.since, kick.hardest);
         let fired = kick
             .probe(&self.mags, &self.rise, bin_hz, floor, 1.0, dt)
@@ -1733,7 +1742,7 @@ impl Analysis {
         // The bass line is the low end while it holds steady. A kick does
         // not: it swells for an instant and is dying away from then on. So
         // a reading is only taken when the level is where it was a moment
-        // ago, and not in the fifth of a second after a kick, when its swell
+        // ago, and not in the tenth of a second after a kick, when its swell
         // would pass for steady. Between readings the last one stands.
         let k0 = ((40.0 / bin_hz).round() as usize).max(1);
         let k1 = ((140.0 / bin_hz).round() as usize).clamp(k0, last);
@@ -1748,7 +1757,7 @@ impl Analysis {
         }
         self.lows.push_back((self.time, low));
         let lately = self.lows.iter().map(|&(_, v)| v).fold(0.0, f32::max);
-        if steady && self.onsets[0].heard[0] > 0.2 && low >= 0.6 * lately {
+        if steady && self.onsets[0].heard[0] > KICK_SWELL && low >= 0.6 * lately {
             self.low_held = low;
         }
         let held = self.low_held;
@@ -2743,6 +2752,38 @@ pub(crate) mod tests {
         }
     }
 
+    /// A hit is as old as the time that has passed since it, whichever
+    /// voice's it is: in the frames between two hits of a voice, its newest
+    /// ages a second for each second of the picture's. (The kick's clock
+    /// was once moved on twice at every look, and its hits aged at twice
+    /// the pace.)
+    #[test]
+    fn hits_age_at_the_pace_of_time() {
+        for fps in RATES {
+            let mut was = [(0.0f32, 0.0f32); 4];
+            let mut aged = [(0.0f64, 0usize); 4];
+            demo(None, 40.0, fps, |_, a| {
+                let voices = [&a.onsets[0], &a.onsets[1], &a.onsets[2], &a.note];
+                for (v, o) in voices.into_iter().enumerate() {
+                    let (count, age) = was[v];
+                    if o.count == count && count > 0.0 && o.ages[0] < 1.0 {
+                        aged[v].0 += (o.ages[0] - age) as f64;
+                        aged[v].1 += 1;
+                    }
+                    was[v] = (o.count, o.ages[0]);
+                }
+            });
+            for (v, (sum, frames)) in aged.into_iter().enumerate() {
+                assert!(frames > 200, "voice {v}: only {frames} frames at {fps} fps");
+                let pace = sum * fps as f64 / frames as f64;
+                assert!(
+                    (0.95..=1.05).contains(&pace),
+                    "voice {v} ages at {pace:.3} times the pace of time, at {fps} fps"
+                );
+            }
+        }
+    }
+
     /// The built-in demo track as a display of `fps` frames a second hears
     /// it, at the default reactivity: the whole mix, or one of its voices
     /// alone (numbered as the shaders number them). `each` sees the analyzer
@@ -3194,6 +3235,47 @@ pub(crate) mod tests {
         assert!((a.grid.tempo - 120.0).abs() < 2.0);
         assert!(a.grid.beats() >= count - 0.5);
         assert_eq!(a.form.next_in, AGE_CAP);
+    }
+
+    #[test]
+    fn a_part_told_by_the_song_heard_through_is_one_the_form_goes_on_in() {
+        // (A file heard through before tells its parts as that hearing
+        // numbered them, which may be past the parts heard here. The form
+        // goes on in such a part, told it every frame as the app tells it,
+        // and after it is told no more.)
+        let tap = Tap::new();
+        let mut a = Analysis::new();
+        let fps = 60.0f32;
+        let mut played = 0usize;
+        for frame in 0..(30.0 * fps) as usize {
+            let until = ((frame + 1) as f64 * 48_000.0 / fps as f64).round() as usize;
+            let chunk: Vec<f32> = (played..until).map(|i| backbeat(i as f32 / 48_000.0, 120.0)).collect();
+            played = until;
+            tap.push_interleaved(&chunk, 1);
+            a.update(Some(&tap), 1.0 / fps);
+            // The song says: its sixth part, from 5 s in until 20 s.
+            let t = until as f64 / 48_000.0;
+            let told = (5.0..20.0).contains(&t);
+            a.follow(told.then_some(Known {
+                time: grid::Known {
+                    beats: t * 2.0,
+                    period: 0.5,
+                    lock: 0.9,
+                    meter: 4,
+                    first: 0,
+                },
+                part: 5,
+                changes: 5.0,
+                age: (t - 5.0) as f32,
+                next_in: AGE_CAP,
+                drops: 0.0,
+                drop_age: AGE_CAP,
+                drop_in: AGE_CAP,
+            }));
+            if told {
+                assert_eq!(a.form.part, 5, "at {t:.2} s");
+            }
+        }
     }
 
     #[test]
