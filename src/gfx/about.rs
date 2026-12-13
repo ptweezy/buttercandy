@@ -69,8 +69,8 @@ const STORIES: &[About] = &[
         from: "The Mandelbrot set, named for Benoit Mandelbrot, comes from one short rule, \
                z² + c, and its edge never runs out of detail: copies of the whole set sit along \
                it at every scale. Diving that deep takes more precision than a graphics card \
-               has, so the dive follows one path worked out exactly and draws each pixel as its \
-               difference from it, as K. I. Martin showed in 2013.",
+               has, so the dive works out one path through it in 64 bits and draws each pixel \
+               as its small difference from that path, as K. I. Martin showed in 2013.",
     },
     About {
         id: "gumball",
