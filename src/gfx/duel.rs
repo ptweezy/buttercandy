@@ -2325,12 +2325,14 @@ impl Duel {
     /// to its last blow, with nobody put on the floor or sent into the air
     /// before it, so that the last kick finds both on their feet.
     fn ending(&self, c: &Cue) -> bool {
-        let last = self.last_kick(c);
-        self.now.is_some()
-            && self.kicks >= 8
-            && last - c.until < 1.6
-            && self.seen - last >= (1.6 * self.kick_gap).max(0.8)
-            && self.beats - self.finished > 16.0
+        self.may_end(c) && self.seen - self.last_kick(c) >= (1.6 * self.kick_gap).max(0.8)
+    }
+
+    /// Whether the drums may be about to fall silent: the score has no kick
+    /// where the next would come after its last, though too little of the
+    /// quiet after it has been heard yet to be sure (`ending`).
+    fn may_end(&self, c: &Cue) -> bool {
+        self.now.is_some() && self.kicks >= 8 && self.last_kick(c) - c.until < 1.6 && self.beats - self.finished > 16.0
     }
 
     /// The blow to end on, and whose it is (`a`'s if it can be), if the
@@ -2447,9 +2449,11 @@ impl Duel {
         }
         // With the room about to roll nobody is put on the floor, thrown or
         // sent into the air, or goes up a wall: the two are to leave the
-        // ground together, from their feet.
+        // ground together, from their feet. Nor is anybody put down when the
+        // drums may be about to fall silent: one put on the floor then could
+        // still be getting up as the last kick comes, with no last blow.
         let rolling = self.rolls_after(c.until, 4.2);
-        if self.rolls_after(c.until, 6.2) {
+        if self.rolls_after(c.until, 6.2) || self.may_end(c) {
             match out {
                 Out::Launch | Out::Down => out = Out::Heavy,
                 Out::Throw => {
