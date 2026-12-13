@@ -21,6 +21,7 @@ import torch
 import joined
 import looks as looks_of
 from looks import A_SECOND, BANDS, WHO, Song
+import net as nets
 from mind import Mind
 from hindsight import NEXT
 from streams import CHUNK, EVERY, SILENT, SOON, SOON_PAST, Stream, gained, marks, played, stream
@@ -28,9 +29,14 @@ from streams import CHUNK, EVERY, SILENT, SOON, SOON_PAST, Stream, gained, marks
 WAYS = ("plays on", "faded", "skipped", "cut", "sought", "paused")
 # How sure the app asks the mind to be of another song, and for how many
 # chunks running (src/audio/mind.rs).
-SURE = 0.94
+SURE = 0.98
 HOLD = 2
 WHO_NAMES = ("drums", "bass", "guitar", "keys", "strings", "winds", "synth")
+
+
+# How many looks of the stream before the fingerprint net is let hear first
+# (more than it reaches back over).
+TAIL = 8 * A_SECOND
 
 
 def whole(song: Song, rng: np.random.Generator, most: int = 400 * A_SECOND) -> Stream:
@@ -217,6 +223,7 @@ def main() -> None:
     ap.add_argument("--joined", help="folder of songs joined as sound (joined.py): the best net is the one that tells those best")
     ap.add_argument("--mixed", help="folder of streams joined as sound to teach on (write_mixed_looks)")
     ap.add_argument("--of-mixed", type=float, default=0.3, help="how many of the streams taught on are those")
+    ap.add_argument("--same", help="the fingerprint net's weights (teach_same.py): the mind is taught with it beside it")
     ap.add_argument("--stray", type=float, default=0.02, help="songs a minute the net may tell of where none is, when it is judged")
     args = ap.parse_args()
 
@@ -260,12 +267,13 @@ def main() -> None:
     if bank:
         print(f"joined as sound, to teach on: {len(bank)} streams, {sum(len(s.changes) - 1 for s in bank)} changes of song, {sum(len(s.seeks) for s in bank)} leaps within one")
 
-    net = Mind().to(device)
+    same = nets.Follower.read(os.path.expanduser(args.same)) if args.same else None
+    net = Mind(same=same).to(device)
     print(f"{sum(p.numel() for p in net.parameters())} numbers in the net")
-    opt = torch.optim.AdamW(net.parameters(), lr=2e-3, weight_decay=1e-2)
+    opt = torch.optim.AdamW([p for p in net.parameters() if p.requires_grad], lr=2e-3, weight_decay=1e-2)
     plan = torch.optim.lr_scheduler.OneCycleLR(opt, 2e-3, total_steps=args.steps, pct_start=0.05)
     rng = np.random.default_rng(args.seed)
-    best, began, lately, remembered, untaken = None, time.time(), [], None, 0
+    best, began, lately, remembered, untaken, tails = None, time.time(), [], None, 0, None
     for step in range(1, args.steps + 1):
         net.train()
         # In the app the music never stops being heard, for hours. So most
@@ -284,9 +292,12 @@ def main() -> None:
         if remembered is not None:
             # (A stream heard afresh has nothing remembered: all noughts.)
             state = remembered * torch.from_numpy(on).to(device)[:, None]
+            # (And the fingerprint net hears the end of the stream before
+            # first, as it would have; of a stream heard afresh, nothing.)
+            tails = tails * torch.from_numpy(on).to(device)[:, None, None]
         with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
-            out, state = net(x, state)
-        remembered = state.detach().float()
+            out, state = net(x, state, tails)
+        remembered, tails = state.detach().float(), x[:, -TAIL:]
         loss, _ = wrong(out.float(), want, count)
         opt.zero_grad(set_to_none=True)
         loss.backward()

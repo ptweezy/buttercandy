@@ -30,7 +30,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from looks import A_SECOND, BANDS, CLASSES, FLUX, HITS, MEASURES, MIDDLES, WHO, WIDTH, Song
+from looks import A_SECOND, BANDS, BASS_AT, CLASSES, FLUX, HITS, MEASURES, MIDDLES, SEMIS, WHO, WIDTH, Song
 
 # The mind looks at a second of looks, twice a second (mind.py).
 EVERY = 10
@@ -72,6 +72,7 @@ def gained(looks: np.ndarray, db: float) -> np.ndarray:
     amp = 10.0 ** (db / 20.0)
     out[:, :BANDS] *= amp * amp
     out[:, CLASSES:HITS] *= amp
+    out[:, SEMIS:] *= amp
     return out
 
 
@@ -88,9 +89,10 @@ def faded(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     pa = wa[:, 0] * a[:, :BANDS].sum(1)
     pb = wb[:, 0] * b[:, :BANDS].sum(1)
     share = (pb / np.maximum(pa + pb, 1e-12))[:, None]
-    out[:, MEASURES:] = (1 - share) * a[:, MEASURES:] + share * b[:, MEASURES:]
+    out[:, MEASURES:SEMIS] = (1 - share) * a[:, MEASURES:SEMIS] + share * b[:, MEASURES:SEMIS]
+    out[:, SEMIS:] = np.sqrt(wa * a[:, SEMIS:] ** 2 + wb * b[:, SEMIS:] ** 2)
     # (The bass note is a pitch, not a level: the louder one's.)
-    out[:, WIDTH - 1] = np.where(share[:, 0] > 0.5, b[:, WIDTH - 1], a[:, WIDTH - 1])
+    out[:, BASS_AT] = np.where(share[:, 0] > 0.5, b[:, BASS_AT], a[:, BASS_AT])
     return out
 
 
@@ -108,7 +110,7 @@ def altered(s: Song, rng: np.random.Generator) -> Song:
         # (A hit is a hit, not half of one; and a note is the nearer one.)
         slow[:, HITS:MEASURES] = np.maximum(looks[i, HITS:MEASURES], looks[i + 1, HITS:MEASURES])
         near = np.round(at).astype(np.int64)
-        slow[:, WIDTH - 1] = looks[near, WIDTH - 1]
+        slow[:, BASS_AT] = looks[near, BASS_AT]
         looks, ahead = slow, ahead[near] / pace
         who = who[near] if who is not None else None
         first, last = int(np.ceil(first / pace)), min(int(last / pace), len(looks))
@@ -117,7 +119,7 @@ def altered(s: Song, rng: np.random.Generator) -> Song:
     if rng.random() < 0.5:
         up = int(rng.integers(-3, 4))
         looks[:, CLASSES:FLUX] = np.roll(looks[:, CLASSES:FLUX], up, axis=1)
-        looks[:, WIDTH - 1] += up * (looks[:, WIDTH - 1] > 0)
+        looks[:, BASS_AT] += up * (looks[:, BASS_AT] > 0)
     if rng.random() < 0.3:
         up = int(rng.choice([-1, 1]))
         bands = np.roll(looks[:, :BANDS], up, axis=1)

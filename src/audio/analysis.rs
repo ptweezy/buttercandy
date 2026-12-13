@@ -15,8 +15,9 @@ use super::grid::{self, Grid};
 use super::harmony::Harmony;
 #[cfg(test)]
 use super::looks::Look;
-use super::looks::{self, Heard, Looker};
+use super::looks::{self, Heard, LOWEST, Looker, NOTES};
 use super::mind::{self, Mind};
+use super::net::Follower;
 use super::ring::Tap;
 use super::survey::Known;
 
@@ -994,6 +995,9 @@ pub struct Analysis {
     /// (`mind::WHO`), 0..1, evened out over a couple of seconds. (Nothing,
     /// in an analyzer with no mind.)
     pub playing: [f32; mind::WHO.len()],
+    /// How sure the who net (who.rs) is that somebody sings, 0..1, evened
+    /// out the same.
+    pub singing: f32,
     /// Energy per pitch class (C, C#, ... B), 0..1, with the level that all
     /// twelve share (noise, drums) taken out.
     pub chroma: [f32; 12],
@@ -1172,6 +1176,27 @@ pub struct Analysis {
     /// The net that weighs up the song from those looks (mind.rs), where
     /// this analyzer has one: see `mindful`.
     mind: Option<Mind>,
+    /// The pulse net (net.rs, `pulse.bin`: taught where the beats and the
+    /// bars of a piece are), and its last word on how near the first beat
+    /// of a bar the music is, which the grid is told.
+    pulse: Option<Follower>,
+    first: f32,
+    /// Its last word on the beat itself (how fast, and where it falls),
+    /// and how long ago that was said, in seconds.
+    said: grid::Said,
+    said_for: f32,
+    /// The harmony net (net.rs, `chords.bin`: taught the notes, the chord
+    /// and the key of pieces whose notes are known); the chords are told
+    /// what it makes of each look.
+    chord_net: Option<Follower>,
+    /// The who net (who.rs, `who.bin`: taught which instruments are heard
+    /// in real recordings, and where in them somebody sings).
+    who: Option<Follower>,
+    /// The form net (form.rs, `form.bin`: taught where the parts of real
+    /// songs begin and which kind each is), and its word at the last
+    /// look, which the form takes at the next hop.
+    form_net: Option<Follower>,
+    form_said: Option<super::form::Said>,
     /// For how many seconds more whatever the mind takes for another song
     /// is known to be the same one (see `expect_same`).
     same_for: f32,
@@ -1190,6 +1215,42 @@ pub struct Analysis {
     last_written: u64,
     hist_acc: f32,
     hist_row: usize,
+}
+
+/// How far the pulse net's tempo may be from the grid's for its word on
+/// the bar to count: in doublings (this is one part in ten).
+const PULSE_AGREES: f32 = 0.14;
+
+/// The pulse net as it was taught (`pulse.bin`, written by
+/// `teach/teach_pulse.py`).
+fn pulse_net() -> Option<Follower> {
+    // (A test may do without it, or name another to try.)
+    #[cfg(test)]
+    match std::env::var("BUTTERCANDY_PULSE").ok().as_deref() {
+        Some("0") => return None,
+        Some(path) => {
+            return Some(Follower::read(&std::fs::read(path).expect("BUTTERCANDY_PULSE names a file")).expect("a net"));
+        }
+        None => {}
+    }
+    Some(Follower::read(include_bytes!("pulse.bin")).expect("pulse.bin is no net"))
+}
+
+/// The harmony net as it was taught (`chords.bin`, written by
+/// `teach/teach_chords.py`).
+fn harmony_net() -> Option<Follower> {
+    // (A test may do without it, or name another to try.)
+    #[cfg(test)]
+    match std::env::var("BUTTERCANDY_CHORDS").ok().as_deref() {
+        Some("0") => return None,
+        Some(path) => {
+            return Some(
+                Follower::read(&std::fs::read(path).expect("BUTTERCANDY_CHORDS names a file")).expect("a net"),
+            );
+        }
+        None => {}
+    }
+    Some(Follower::read(include_bytes!("chords.bin")).expect("chords.bin is no net"))
 }
 
 impl Analysis {
@@ -1221,6 +1282,7 @@ impl Analysis {
             phase: 0.0,
             idle: 1.0,
             playing: [0.0; mind::WHO.len()],
+            singing: 0.0,
             sensitivity: 1.0,
             reactivity: 1.0,
             hops: None,
@@ -1300,6 +1362,14 @@ impl Analysis {
             #[cfg(test)]
             looks: None,
             mind: None,
+            pulse: pulse_net(),
+            first: 0.0,
+            said: grid::Said::default(),
+            said_for: 0.0,
+            chord_net: harmony_net(),
+            who: super::who::net(),
+            form_net: super::form::net(),
+            form_said: None,
             same_for: 0.0,
             hushed: FORGET,
             by_ear: true,
@@ -1823,6 +1893,9 @@ impl Analysis {
         let k0 = ((120.0 / bin_hz).ceil() as usize).max(1);
         let k1 = ((4000.0 / bin_hz) as usize).min(last - 1);
         let mut classes = [0.0f32; 12];
+        // The same peaks note by note, unfolded, and those below them down
+        // to 60 Hz: for the nets that tell chords (looks.rs).
+        let mut semis = [0.0f32; NOTES];
         // The same, less what belongs to the bass: its overtones stand in
         // this range too, and are no tune. (Its ladder was found above.)
         let mut tunes = [0.0f32; 12];
@@ -1844,12 +1917,28 @@ impl Analysis {
             let weight = m * in_tune * settled;
             let class = (note.round() as i32).rem_euclid(12) as usize;
             classes[class] += weight;
+            if let Some(semi) = semis.get_mut((note.round() as i32 - LOWEST) as usize) {
+                *semi += weight;
+            }
             let share = self.ladder.claim(hz, m, bin_hz) / m;
             let weight = weight * (1.0 - share * share).max(0.0).sqrt();
             tunes[class] += weight;
             if hz >= 250.0 {
                 tune += weight;
                 tune_height += weight * (hz / 250.0).ln();
+            }
+        }
+
+        for k in ((60.0 / bin_hz).ceil() as usize).max(1)..k0 {
+            let m = self.mags[k];
+            if m < 1e-4 || m <= self.mags[k - 1] || m < self.mags[k + 1] {
+                continue;
+            }
+            let hz = (k as f32 + crest(self.mags[k - 1], m, self.mags[k + 1])) * bin_hz;
+            let note = 69.0 + 12.0 * (hz / 440.0).log2();
+            let weight = m * (1.0 - (note - note.round()).abs()) * (1.0 - (self.rise[k] / m).min(1.0));
+            if let Some(semi) = semis.get_mut((note.round() as i32 - LOWEST) as usize) {
+                *semi += weight;
             }
         }
 
@@ -2005,6 +2094,10 @@ impl Analysis {
                 bass: self.ladder.f0,
                 bassline: self.bassline,
                 pitch: self.note_pitch[0],
+                first: self.first,
+                said: self.said,
+                said_for: self.said_for,
+                form: self.form_said,
             });
         }
         let hits = std::array::from_fn(|v| voices[v].count > counted[v]);
@@ -2017,14 +2110,30 @@ impl Analysis {
                 classes,
                 hits: hard,
                 live: music,
+                said: self.said,
+                said_for: self.said_for,
             });
         }
+        self.grid.advise(self.first);
+        self.grid.advise_beat(self.said, self.said_for);
+        self.said_for += dt;
+        let songs = self.grid.songs();
         self.grid.update(&grid_flux, &grid_level, &classes, hard, music, dt);
+        // (A song the grid has told of by its own rules, the mind is not
+        // to tell of again when it becomes sure of it later.)
+        if self.grid.songs() != songs
+            && let Some(mind) = &mut self.mind
+        {
+            mind.told_already();
+        }
         // (Another song: the form begins again with it.)
         if self.grid.songs() != self.songs {
             self.songs = self.grid.songs();
             self.form.begin_song();
             self.feel.begin_again();
+        }
+        if let Some(said) = self.form_said.take() {
+            self.form.advise(&said, music);
         }
         self.form
             .update(&grid_level, &grid_flux, &classes, hits, music, self.grid.heard(), dt);
@@ -2040,6 +2149,7 @@ impl Analysis {
             mags: &self.mags,
             bin_hz,
             classes: &classes,
+            semis: &semis,
             flux: &grid_flux,
             hits: std::array::from_fn(|v| if hits[v] { voices[v].hits[0] } else { 0.0 }),
             measures: [
@@ -2056,6 +2166,80 @@ impl Analysis {
         #[cfg(test)]
         if let (Some(look), Some(looks)) = (look, &mut self.looks) {
             looks.push(look);
+        }
+        // The pulse net's word on where the bar is, for the grid's next
+        // hops: the third of its answers is how near the first beat of a
+        // bar the music is (1 on it, 0 a beat to either side). It counts
+        // only while the net takes the music at the grid's own tempo
+        // (the answers from the fifth on are for forty tempos, sixteen
+        // to a doubling, from 40 beats a minute up): a net that counts
+        // half as fast means bars twice as long. And not where the kick
+        // falls on every beat: in the made-up songs of that kind
+        // (band.rs) the net has the bar a beat off. (Of real songs of
+        // that kind it tells the bar as well as of others, so on more
+        // such music measured this may go.)
+        if let (Some(look), Some(pulse)) = (look, &mut self.pulse) {
+            let out = pulse.hear(&look);
+            let tempos = &out[4..];
+            let likeliest = (0..tempos.len())
+                .max_by(|&a, &b| tempos[a].total_cmp(&tempos[b]))
+                .unwrap_or(0);
+            let apart = (40.0 * 2f32.powf(likeliest as f32 / 16.0) / self.grid.tempo.max(1.0))
+                .log2()
+                .abs();
+            let taught = self.feel.kind(self.grid.lock) != super::feel::Kind::FourOnTheFloor;
+            self.first = if apart < PULSE_AGREES && taught {
+                out[2].clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            // Its word on the beat itself. How fast: the likeliest tempo
+            // and the ones beside it, weighed by how likely each is, and
+            // how much of all that is likely they hold. Where it falls:
+            // the first two answers are a point on a circle, once round
+            // for a beat, and the further out the point the surer the net.
+            let most = tempos[likeliest];
+            let all: f32 = tempos.iter().map(|x| (x - most).exp()).sum();
+            let beside = likeliest.saturating_sub(1)..(likeliest + 2).min(tempos.len());
+            let (mut held, mut step) = (0.0, 0.0);
+            for i in beside {
+                let likely = (tempos[i] - most).exp() / all;
+                held += likely;
+                step += likely * i as f32;
+            }
+            self.said = grid::Said {
+                tempo: 40.0 * 2f32.powf(step / held / 16.0),
+                tempo_sure: held,
+                beat: (out[1].atan2(out[0]) / std::f32::consts::TAU).rem_euclid(1.0),
+                beat_sure: out[0].hypot(out[1]).min(1.0),
+                bar: out[2].clamp(0.0, 1.0),
+            };
+            self.said_for = 0.0;
+        }
+        // The harmony net's word on the chord and the key, for the chords'
+        // next hops. Of its answers, 25 are for the chord and 25 for the
+        // key: each of the 24, and none at all.
+        if let (Some(look), Some(net)) = (look, &mut self.chord_net) {
+            let out = net.hear(&look);
+            let likely = |of: &[f32]| -> [f32; 24] {
+                let most = of.iter().cloned().fold(f32::MIN, f32::max);
+                let all: f32 = of.iter().map(|x| (x - most).exp()).sum();
+                std::array::from_fn(|i| (of[i] - most).exp() / all)
+            };
+            self.chords.advise(&likely(&out[25..50]), &likely(&out[50..75]));
+        }
+        // The form net's word on the song's parts, for the form's next hop.
+        if let (Some(look), Some(net)) = (look, &mut self.form_net) {
+            self.form_said = Some(super::form::Said::of(net.hear(&look)));
+        }
+        // The who net's word on whether somebody sings. (In silence,
+        // nobody. The kinds of instrument are still the mind's to say:
+        // on real songs the who net tells the drums and the bass no
+        // better, and on rendered ones worse.)
+        if let (Some(look), Some(net)) = (look, &mut self.who) {
+            let sounds = (look[..looks::BANDS].iter().sum::<f32>() > SOUND) as u32 as f32;
+            let (voice, _) = super::who::heard(net.hear(&look));
+            self.singing += PLAYING * (sounds * voice - self.singing);
         }
         // (The mind may say that another song has begun, with no silence
         // before it and at whatever tempo: the grid is told, and counts it

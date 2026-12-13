@@ -8,11 +8,18 @@
 //!
 //! Every sound file under `BUTTERCANDY_FROM` (in folders within folders)
 //! is written to the same place under `BUTTERCANDY_TO`, with `.looks`
-//! after its name; one that is there already is left alone, so a folder
-//! that has grown is caught up with. `BUTTERCANDY_ONLY=<name>` takes only
+//! after its name; one that is there already, whole, is left alone, so a
+//! folder that has grown is caught up with (and one written when a look
+//! held other numbers than it does now is written anew).
+//! `BUTTERCANDY_ONLY=<name>` takes only
 //! files of that name (`mix.flac`, for a set that keeps each song in a
 //! folder with its parts beside it), and `BUTTERCANDY_RATE=<hertz>` hears
 //! them at that sample rate (48000 if not given).
+//!
+//! `write_sound`, told the same two folders, writes each song out as the
+//! app decodes it (a `.wav` at 44100 hertz, in stereo), for the outside
+//! nets that mark a song's beats, chords and players (`teach/README.md`):
+//! they then hear exactly what the looks were made from, to the sample.
 //!
 //! A `.looks` file is: the eight bytes `bclooks1`; how many numbers a
 //! look holds and how many looks there are (two u32); how many looks
@@ -45,6 +52,25 @@ pub fn looks_of(audio: &[f32], rate: u32) -> Vec<Look> {
         a.update(Some(&tap), 0.01);
     }
     a.looks.take().unwrap_or_default()
+}
+
+/// Whether a `.looks` file is there, of looks as they are now, and all of
+/// it (not one of an older make, or cut short as it was written).
+fn whole(path: &Path) -> bool {
+    use std::io::Read;
+    let mut head = [0u8; 16];
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    if file.read_exact(&mut head).is_err() {
+        return false;
+    }
+    let word = |at: usize| u32::from_le_bytes([head[at], head[at + 1], head[at + 2], head[at + 3]]) as u64;
+    &head[..8] == b"bclooks1"
+        && word(8) == WIDTH as u64
+        && file
+            .metadata()
+            .is_ok_and(|m| m.len() == 24 + 4 * WIDTH as u64 * word(12))
 }
 
 /// A `.looks` file's bytes.
@@ -107,7 +133,7 @@ fn write_looks() {
         to.join(name)
     };
     let all = found.len();
-    found.retain(|song| !out(song).exists());
+    found.retain(|song| !whole(&out(song)));
     println!(
         "{all} sound files under {}, {} still to hear",
         from.display(),
@@ -142,6 +168,70 @@ fn write_looks() {
         "{} heard, {:.1} hours of music; {} could not be read",
         results.iter().filter(|r| r.is_ok()).count(),
         hours,
+        results.iter().filter(|r| r.is_err()).count(),
+    );
+}
+
+/// A `.wav` file's bytes: `audio` (stereo, at `rate`) as sixteen-bit
+/// samples.
+fn wav_written(audio: &[f32], rate: u32) -> Vec<u8> {
+    let data = (audio.len() * 2) as u32;
+    let mut bytes = Vec::with_capacity(44 + data as usize);
+    bytes.extend_from_slice(b"RIFF");
+    bytes.extend_from_slice(&(36 + data).to_le_bytes());
+    bytes.extend_from_slice(b"WAVEfmt ");
+    bytes.extend_from_slice(&16u32.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    bytes.extend_from_slice(&2u16.to_le_bytes()); // stereo
+    bytes.extend_from_slice(&rate.to_le_bytes());
+    bytes.extend_from_slice(&(rate * 4).to_le_bytes());
+    bytes.extend_from_slice(&4u16.to_le_bytes());
+    bytes.extend_from_slice(&16u16.to_le_bytes());
+    bytes.extend_from_slice(b"data");
+    bytes.extend_from_slice(&data.to_le_bytes());
+    for sample in audio {
+        bytes.extend_from_slice(&((sample.clamp(-1.0, 1.0) * 32767.0).round() as i16).to_le_bytes());
+    }
+    bytes
+}
+
+#[test]
+#[ignore = "writes each song out as the app decodes it; needs BUTTERCANDY_FROM and BUTTERCANDY_TO"]
+fn write_sound() {
+    const RATE: u32 = 44_100;
+    let (from, to) = (folder("BUTTERCANDY_FROM"), folder("BUTTERCANDY_TO"));
+    let mut found = Vec::new();
+    sounds(&from, Path::new(""), None, &mut found);
+    let out = |song: &Path| {
+        let mut name = song.as_os_str().to_owned();
+        name.push(".wav");
+        to.join(name)
+    };
+    let all = found.len();
+    found.retain(|song| !out(song).exists());
+    println!(
+        "{all} sound files under {}, {} still to write",
+        from.display(),
+        found.len()
+    );
+    let results = each(&found, |song| -> Result<(), String> {
+        let audio = player::decode(&from.join(song), RATE)?;
+        let path = out(song);
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        let unfinished = path.with_extension("part");
+        std::fs::write(&unfinished, wav_written(&audio, RATE)).map_err(|e| e.to_string())?;
+        std::fs::rename(&unfinished, &path).map_err(|e| e.to_string())
+    });
+    for (song, result) in found.iter().zip(&results) {
+        if let Err(why) = result {
+            println!("{}: {why}", song.display());
+        }
+    }
+    println!(
+        "{} written; {} could not be read",
+        results.iter().filter(|r| r.is_ok()).count(),
         results.iter().filter(|r| r.is_err()).count(),
     );
 }

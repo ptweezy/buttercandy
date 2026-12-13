@@ -9,7 +9,11 @@
 //! in each of 64 bands (spaced as the ear hears pitch), in each of the
 //! twelve notes of the scale, how much of it was new in each of the
 //! grid's five bands, how hard each drum and the tune were struck, and a
-//! handful of what the analyzer made of it all.
+//! handful of what the analyzer made of it all. After those, for the nets
+//! that tell chords and beats: how strongly each single note sounds over
+//! six octaves (which the twelve folded together cannot say: a chord's
+//! lowest note, or which octave a tune is in), and how much of the new
+//! sound came in the look's first half.
 //!
 //! Everything in a look is on a plain scale (power, or amplitude) and of
 //! that twentieth of a second alone, so that two songs' looks can be laid
@@ -25,15 +29,24 @@ pub const A_SECOND: usize = 20;
 pub const BANDS: usize = 64;
 const SPAN_HZ: (f32, f32) = (30.0, 15_000.0);
 
+/// The single notes a look tells apart: how many, and the lowest of
+/// them (a MIDI number: the C two octaves below middle C).
+pub const NOTES: usize = 72;
+pub const LOWEST: i32 = 36;
+
 /// What a look holds, in order: the bands' power, the twelve pitch
 /// classes (amplitude), the new sound in the grid's five bands
 /// (amplitude), the hardest hit of the kick, the snare, the hats and the
-/// tune (0 for none), and eight measures of the analyzer's (see `Heard`).
+/// tune (0 for none), eight measures of the analyzer's (see `Heard`),
+/// the single notes (amplitude), and the new sound in the five bands
+/// during the first half of the look (amplitude).
 pub const CLASSES: usize = BANDS;
 pub const FLUX: usize = CLASSES + 12;
 pub const HITS: usize = FLUX + 5;
 pub const MEASURES: usize = HITS + 4;
-pub const WIDTH: usize = MEASURES + 8;
+pub const SEMIS: usize = MEASURES + 8;
+pub const EARLY: usize = SEMIS + NOTES;
+pub const WIDTH: usize = EARLY + 5;
 
 pub type Look = [f32; WIDTH];
 
@@ -43,6 +56,8 @@ pub struct Heard<'a> {
     pub mags: &'a [f32],
     pub bin_hz: f32,
     pub classes: &'a [f32; 12],
+    /// How strongly each single note sounds, from `LOWEST` up.
+    pub semis: &'a [f32; NOTES],
     pub flux: &'a [f32; 5],
     /// The kick, the snare, the hats and the tune: how hard, where one
     /// was told at this hop.
@@ -135,6 +150,14 @@ impl Looker {
         for (sum, flux) in self.sum[FLUX..].iter_mut().zip(heard.flux) {
             *sum += flux * flux;
         }
+        if self.hops < EVERY / 2 {
+            for (sum, flux) in self.sum[EARLY..].iter_mut().zip(heard.flux) {
+                *sum += flux * flux;
+            }
+        }
+        for (sum, semi) in self.sum[SEMIS..].iter_mut().zip(heard.semis) {
+            *sum += semi;
+        }
         for (hardest, hit) in self.sum[HITS..].iter_mut().zip(heard.hits) {
             *hardest = hardest.max(hit);
         }
@@ -142,7 +165,7 @@ impl Looker {
             *sum += measure;
         }
         // (The bass note is the last one heard, not a mean of pitches.)
-        self.sum[WIDTH - 1] = heard.measures[7];
+        self.sum[SEMIS - 1] = heard.measures[7];
         self.hops += 1;
         if self.hops < EVERY {
             return None;
@@ -156,8 +179,16 @@ impl Looker {
         for sum in &mut look[FLUX..HITS] {
             *sum = (*sum * each).sqrt();
         }
-        for sum in &mut look[MEASURES..WIDTH - 1] {
+        for sum in &mut look[MEASURES..SEMIS - 1] {
             *sum *= each;
+        }
+        for sum in &mut look[SEMIS..EARLY] {
+            *sum *= each;
+        }
+        // (Out of the whole look, as the new sound is: the two halves'
+        // powers add up to the look's.)
+        for sum in &mut look[EARLY..] {
+            *sum = (*sum * each).sqrt();
         }
         Some(look)
     }
@@ -178,6 +209,7 @@ mod tests {
             mags,
             bin_hz: 48_000.0 / 4096.0,
             classes,
+            semis: &[0.0; NOTES],
             flux,
             hits: [0.0; 4],
             measures: [0.0; 8],
@@ -243,17 +275,27 @@ mod tests {
         let mut looker = Looker::new();
         let mags = vec![0.0f32; 2048];
         let classes = [0.0; 12];
+        let mut semis = [0.0; NOTES];
+        semis[9] = 0.5;
         let mut look = None;
         for hop in 0..EVERY {
-            let flux = [if hop < 2 { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0, 0.0];
+            // New sound in the first two hops, and in the band above it
+            // in the last two.
+            let flux = [(hop < 2) as u32 as f32, (hop >= EVERY - 2) as u32 as f32, 0.0, 0.0, 0.0];
             let mut h = heard(&mags, &classes, &flux);
+            h.semis = &semis;
             h.hits[1] = [0.0, 0.4, 0.9, 0.0][hop % 4];
             h.measures[7] = 40.0 + hop as f32;
             look = looker.hear(&h);
         }
         let look = look.expect("a look");
         assert_eq!(look[HITS + 1], 0.9);
-        assert!((look[FLUX] - (2.0f32 / EVERY as f32).sqrt()).abs() < 1e-6);
-        assert_eq!(look[WIDTH - 1], 49.0);
+        let two = (2.0f32 / EVERY as f32).sqrt();
+        assert!((look[FLUX] - two).abs() < 1e-6 && (look[FLUX + 1] - two).abs() < 1e-6);
+        assert_eq!(look[SEMIS - 1], 49.0);
+        // The single notes are a mean; and of the new sound, what came in
+        // the look's first half is told apart.
+        assert!((look[SEMIS + 9] - 0.5).abs() < 1e-6 && look[SEMIS + 8] == 0.0);
+        assert!((look[EARLY] - two).abs() < 1e-6 && look[EARLY + 1] == 0.0);
     }
 }

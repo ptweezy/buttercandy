@@ -47,6 +47,24 @@ impl Chord {
     }
 }
 
+/// What the harmony net's word counts for (see `Harmony::advise`): a chord
+/// it is sure of gains this much on its fit to the notes (which is 1 at
+/// the most), and a key this much on its fit to the half minute's notes.
+/// The net tells real chords far better than the fit does, so its word
+/// on the chord counts for several times the fit.
+const WORD: f32 = 3.0;
+const KEY_WORD: f32 = 0.3;
+/// How long each chord's fit takes to follow what is heard (in seconds),
+/// by how much another chord has to fit better than the one told, and
+/// for how long (in seconds), before it is told instead: with the net's
+/// word, and on the fit alone. The net's word is steady from look to
+/// look, so it is followed fast, and a chord gives way only to one the
+/// net is plainly surer of; the fit alone flickers, and is waited on.
+/// (Measured on real songs, the first tells more chords right and
+/// changes chord less often than the second did.)
+const ADVISED: [f32; 3] = [0.05, 0.9, 0.05];
+const ALONE: [f32; 3] = [0.2, 0.02, 0.15];
+
 /// How strongly listeners hear each degree of a major and a minor scale as
 /// belonging to its key (Krumhansl and Kessler, 1982), from the tonic up.
 const MAJOR: [f32; 12] = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88];
@@ -75,6 +93,11 @@ pub struct Harmony {
     /// better than the one sounding.
     fit: [f32; 24],
     rival: (usize, f32),
+    /// What the harmony net makes of the music just now (see `advise`):
+    /// how likely each chord is, and each key.
+    told: [f32; 24],
+    told_keys: [f32; 24],
+    advised: bool,
     /// The bass note last made out, and how long ago.
     bass_was: (u8, f32),
     /// The last two seconds: when (by `clock`), the chroma, and the bass
@@ -101,6 +124,9 @@ impl Harmony {
             bass: None,
             fit: [0.0; 24],
             rival: (0, 0.0),
+            told: [0.0; 24],
+            told_keys: [0.0; 24],
+            advised: false,
             bass_was: (0, 10.0),
             clock: 0.0,
             past: std::collections::VecDeque::with_capacity(512),
@@ -114,7 +140,31 @@ impl Harmony {
     /// all twelve share taken out), `voiced` how much pitched sound there is
     /// (0..1), `bass_hz` the pitch of the bass note sounding (0 if none) and
     /// `bassline` how much held bass there is (0..1).
+    /// Take the harmony net's word (chords.bin: a net taught on pieces
+    /// whose notes are known): how likely each chord is just now, and each
+    /// key, each 0..1 and in this file's order of chords. It is weighed in
+    /// with how well each chord fits the notes heard; with nothing told,
+    /// the fit alone decides.
+    pub fn advise(&mut self, chords: &[f32; 24], keys: &[f32; 24]) {
+        (self.told, self.told_keys, self.advised) = (*chords, *keys, true);
+    }
+
     pub fn update(&mut self, chroma: &[f32; 12], voiced: f32, bass_hz: f32, bassline: f32, dt: f32) {
+        let [settle, margin, hold] = if self.advised { ADVISED } else { ALONE };
+        // (A test may try other weights and paces.)
+        #[cfg(test)]
+        let (word, key_word, settle, margin, hold) = {
+            let tried = |name: &str, usual: f32| std::env::var(name).ok().and_then(|s| s.parse().ok()).unwrap_or(usual);
+            (
+                tried("BUTTERCANDY_CHORD_WORD", WORD),
+                tried("BUTTERCANDY_KEY_WORD", KEY_WORD),
+                tried("BUTTERCANDY_CHORD_SETTLE", settle),
+                tried("BUTTERCANDY_CHORD_MARGIN", margin),
+                tried("BUTTERCANDY_CHORD_HOLD", hold),
+            )
+        };
+        #[cfg(not(test))]
+        let (word, key_word) = (WORD, KEY_WORD);
         self.held += dt;
         self.clock += dt;
         self.changed = None;
@@ -141,21 +191,21 @@ impl Harmony {
         // the last one stands, less and less surely.
         let tuned = smoothstep(0.05, 0.3, voiced) * smoothstep(0.05, 0.25, norm);
         if tuned > 0.0 {
-            let pull = 1.0 - (-dt * tuned / 0.2).exp();
+            let pull = 1.0 - (-dt * tuned / settle).exp();
             for (i, fit) in self.fit.iter_mut().enumerate() {
-                let f = fitness(Chord::of(i), chroma, self.bass, bass_weight);
+                let f = fitness(Chord::of(i), chroma, self.bass, bass_weight) + word * self.told[i];
                 *fit += (f - *fit) * pull;
             }
             let now = self.chord.index();
             let best = (0..24)
                 .max_by(|&a, &b| self.fit[a].total_cmp(&self.fit[b]))
                 .unwrap_or(now);
-            if best != now && self.fit[best] > self.fit[now] + 0.02 {
+            if best != now && self.fit[best] > self.fit[now] + margin {
                 if self.rival.0 != best {
                     self.rival = (best, 0.0);
                 }
                 self.rival.1 += dt * tuned;
-                if self.rival.1 > 0.15 {
+                if self.rival.1 > hold {
                     let (old, new) = (self.chord, Chord::of(best));
                     // When it began: as far back as the new chord has fitted
                     // what was heard better than the old one did.
@@ -190,7 +240,8 @@ impl Harmony {
             for (i, fit) in self.keys.iter_mut().enumerate() {
                 let key = Chord::of(i);
                 let profile = if key.minor { &MINOR } else { &MAJOR };
-                *fit = correlation(&self.long, |pc| profile[(pc + 12 - key.root as usize) % 12]);
+                *fit = correlation(&self.long, |pc| profile[(pc + 12 - key.root as usize) % 12])
+                    + key_word * self.told_keys[i];
             }
             let now = self.key.index();
             let best = (0..24)

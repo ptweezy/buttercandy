@@ -186,6 +186,10 @@ pub struct Hop {
     pub classes: [f32; 12],
     pub hits: [f32; 2],
     pub live: bool,
+    /// The pulse net's word on the beat then, and how long ago it was
+    /// said (see `Grid::advise_beat`); nothing where there is no net.
+    pub said: Said,
+    pub said_for: f32,
 }
 
 /// What the grid is told at one hop of the music, and what else was heard
@@ -209,13 +213,20 @@ pub struct Told {
     pub bassline: f32,
     /// The pitch of the tune's newest note, as it is followed (0 for none).
     pub pitch: f32,
+    /// How much the music looks like the first beat of a bar just now,
+    /// 0..1, as the pulse net has it (see `Grid::advise`).
+    pub first: f32,
+    /// The pulse net's word on the beat, and how long ago it was said
+    /// (see `Grid::advise_beat`).
+    pub said: Said,
+    pub said_for: f32,
+    /// The form net's word, at the hop it is taken (see `Form::advise`).
+    pub form: Option<super::form::Said>,
 }
 
 #[cfg(test)]
 impl Told {
-    pub const NUMBERS: usize = 31;
-    /// (What was kept before the pitch was.)
-    pub const FEWER: usize = 30;
+    pub const NUMBERS: usize = 38 + super::form::Said::NUMBERS;
 
     /// As numbers (nothing is -1), and from them.
     pub fn numbers(&self) -> [f32; Self::NUMBERS] {
@@ -232,6 +243,14 @@ impl Told {
         out[28] = self.bass;
         out[29] = self.bassline;
         out[30] = self.pitch;
+        out[31] = self.first;
+        let said = &self.said;
+        out[32..37].copy_from_slice(&[said.tempo, said.tempo_sure, said.beat, said.beat_sure, said.bar]);
+        out[37] = self.said_for;
+        match &self.form {
+            Some(said) => out[38..].copy_from_slice(&said.numbers()),
+            None => out[38] = -1.0,
+        }
         out
     }
 
@@ -243,6 +262,8 @@ impl Told {
             classes: self.classes,
             hits: [self.kick, self.snare].map(|h| h.unwrap_or(0.0)),
             live: self.live,
+            said: self.said,
+            said_for: self.said_for,
         }
     }
 
@@ -260,7 +281,17 @@ impl Told {
             classes: std::array::from_fn(|i| n[16 + i]),
             bass: n[28],
             bassline: n[29],
-            pitch: n.get(30).copied().unwrap_or(0.0),
+            pitch: n[30],
+            first: n[31],
+            said: Said {
+                tempo: n[32],
+                tempo_sure: n[33],
+                beat: n[34],
+                beat_sure: n[35],
+                bar: n[36],
+            },
+            said_for: n[37],
+            form: (n[38] >= 0.0).then(|| super::form::Said::from(&n[38..])),
         }
     }
 }
@@ -303,6 +334,59 @@ const TUNED: (f32, f32) = (0.12, 0.26);
 /// one of them is given the first place for good: until then the place
 /// is whichever's looks most like it.
 const CLAIM: u32 = 16;
+/// What the pulse net's word on the bar's first beat counts for, beside
+/// the grid's own two tallies (each a share of 1 spread over the bar's
+/// beats).
+const ADVICE: f32 = 0.5;
+/// What the pulse net's word on how fast the beat goes counts for where
+/// the grid chooses among tempos: a tempo far from the net's stands that
+/// much lower (times how sure the net is); and how far is far, in
+/// doublings (a spread, as `SPREAD` is). Music repeats at half and at
+/// twice its beat, and the net has heard which of them people count.
+const TEMPO_WORD: f32 = 0.3;
+const WORD_SPREAD: f32 = 0.15;
+/// What its word on where the beats fall counts for where the comb
+/// chooses among offsets: the comb's catch counts for that much more
+/// where its teeth fall on the net's beats and nowhere else, and less
+/// where they miss them (times how sure the net is). Music plays off the
+/// beat as hard as on it, and the net has heard which is which.
+const BEAT_WORD: f32 = 3.0;
+
+/// The pulse net's word on the beat (pulse.bin): how many beats a minute
+/// it takes the music at (0 for no word) and how sure it is of that,
+/// 0..1; how far through the beat it has the music, 0..1 (0 on the beat,
+/// as the music sounds and not as it is heard), and how sure of that;
+/// and how near the first beat of a bar it has the music, 0..1 (1 on it,
+/// 0 a beat to either side).
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub struct Said {
+    pub tempo: f32,
+    pub tempo_sure: f32,
+    pub beat: f32,
+    pub beat_sure: f32,
+    pub bar: f32,
+}
+
+impl Said {
+    /// How near a beat the net has the music, `ago` seconds after it
+    /// said so, where a beat takes `period` seconds: 1 on its beat and 0
+    /// from a quarter of a beat off it, times how sure it is. (Its word
+    /// is of a look's end, and the music has gone on since.)
+    pub fn on_beat(&self, ago: f32, period: f64) -> f32 {
+        let on = self.beat as f64 + if period > 0.0 { ago as f64 / period } else { 0.0 };
+        self.beat_sure * (std::f64::consts::TAU * on).cos().max(0.0) as f32
+    }
+
+    /// How long a beat takes at the tempo the net named, in seconds (0
+    /// if it named none).
+    pub fn period(&self) -> f64 {
+        if self.tempo > 0.0 {
+            60.0 / self.tempo as f64
+        } else {
+            0.0
+        }
+    }
+}
 /// How many beats running are kept count of, each by its place among
 /// them: enough to fold into bars of three and of four alike.
 const ROUND: usize = 12;
@@ -470,6 +554,17 @@ pub struct Grid {
     /// harmony most often moves.
     heavy: [f32; ROUND],
     turns: [f32; ROUND],
+    /// What the pulse net says of the music just now (see `advise`), and
+    /// its word tallied on each beat as the others are.
+    advice: f32,
+    advised: [f32; ROUND],
+    /// Its word on the beat, how long ago it was said, and what its two
+    /// words count for (see `advise_beat`); and how near a beat it had
+    /// the music at each step of the history (as `strength` is kept).
+    said: Said,
+    said_for: f32,
+    words: (f32, f32),
+    on_beat: [f32; SPAN],
     /// Beats to the bar (three or four), and for how many beats running
     /// the other has looked likelier.
     meter: usize,
@@ -489,7 +584,41 @@ impl Grid {
     /// Advance by `dt` seconds on what was told at a hop.
     #[cfg(test)]
     pub fn tell(&mut self, told: &Told, dt: f32) {
+        self.advise(told.first);
+        self.advise_beat(told.said, told.said_for);
         self.hear(&told.hop(), dt);
+    }
+
+    /// Take the pulse net's word on where the bar is: how much the music
+    /// looks like the first beat of a bar just now, 0..1 (pulse.bin: a net
+    /// taught on pieces whose bars are known). It is tallied beat by beat
+    /// beside what the grid itself weighs, and counts where the bars are
+    /// of four: bars of three the net was not taught.
+    pub fn advise(&mut self, first: f32) {
+        self.advice = first.clamp(0.0, 1.0);
+    }
+
+    /// Take the pulse net's word on the beat itself, said `ago` seconds
+    /// ago: how fast it goes and where it falls. The grid still finds
+    /// both in the sound; the net's word weighs on which of the tempos
+    /// the music repeats at is the beat, and which of the places the
+    /// comb catches at.
+    pub fn advise_beat(&mut self, said: Said, ago: f32) {
+        (self.said, self.said_for) = (said, ago);
+    }
+
+    /// What the net's two words count for (a test may try others).
+    fn words() -> (f32, f32) {
+        #[cfg(test)]
+        {
+            let tried = |name: &str, usual: f32| std::env::var(name).ok().and_then(|s| s.parse().ok()).unwrap_or(usual);
+            (
+                tried("BUTTERCANDY_TEMPO_WORD", TEMPO_WORD),
+                tried("BUTTERCANDY_BEAT_WORD", BEAT_WORD),
+            )
+        }
+        #[cfg(not(test))]
+        (TEMPO_WORD, BEAT_WORD)
     }
 
     /// Advance by `dt` seconds on a hop that was kept.
@@ -562,6 +691,12 @@ impl Grid {
             elsewhere: 0.0,
             heavy: [0.0; ROUND],
             turns: [0.0; ROUND],
+            advice: 0.0,
+            advised: [0.0; ROUND],
+            said: Said::default(),
+            said_for: 0.0,
+            words: Self::words(),
+            on_beat: [0.0; SPAN],
             meter: 4,
             other: 0,
             first: 0,
@@ -713,6 +848,8 @@ impl Grid {
             let f = ((self.due - t0) / (self.time - t0).max(1e-9)).clamp(0.0, 1.0) as f32;
             self.strength[self.head] = v0 + (strength - v0) * f;
             self.lows[self.head] = l0 + (low - l0) * f;
+            // (How near a beat the pulse net has the music.)
+            self.on_beat[self.head] = self.said.on_beat(self.said_for, self.period);
             self.tones[self.head] = std::mem::take(&mut self.tone);
             self.levels[self.head] = self.level;
             for (struck, hit) in self.struck.iter_mut().zip(&mut self.hit) {
@@ -802,11 +939,14 @@ impl Grid {
     fn on_beat(&mut self) {
         // What a few bars of music ago looked like counts for less.
         let keep = 0.97;
-        for tally in [&mut self.heavy, &mut self.turns] {
+        for tally in [&mut self.heavy, &mut self.turns, &mut self.advised] {
             for v in tally.iter_mut() {
                 *v *= keep;
             }
         }
+        // (The net speaks of the music as it is now: of the beat that has
+        // just begun.)
+        self.advised[(self.clock.floor() as i64).rem_euclid(ROUND as i64) as usize] += self.advice;
         // What fell on the beat that has just ended: the most of the low
         // end's new sound within a few samples of where it began; and how
         // much of its notes were not among the notes of the beat before
@@ -841,6 +981,7 @@ impl Grid {
     fn forget_bars(&mut self) {
         self.heavy = [0.0; ROUND];
         self.turns = [0.0; ROUND];
+        self.advised = [0.0; ROUND];
         self.rival = (self.first, 0);
         self.other = 0;
         self.tallied = 0;
@@ -860,6 +1001,27 @@ impl Grid {
         let (heavy, turns) = (fold(&self.heavy), fold(&self.turns));
         let tuned = ((self.tuned - TUNED.0) / (TUNED.1 - TUNED.0)).clamp(0.0, 1.0);
         std::array::from_fn(|k| heavy[k] + tuned * turns[k])
+    }
+
+    /// The same with the pulse net's word weighed in: for choosing which
+    /// beat begins a bar of four, not for choosing between threes and
+    /// fours.
+    fn firstness_advised(&self, meter: usize) -> [f32; 4] {
+        let mut out = self.firstness(meter);
+        #[cfg(test)]
+        let weight = std::env::var("BUTTERCANDY_ADVICE")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(ADVICE);
+        #[cfg(not(test))]
+        let weight = ADVICE;
+        let total = self.advised.iter().sum::<f32>();
+        if meter == 4 && total > 1e-3 {
+            for (j, v) in self.advised.iter().enumerate() {
+                out[j % 4] += weight * v / total;
+            }
+        }
+        out
     }
 
     /// Begin again, with only the newest `keep` samples: what was heard
@@ -1040,7 +1202,7 @@ impl Grid {
                 self.meter = other;
                 self.other = 0;
                 self.rival = (0, 0);
-                let f = self.firstness(other);
+                let f = self.firstness_advised(other);
                 self.first = (0..other).max_by(|&a, &b| f[a].total_cmp(&f[b])).unwrap_or(0);
             }
         } else {
@@ -1049,7 +1211,7 @@ impl Grid {
         // Which beat begins the bar: another takes the place only after
         // it has looked more like it for four beats running.
         let meter = self.meter;
-        let f = self.firstness(meter);
+        let f = self.firstness_advised(meter);
         let best = (0..meter).max_by(|&a, &b| f[a].total_cmp(&f[b])).unwrap_or(0);
         self.first %= meter;
         // (After the bars were forgotten the beat that had the place has
@@ -1132,6 +1294,17 @@ impl Grid {
             let octaves = (lag as f32 / likely).log2() / spread;
             (-0.5 * octaves * octaves).exp()
         };
+        // And the pulse net's word on it: tempos far from the one it
+        // takes the music at stand lower, the surer it is.
+        let said = self.said;
+        let against = self.words.0 * said.tempo_sure;
+        let word = |lag: usize| {
+            if said.tempo <= 0.0 {
+                return 1.0;
+            }
+            let octaves = (60.0 * RATE as f32 / lag as f32 / said.tempo).log2() / WORD_SPREAD;
+            1.0 - against * (1.0 - (-0.5 * octaves * octaves).exp())
+        };
 
         self.firm = self.sure.max(self.firm * (-EVERY / FIRM_FOR).exp());
         // Whether the low end sounds as it has lately: where it has fallen
@@ -1206,7 +1379,7 @@ impl Grid {
                 (LIKELY, SPREAD, SHORTEST)
             };
             for lag in FASTEST..=LONGEST {
-                self.salience[lag] = lean(lag, likely, spread) * self.raw[lag];
+                self.salience[lag] = lean(lag, likely, spread) * word(lag) * self.raw[lag];
             }
             let best = (shortest..=LONGEST)
                 .max_by(|&a, &b| self.salience[a].total_cmp(&self.salience[b]))
@@ -1339,6 +1512,41 @@ impl Grid {
                 w *= 0.85;
             }
             *catch = s;
+        }
+        // The pulse net's word on where the beats fell: the same comb laid
+        // over how near a beat the net had the music at each moment (as
+        // the new sound shows it, `LATE` after it sounded). Where the
+        // comb's teeth fall on the net's beats more than they would
+        // anywhere, the catch counts for more, and where less, for less.
+        // (Laid over what the net said as the music went, it needs no
+        // tempo of the net's: a net that counts every other beat still
+        // tells the beat from the off-beat.)
+        if self.words.1 > 0.0 {
+            for i in 0..n {
+                self.flat[i] = self.on_beat[(self.head + SPAN - n + i) % SPAN];
+            }
+            let near = &self.flat[..n];
+            let at = |x: f64| {
+                let i = x.floor();
+                let f = (x - i) as f32;
+                let of = |j: i64| near[j.clamp(0, n as i64 - 1) as usize];
+                of(i as i64) * (1.0 - f) + of(i as i64 + 1) * f
+            };
+            let mut agreed = [0.0f32; LONGEST + 1];
+            let late = (LATE as f64) * RATE;
+            for (phi, agreed) in agreed.iter_mut().enumerate().take(offsets) {
+                let (mut s, mut all, mut w) = (0.0, 0.0, 1.0);
+                for k in 0..teeth {
+                    s += w * at(newest - late - phi as f64 - k as f64 * p);
+                    all += w;
+                    w *= 0.85;
+                }
+                *agreed = s / all;
+            }
+            let usual = agreed[..offsets].iter().sum::<f32>() / offsets as f32;
+            for (catch, agreed) in self.comb.iter_mut().zip(agreed).take(offsets) {
+                *catch *= (1.0 + self.words.1 * (agreed - usual)).max(0.0);
+            }
         }
         let comb = &self.comb[..offsets];
         let (mut phi, mut caught) = comb

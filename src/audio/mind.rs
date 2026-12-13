@@ -20,15 +20,18 @@
 //! made of the chunk is then held against what was made of the last few
 //! seconds and of the last half minute: a song sounds like itself, and
 //! like no other, so that is what tells a leap within a song from a leap
-//! into another. A memory (a gated recurrent unit) carries what was made
-//! of every chunk so far, and the answers are read from it. The whole of
-//! it is some two hundred thousand numbers, and running it costs a few
-//! thousandths of a core.
+//! into another. The same is done with the song's fingerprint: what a
+//! second net (net.rs, `same.bin`), taught only to tell any two songs
+//! apart, makes of the last three seconds. A memory (a gated recurrent
+//! unit) carries what was made of every chunk so far, and the answers are
+//! read from it. The whole of it is some three hundred thousand numbers,
+//! and running it costs a few thousandths of a core.
 //!
 //! What is done here must be what `teach/mind.py` does, number for
 //! number: `the_mind_answers_as_it_was_taught` holds the two together.
 
 use super::looks::{A_SECOND, BANDS, CLASSES, FLUX, HITS, Look, WIDTH};
+use super::net::Follower;
 
 /// How many looks a chunk is, and how many go by between chunks.
 pub const CHUNK: usize = A_SECOND;
@@ -71,6 +74,8 @@ const MEMORY: usize = 128;
 /// look holds them: those are weighed against what the analyzer heard
 /// before, so after a leap in the music they are not what they are in a
 /// song heard from its start, which is how the net was taught.)
+/// How many numbers the song's fingerprint is.
+const PRINT: usize = 32;
 const REST: usize = HITS - BANDS;
 const REST_OUT: usize = 32;
 const REST_LONG: usize = 5;
@@ -83,7 +88,7 @@ const RHYTHM_OUT: usize = 24;
 /// the net: `teach/teach_mind.py` says, of the net it writes, how sure it
 /// has to be to tell of no more than one song in fifty minutes where none
 /// is, in songs kept back from its teaching.)
-pub const SURE: f32 = 0.94;
+pub const SURE: f32 = 0.98;
 const HOLD: u32 = 2;
 const APART: f32 = 8.0;
 /// How little power in a look counts as silence.
@@ -196,7 +201,8 @@ pub struct Net {
     /// What sums up the rhythm, and what makes one thing of all three.
     rhythm: Layer,
     chunk: Layer,
-    /// What that is weighed against: itself, lately and for longer.
+    /// What that is weighed against: itself, lately and for longer (and
+    /// the song's fingerprint against the same).
     against: Layer,
     /// The memory: what is weighed of the chunk, and of the memory itself,
     /// for each of its three gates.
@@ -205,7 +211,7 @@ pub struct Net {
     answer: Layer,
 }
 
-const MAGIC: &[u8; 8] = b"bcmind01";
+const MAGIC: &[u8; 8] = b"bcmind02";
 
 fn word(at: &mut &[u8]) -> Option<usize> {
     let (word, rest) = at.split_first_chunk::<4>()?;
@@ -270,7 +276,7 @@ impl Net {
             rest_out: layer(&[REST_OUT, 2 * REST_OUT])?,
             rhythm: layer(&[RHYTHM_OUT, LAGS])?,
             chunk: layer(&[WIDE, WIDE + REST_OUT + 3 + RHYTHM_OUT])?,
-            against: layer(&[WIDE, 3 * WIDE])?,
+            against: layer(&[WIDE, 3 * WIDE + 3 * PRINT + 3])?,
             seen: layer(&[3 * MEMORY, WIDE])?,
             kept: layer(&[3 * MEMORY, MEMORY])?,
             answer: layer(&[ANSWERS, MEMORY])?,
@@ -279,6 +285,19 @@ impl Net {
         // bias: as two layers do.)
         at.is_empty().then_some(net)
     }
+}
+
+/// The fingerprint net as it was taught (`same.bin`, written by
+/// `teach/teach_same.py`): what it makes of the last three seconds of a
+/// song is like what it makes of the rest of it, and unlike what it makes
+/// of another. The mind was taught with it beside it.
+fn fingerprint() -> Follower {
+    // (A test may name another to try, with the mind taught beside it.)
+    #[cfg(test)]
+    if let Some(net) = std::env::var_os("BUTTERCANDY_SAME_FILE").and_then(|path| std::fs::read(path).ok()) {
+        return Follower::read(&net).expect("BUTTERCANDY_SAME_FILE names no net");
+    }
+    Follower::read(include_bytes!("same.bin")).expect("same.bin is no net")
 }
 
 /// The net with what it remembers, shown the music look by look.
@@ -293,6 +312,16 @@ pub struct Mind {
     /// What has been made of the music lately, and for longer.
     lately: Vec<f32>,
     longer: Vec<f32>,
+    /// The fingerprint net, what it made of each of the last `CHUNK`
+    /// looks (a ring, each brought to a length of one), and what the
+    /// fingerprint has been lately and for longer.
+    same: Follower,
+    prints: Vec<[f32; PRINT]>,
+    late: Vec<f32>,
+    long: Vec<f32>,
+    /// How like the fingerprint of the last half minute that of the last
+    /// second is (1: the same).
+    alike: f32,
     /// The usual level of the music, and the level of the chunk before
     /// this one (bels of power).
     usual: Option<f32>,
@@ -322,6 +351,11 @@ impl Mind {
             new: vec![0.0; SPAN],
             lately: Vec::new(),
             longer: Vec::new(),
+            same: fingerprint(),
+            prints: vec![[0.0; PRINT]; CHUNK],
+            late: Vec::new(),
+            long: Vec::new(),
+            alike: 0.0,
             usual: None,
             before: None,
             memory: vec![0.0; MEMORY],
@@ -341,10 +375,23 @@ impl Mind {
         self.seen = 0;
         self.lately.clear();
         self.longer.clear();
+        self.same.begin_again();
+        self.prints.fill([0.0; PRINT]);
+        self.late.clear();
+        self.long.clear();
+        self.alike = 0.0;
         (self.usual, self.before) = (None, None);
         self.memory.fill(0.0);
         self.answers = [0.0; ANSWERS];
         (self.armed, self.told, self.sure_for) = (true, f32::MAX, 0);
+    }
+
+    /// A song has been told of by other means (the grid's: the first
+    /// sound after a silence, a new tempo with a new sound). The mind
+    /// does not tell of the same one again: not until it has been unsure
+    /// of a new song and become sure again.
+    pub fn told_already(&mut self) {
+        (self.armed, self.told, self.sure_for) = (false, 0.0, 0);
     }
 
     /// Take in a look. Twice a second the answers are made anew, and then
@@ -352,6 +399,11 @@ impl Mind {
     /// and has not said so of this one already.
     pub fn see(&mut self, look: &Look) -> bool {
         self.looks[self.seen % CHUNK] = *look;
+        let made = self.same.hear(look);
+        let length = made.iter().map(|x| x * x).sum::<f32>().sqrt().max(1e-12);
+        for (to, x) in self.prints[self.seen % CHUNK].iter_mut().zip(made) {
+            *to = x / length;
+        }
         // (All five bands' new sound together, and its root, so that the
         // loudest hits are not all there is to the rhythm.)
         self.new[self.seen % SPAN] = look[FLUX..HITS].iter().sum::<f32>().max(0.0).sqrt();
@@ -389,6 +441,13 @@ impl Mind {
             self.armed = true;
         }
         false
+    }
+
+    /// How like the song so far the music is just now, 0..1: the
+    /// fingerprint of the last second against that of the last half
+    /// minute.
+    pub fn alike(&self) -> f32 {
+        self.alike.clamp(0.0, 1.0)
     }
 
     /// How sure it is that the song ends within ten seconds, 0..1.
@@ -511,6 +570,34 @@ impl Mind {
                 .zip(&self.longer)
                 .map(|(lately, longer)| lately - longer),
         );
+        // And the same of the song's fingerprint over the chunk: itself,
+        // against what it has been lately and for longer, and how alike
+        // each two of the three are.
+        let mut print = [0.0f32; PRINT];
+        for made in &self.prints {
+            for (sum, x) in print.iter_mut().zip(made) {
+                *sum += x / CHUNK as f32;
+            }
+        }
+        if self.late.is_empty() {
+            self.late.extend_from_slice(&print);
+            self.long.extend_from_slice(&print);
+        }
+        for ((late, long), x) in self.late.iter_mut().zip(&mut self.long).zip(&print) {
+            *late += LATELY * (x - *late);
+            *long += LONGER * (x - *long);
+        }
+        let alike = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f32>();
+        b.extend_from_slice(&print);
+        b.extend(print.iter().zip(&self.long).map(|(x, long)| x - long));
+        b.extend(self.late.iter().zip(&self.long).map(|(late, long)| late - long));
+        b.extend([
+            alike(&print, &self.long),
+            alike(&print, &self.late),
+            alike(&self.late, &self.long),
+        ]);
+        self.alike =
+            alike(&print, &self.long) / (alike(&print, &print) * alike(&self.long, &self.long)).sqrt().max(1e-6);
         net.against.weigh(b, a, true);
 
         // The memory: how much of it to make anew, how much to keep, and

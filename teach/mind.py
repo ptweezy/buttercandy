@@ -5,8 +5,10 @@ app, number for number: what is changed here must be changed there.
 Twice a second it looks at the last second of looks (a "chunk"), together
 with the rhythm of the last eight seconds. What it makes of that it holds
 against what it has made of the last few seconds and of the last half
-minute (a song sounds like itself, and like no other), and from all it has
-seen so far it answers:
+minute (a song sounds like itself, and like no other), and so it does
+with the song's fingerprint: what another net, taught to tell any two
+songs apart (teach_same.py), makes of the same chunk. From all it has seen
+so far it answers:
 
   0  another song has just begun
   1  the song ends within 5 seconds
@@ -32,7 +34,7 @@ from torch import nn
 from looks import BANDS, CLASSES, FLUX, HITS, MEASURES, WIDTH
 from streams import ANSWERS, CHUNK, EVERY
 
-MAGIC = b"bcmind01"
+MAGIC = b"bcmind02"
 
 # How far below a chunk's own level sound still counts (log10 of power), and
 # how loud counts as sound at all.
@@ -100,8 +102,16 @@ class Mind(nn.Module):
     """`plain` is the net as the app has it, read back from its weights:
     with nothing left to even out."""
 
-    def __init__(self, wide: int = 96, memory: int = 128, plain: bool = False):
+    def __init__(self, wide: int = 96, memory: int = 128, plain: bool = False, same: nn.Module | None = None):
         super().__init__()
+        # The fingerprint net (net.py's, as teach_same.py taught it): the
+        # mind is taught what to make of its fingerprints, and it is left
+        # as it is.
+        self.same = same
+        self.print = 0
+        if same is not None:
+            same.requires_grad_(False)
+            self.print = same.answer.out_features
 
         def conv(a: int, b: int) -> Evened:
             return Evened(nn.Conv2d(a, b, 3, padding=1), plain)
@@ -119,12 +129,32 @@ class Mind(nn.Module):
         self.rhythm = Evened(nn.Linear(LAGS, 24), plain)
         self.chunk = Evened(nn.Linear(wide + 32 + 3 + 24, wide), plain)
         # What is made of a chunk, against the last seconds and half minute.
-        self.against = Evened(nn.Linear(3 * wide, wide), plain)
+        # (And the fingerprint against the same: itself, the two
+        # differences, and how alike each two of the three are.)
+        self.against = Evened(nn.Linear(3 * wide + (3 * self.print + 3 if same is not None else 0), wide), plain)
         # (Only while it is taught: some of what it made of a chunk is kept
         # from it, so that it leans on no one thing.)
         self.forget = nn.Dropout(0.25)
         self.memory = nn.GRU(wide, memory, batch_first=True)
         self.answer = nn.Linear(memory, ANSWERS)
+
+    def train(self, mode: bool = True):
+        super().train(mode)
+        if self.same is not None:
+            self.same.eval()
+        return self
+
+    def printed(self, looks: torch.Tensor, before: torch.Tensor | None) -> torch.Tensor:
+        """The fingerprint of each chunk, [streams, chunks, numbers]: what
+        the fingerprint net makes of each look (brought to a length of
+        one), averaged over the chunk. `before` is the looks that came
+        just before these, where the stream goes on from another."""
+        with torch.no_grad(), torch.autocast(looks.device.type, enabled=False):
+            heard = looks.float() if before is None else torch.cat([before.float(), looks.float()], 1)
+            made = nn.functional.normalize(self.same(heard), dim=-1)
+            if before is not None:
+                made = made[:, before.shape[1] :]
+            return made.unfold(1, CHUNK, EVERY).mean(-1)
 
     def shown(self, looks: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         """Looks [streams, looks, WIDTH] as the net is shown them: each
@@ -181,11 +211,12 @@ class Mind(nn.Module):
         # averaged must not be able to run away.)
         return torch.tanh(self.chunk(torch.cat([x, r, loud.reshape(-1, 3), b], -1)))
 
-    def forward(self, looks: torch.Tensor, state: torch.Tensor | None = None):
+    def forward(self, looks: torch.Tensor, state: torch.Tensor | None = None, before: torch.Tensor | None = None):
         """What it answers after each chunk, [streams, chunks, ANSWERS]
         (before the squashing to 0..1), and what it remembers at the end:
-        [streams, memory + 2 wide] (the memory, and what it has made of the
-        music lately and for longer)."""
+        the memory, and what it has made of the music lately and for
+        longer (and the same of its fingerprint). `before`: see `printed`."""
+        prints = self.printed(looks, before) if self.same is not None else None
         spec, rest, loud, rhythm = self.shown(looks)
         streams, chunks = spec.shape[:2]
         # (The filters may be run at half precision, where the teaching asks
@@ -193,11 +224,12 @@ class Mind(nn.Module):
         # sums over a whole stream need all of it.)
         seen = self.seen(spec, rest, loud, rhythm).reshape(streams, chunks, -1).float()
         with torch.autocast(looks.device.type, enabled=False):
-            return self.remembered(seen, state)
+            return self.remembered(seen, state, prints)
 
-    def remembered(self, seen: torch.Tensor, state: torch.Tensor | None):
+    def remembered(self, seen: torch.Tensor, state: torch.Tensor | None, prints: torch.Tensor | None = None):
         """The answers after each chunk, from what was made of each."""
         wide, held = seen.shape[-1], self.memory.hidden_size
+        marked, late, long = self.print, None, None
         if state is None:
             memory, lately, longer = None, None, None
         else:
@@ -206,12 +238,20 @@ class Mind(nn.Module):
             fresh = (state == 0).all(-1, keepdim=True)
             memory = state[:, :held].contiguous()[None]
             lately = torch.where(fresh, seen[:, 0], state[:, held : held + wide])
-            longer = torch.where(fresh, seen[:, 0], state[:, held + wide :])
+            longer = torch.where(fresh, seen[:, 0], state[:, held + wide : held + 2 * wide])
+            if marked:
+                late = torch.where(fresh, prints[:, 0], state[:, held + 2 * wide : held + 2 * wide + marked])
+                long = torch.where(fresh, prints[:, 0], state[:, held + 2 * wide + marked :])
         lately, longer = slowly(seen, LATELY, lately), slowly(seen, LONGER, longer)
-        seen = torch.cat([seen, seen - longer, lately - longer], -1)
+        parts = [seen, seen - longer, lately - longer]
+        if marked:
+            late, long = slowly(prints, LATELY, late), slowly(prints, LONGER, long)
+            alike = lambda a, b: (a * b).sum(-1, keepdim=True)
+            parts += [prints, prints - long, late - long, alike(prints, long), alike(prints, late), alike(late, long)]
+        seen = torch.cat(parts, -1)
         seen = self.forget(torch.relu(self.against(seen.flatten(0, 1)))).reshape(seen.shape[0], seen.shape[1], -1)
         out, memory = self.memory(seen, memory)
-        state = torch.cat([memory[0], lately[:, -1], longer[:, -1]], -1)
+        state = torch.cat([memory[0], lately[:, -1], longer[:, -1]] + ([late[:, -1], long[:, -1]] if marked else []), -1)
         return self.answer(self.forget(out)), state
 
     def rows(self) -> list[torch.Tensor]:
@@ -225,9 +265,10 @@ class Mind(nn.Module):
         return rows
 
     @classmethod
-    def read(cls, path: str) -> "Mind":
-        """The net whose weights were written to `path`."""
-        net = cls(plain=True)
+    def read(cls, path: str, same: nn.Module | None = None) -> "Mind":
+        """The net whose weights were written to `path` (with the
+        fingerprint net it was taught beside)."""
+        net = cls(plain=True, same=same)
         with open(path, "rb") as f:
             data = f.read()
         assert data[:8] == MAGIC, f"{path}: not a mind"

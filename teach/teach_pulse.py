@@ -1,0 +1,164 @@
+"""Teaches the pulse: a net (net.py) that says, of every look, where in the
+beat and where in the bar the music is, and how fast it goes. It is taught
+on Slakh's pieces, whose beats and bars are known from the MIDI they were
+made from (truth.py writes them out), and on recordings whose beats and
+bars another net marked (marks.py): the first are exact but rendered, the
+second are real music with that net's mistakes.
+
+  python teach/teach_pulse.py --looks ~/buttercandy-teach/looks/music ~/buttercandy-teach/looks/slakh \
+      --shares 2 1 --out ~/buttercandy-teach/nets/pulse-3.bin
+
+The net kept is the one that does best on the pieces kept back from the
+folder named first.
+
+Where in the beat, and in the bar, are each asked for as a point on a
+circle (once round is one beat, or one bar): a net unsure of it answers
+near the middle, so how far out its answer lies says how sure it is. How
+fast is one of `TEMPOS` steps, sixteen to a doubling, from `SLOWEST` beats
+a minute up. Each stretch is played faster or slower than it was written
+(`--paces`), so that every tempo is heard, and pieces in three to the bar,
+which are rare, may be taught on more often than the rest (`--threes`).
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+
+import numpy as np
+import torch
+
+import lessons
+import net as nets
+from looks import A_SECOND
+
+TEMPOS = 40
+SLOWEST = 40.0
+A_DOUBLING = 16
+OUTS = 4 + TEMPOS
+
+
+def step_of(bpm):
+    """Which of the tempo steps so many beats a minute is."""
+    return np.clip(np.round(np.log2(np.maximum(bpm, 1.0) / SLOWEST) * A_DOUBLING), 0, TEMPOS - 1).astype(np.int64)
+
+
+def wanted(pulse: np.ndarray, pace: float):
+    """What the net should answer at each look: the two points on their
+    circles, and the tempo's step; and whether the beat is known there,
+    and the bar."""
+    # (Past a piece's end nothing is known: there the numbers are noughts.)
+    beat = (pulse[:, 0] >= 0) & (pulse[:, 2] > 0)
+    known = np.stack([beat, beat & (pulse[:, 1] >= 0)], 1)
+    turn = 2 * np.pi * pulse[:, :2]
+    points = np.concatenate([np.cos(turn[:, :1]), np.sin(turn[:, :1]), np.cos(turn[:, 1:]), np.sin(turn[:, 1:])], 1)
+    return points.astype(np.float32), step_of(pulse[:, 2] * pace), known
+
+
+def off(out: torch.Tensor, points: torch.Tensor, tempo: torch.Tensor, known: torch.Tensor) -> torch.Tensor:
+    """How far the answers are from what was wanted, where that is known."""
+    beat, bar = known[..., 0], known[..., 1]
+    near = torch.nn.functional.cross_entropy(out[beat][:, 4:], tempo[beat], label_smoothing=0.1)
+    away = (out[..., :4] - points) ** 2
+    return (away[beat][:, :2].mean() + away[bar][:, 2:].mean() if bar.any() else away[beat][:, :2].mean() * 2.0) + 0.5 * near
+
+
+def judged(out: np.ndarray, pulse: np.ndarray, pace: float = 1.0) -> dict:
+    """Of one piece: how far the beat and the bar are from where they are
+    (in beats, in bars; half the looks are nearer than this), how often
+    the bar is told to within a quarter of one, and how often the tempo's
+    step is the right one, or a neighbor of it, or that of half or twice
+    the tempo."""
+    known = (pulse[:, 0] >= 0) & (pulse[:, 2] > 0)
+    if known.sum() < 5 * A_SECOND:
+        return {}
+    out, pulse = out[known], pulse[known]
+    away = lambda x, y, of: np.abs((np.arctan2(y, x) / (2 * np.pi) - of + 0.5) % 1.0 - 0.5)
+    beat = away(out[:, 0], out[:, 1], pulse[:, 0])
+    told = out[:, 4:].argmax(1)
+    apart = np.abs(told - step_of(pulse[:, 2] * pace))
+    found = {
+        "beat": float(np.median(beat)),
+        "beat near": float((beat < 0.15).mean()),
+        "tempo": float((apart <= 1).mean()),
+        "tempo, any": float(((apart <= 1) | (np.abs(apart - A_DOUBLING) <= 1)).mean()),
+    }
+    barred = pulse[:, 1] >= 0
+    if barred.sum() >= 5 * A_SECOND:
+        bar = away(out[barred, 2], out[barred, 3], pulse[barred, 1])
+        found["bar"], found["bar near"] = float(np.median(bar)), float((bar < 0.125).mean())
+    return found
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--looks", nargs="+", required=True, help="folders of .looks files with .pulse beside them")
+    ap.add_argument("--shares", nargs="+", type=float, help="how often to teach on each folder, against the others")
+    ap.add_argument("--rate", type=float, default=2e-3)
+    ap.add_argument("--semis", action="store_true", help="show the net the single notes too")
+    ap.add_argument("--early", action="store_true", help="show the net the new sound of each look's first half too")
+    ap.add_argument("--paces", type=float, nargs=2, default=[0.75, 1.33], help="how much slower and faster a stretch may be played")
+    ap.add_argument("--threes", type=float, default=1.0, help="how many times as often a piece in three to the bar is taught on")
+    ap.add_argument("--further", action="store_true", help="filters reaching twice as far back (25 seconds)")
+    ap.add_argument("--deep", action="store_true", help="the stack of filters twice over")
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--check-looks", default="~/buttercandy-teach/looks/band/pop.looks")
+    ap.add_argument("--steps", type=int, default=6000)
+    ap.add_argument("--stretches", type=int, default=48)
+    ap.add_argument("--seconds", type=float, default=30.0)
+    ap.add_argument("--wide", type=int, default=96)
+    ap.add_argument("--check", type=int, default=500)
+    ap.add_argument("--limit", type=int, default=None)
+    ap.add_argument("--seed", type=int, default=1)
+    args = ap.parse_args()
+
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    rng = np.random.default_rng(args.seed)
+    torch.manual_seed(args.seed)
+    taught, kept = lessons.gathered(args.looks, {"pulse": (4, np.float32)}, args.limit)
+    reach = nets.REACH + ((3, 128),) if args.further else nets.REACH
+    if args.deep:
+        reach = reach + nets.REACH
+    net = nets.Follower(OUTS, args.wide, reach, semis=args.semis, early=args.early).to(device)
+    long = int(args.seconds * A_SECOND)
+    # Music in three is rare: its pieces may be taught on more often.
+    often = []
+    for root, pieces in zip(args.looks, taught):
+        per = [p.known["pulse"][:, 3] for p in pieces]
+        threes = np.array([np.isin(n[n > 0], (3, 6)).mean() > 0.5 if (n > 0).any() else False for n in per])
+        print(f"{root}: {threes.sum()} of {len(pieces)} pieces are in three", flush=True)
+        often.append(np.where(threes, args.threes, 1.0))
+
+    def lesson() -> torch.Tensor:
+        looks, points, tempo, known = [], [], [], []
+        for _ in range(args.stretches):
+            piece = lessons.one_of(taught, rng, args.shares, often)
+            pace = float(np.exp(rng.uniform(*np.log(args.paces)))) if rng.random() < 0.8 else 1.0
+            x, of = lessons.cut(piece, rng, long, pace, bright=int(rng.choice([-1, 0, 0, 1])))
+            p, t, k = wanted(of["pulse"], pace)
+            looks.append(x), points.append(p), tempo.append(t), known.append(k)
+        to = lambda rows: torch.from_numpy(np.stack(rows)).to(device)
+        return off(net(to(looks)), to(points), to(tempo), to(known))
+
+    def check():
+        score, said = None, []
+        for root, pieces in zip(args.looks, kept):
+            found: dict[str, list[float]] = {}
+            for piece in pieces:
+                out = net(torch.from_numpy(piece.looks[: 240 * A_SECOND].copy()).to(device)[None])[0].cpu().numpy()
+                for key, value in judged(out, piece.known["pulse"][: 240 * A_SECOND]).items():
+                    found.setdefault(key, []).append(value)
+            m = {key: float(np.mean(values)) for key, values in found.items()}
+            said.append(
+                f"{os.path.basename(root.rstrip('/'))}: the beat within 0.15 of one {100 * m['beat near']:.0f}%, the bar within an eighth "
+                f"{100 * m.get('bar near', 0):.0f}%, tempo right {100 * m['tempo']:.0f}% (or half or twice: {100 * m['tempo, any']:.0f}%)"
+            )
+            if score is None:
+                score = m["beat near"] + m.get("bar near", 0) + m["tempo"]
+        return score, "kept back, " + "; ".join(said)
+
+    lessons.teach(net, lesson, check, args.steps, args.out, args.check, args.check_looks, args.rate)
+
+
+if __name__ == "__main__":
+    main()

@@ -117,6 +117,8 @@ pub struct Song {
     /// where the beat comes back.
     parts: Vec<(f64, usize)>,
     drops: Vec<f64>,
+    /// How many times the parts were told again from the whole song.
+    grouped: u32,
     /// How many times the beats were written anew from the first.
     revised: u32,
     /// The song's beats and bars as they were found in all of it that
@@ -177,6 +179,10 @@ impl Song {
         self.beats.extend_from_slice(&other.beats[self.beats.len()..]);
         self.held.extend_from_slice(&other.held[self.held.len()..]);
         self.bars.extend_from_slice(&other.bars[self.bars.len()..]);
+        if self.grouped != other.grouped {
+            self.grouped = other.grouped;
+            self.parts.clear();
+        }
         self.parts.extend_from_slice(&other.parts[self.parts.len()..]);
         self.drops.extend_from_slice(&other.drops[self.drops.len()..]);
         if self.mapped != other.mapped {
@@ -307,6 +313,7 @@ impl Surveyor {
         let step = (STEP * rate as f64).round().max(1.0) as u64;
         let mut analysis = Analysis::new();
         analysis.hops = Some(Vec::new());
+        analysis.form = Form::ahead();
         Self {
             analysis,
             tap,
@@ -345,7 +352,7 @@ impl Surveyor {
     /// The file has been heard to its end: write what is found in the
     /// whole of it into `song`.
     pub fn finish(&mut self, song: &mut Song) {
-        self.scribe.finish(song);
+        self.scribe.finish(song, &self.analysis.form);
         song.done = true;
     }
 }
@@ -374,11 +381,18 @@ impl Scribe {
     }
 
     /// The song has been heard to its end: find its beats in the whole
-    /// of it.
-    pub fn finish(&mut self, song: &mut Song) {
+    /// of it, and tell its parts again from all of it (where the form
+    /// told each change it wrote down, and no more).
+    pub fn finish(&mut self, song: &mut Song, form: &Form) {
         self.whole.done();
         self.map_at = f64::MAX;
         self.map(song);
+        if let Some(parts) = form.grouped().filter(|p| p.len() == song.parts.len() + 1) {
+            for (part, which) in song.parts.iter_mut().zip(&parts[1..]) {
+                part.1 = *which;
+            }
+            song.grouped += 1;
+        }
     }
 
     /// Find the song's beats in all of it heard so far.
@@ -426,10 +440,15 @@ impl Scribe {
         if self.hops.is_some() && seconds > KEEP {
             self.hops = None;
         }
-        // A change of part is told a bar and a beat after it happened.
+        // A change of part is told a bar and a beat after it happened; or,
+        // where the form net told it, as long after as the form says.
         if form.changes > self.changes {
             self.changes = form.changes;
-            let began = song.beats.len().checked_sub(1 + TOLD_AFTER).map(|i| song.beats[i]);
+            let began = if form.told_late > 0.0 {
+                Some((now.0 - (form.age + form.told_late) as f64).max(0.0))
+            } else {
+                song.beats.len().checked_sub(1 + TOLD_AFTER).map(|i| song.beats[i])
+            };
             song.parts
                 .push((began.unwrap_or((now.0 - form.age as f64).max(0.0)), form.part));
         }

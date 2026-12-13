@@ -55,6 +55,11 @@ pub struct Moment {
     /// The kick and the snare: how hard each was struck here (0 if it
     /// was not), where it sounded and not where it was told.
     pub hits: [f32; 2],
+    /// The pulse net's word, where the song was heard with one (see
+    /// `grid::Said`): how near a beat it had the music, and how near the
+    /// first beat of a bar.
+    pub on_beat: f32,
+    pub first: f32,
 }
 
 /// A song as it was heard, moment by moment.
@@ -106,6 +111,9 @@ impl Heard {
             }
             m.tuned += if all > 1e-9 { notes / all } else { 0.0 };
         }
+        let said = &hop.said;
+        m.on_beat += said.on_beat(hop.said_for, said.period());
+        m.first += said.bar;
         self.hops += 1.0;
         // Each hit where it sounded: that long before it was told.
         for (v, &hit) in hop.hits.iter().enumerate() {
@@ -126,6 +134,8 @@ impl Heard {
             m.low /= hops;
             m.loud /= hops;
             m.tuned /= hops;
+            m.on_beat /= hops;
+            m.first /= hops;
         }
     }
 
@@ -248,6 +258,34 @@ const TIGHT: f32 = 100.0;
 /// What breaking off a bar and beginning another costs, in bars' worth
 /// of what a first beat usually has over the others.
 const BREAK: f32 = 6.0;
+/// What the pulse net's word counts for, where a song was heard with one
+/// (see `grid::Said`). Where the beats are laid: how near a beat the net
+/// had each moment counts as that much new sound there (the new sound
+/// is 1 as it usually is). Which beat begins the bar: how near a bar's
+/// first beat the net had each beat counts for this much beside the low
+/// end's new sound and the notes changing (each 1). (The tempo it names
+/// is left out: counted at the level nearest it, fewer songs were
+/// counted at their own.)
+const BEAT_WORD: f32 = 2.0;
+const FIRST_WORD: f32 = 1.0;
+/// The share of a run's beats that must have a kick on them, of those
+/// with a kick within two beats, for the kick to be on every beat (four
+/// on the floor, as `feel.rs` has it).
+const FLOOR: f32 = 0.8;
+
+/// What the net's two words count for (a test may try others).
+fn words() -> [f32; 2] {
+    #[cfg(test)]
+    {
+        let tried = |name: &str, usual: f32| std::env::var(name).ok().and_then(|s| s.parse().ok()).unwrap_or(usual);
+        [
+            tried("BUTTERCANDY_WHOLE_BEAT", BEAT_WORD),
+            tried("BUTTERCANDY_WHOLE_FIRST", FIRST_WORD),
+        ]
+    }
+    #[cfg(not(test))]
+    [BEAT_WORD, FIRST_WORD]
+}
 /// Over how many beats either side of a beat the notes sounding are held
 /// against each other, for how much they change at it: two, so that a
 /// chord that swells in behind its beat still changes most at that beat.
@@ -437,6 +475,10 @@ fn tempos(new: &[f32], stretches: &[(usize, usize)]) -> (Vec<f32>, Vec<[f32; 2]>
 /// on recordings (`hit_lag` in real.rs): the hits' curves are moved that
 /// much later, to lie where the beats are laid.
 const HEARD: [usize; 2] = [4, 5];
+
+/// How many moments after a beat sounds the new sound it brings stands
+/// highest, which is where the beats are laid (the grid's `LATE`).
+const SOUNDED: usize = (LATE as f64 * RATE) as usize;
 
 /// A curve moved `by` moments later.
 fn later(mut curve: Vec<f32>, by: usize) -> Vec<f32> {
@@ -656,7 +698,9 @@ fn lay(o: &[f32], period: &[f32]) -> Vec<usize> {
 /// a straight row runs on through. Its tempo is the one at which the
 /// beats laid lie nearest to one row, those that slipped halfway counting
 /// as on it; and of the two rows that leaves, half a beat apart, it is
-/// the one that catches more new sound (`o`) over the whole run.
+/// the one that catches more of what the beats were laid by (`o`: the
+/// new sound, and the pulse net's word on where the beats fall) over the
+/// whole run.
 fn straight(o: &[f32], beats: &[usize], from: usize, to: usize) -> Option<Vec<f64>> {
     let m = beats.len();
     if m < 16 {
@@ -719,9 +763,40 @@ fn bars(moments: &[Moment], curves: &Curves, beats: &[usize], meter: usize) -> V
         return vec![(meter as u8, 0); n];
     }
     let (heavy, turn) = firstness(moments, curves, beats);
+    // (And the pulse net's word on each beat, where it had one: the most
+    // it said about where the beat sounded, which is a little before
+    // where the beat was laid.)
+    let told: Vec<f32> = beats
+        .iter()
+        .map(|&beat| {
+            let at = beat.saturating_sub(SOUNDED);
+            (at.saturating_sub(3)..(at + 4).min(moments.len()))
+                .map(|j| moments[j].first)
+                .fold(0.0, f32::max)
+        })
+        .collect();
     let mean = |v: &[f32]| (v.iter().sum::<f32>() / v.len() as f32).max(1e-9);
-    let (heavy_mean, turn_mean) = (mean(&heavy), mean(&turn));
-    let first: Vec<f32> = (0..n).map(|i| heavy[i] / heavy_mean + turn[i] / turn_mean).collect();
+    let (heavy_mean, turn_mean, told_mean) = (mean(&heavy), mean(&turn), mean(&told));
+    // (Not where the kick falls on nearly every beat, wherever there is
+    // a kick about at all: of such music the net is as often wrong as
+    // right, as the grid has found.)
+    let kick: Vec<bool> = beats
+        .iter()
+        .map(|&beat| near_to(&curves.kick, beat as f32, 2) > 0.0)
+        .collect();
+    let about = (0..n)
+        .filter(|&i| kick[i.saturating_sub(2)..(i + 3).min(n)].contains(&true))
+        .count();
+    let kicked = kick.iter().filter(|&&k| k).count();
+    let floor = kicked > 0 && kicked as f32 >= FLOOR * about as f32;
+    let word = if told_mean > 0.02 && !floor {
+        words()[1] / told_mean
+    } else {
+        0.0
+    };
+    let first: Vec<f32> = (0..n)
+        .map(|i| heavy[i] / heavy_mean + turn[i] / turn_mean + word * told[i])
+        .collect();
     // Which beats begin bars: every `meter`th, from wherever most of what
     // a first beat has falls; a bar cut short or run long costs `BREAK`.
     let slip = BREAK * 2.0;
@@ -869,7 +944,14 @@ fn find(moments: &[Moment]) -> Option<Found> {
             if usual > 1e-6 { curves.new[i] / usual } else { 0.0 }
         })
         .collect();
-    let mut pulses = lay(&o, &period);
+    // The beats are laid by the new sound and by the pulse net's word on
+    // where the beats fall, where the song was heard with one: how near
+    // a beat it had each moment, moved to where a beat's new sound
+    // stands highest.
+    let said = later(moments.iter().map(|m| m.on_beat).collect(), SOUNDED);
+    let [word, _] = words();
+    let by: Vec<f32> = o.iter().zip(&said).map(|(o, said)| o + word * said).collect();
+    let mut pulses = lay(&by, &period);
     // A pulse that is three of something (the music's notes fall a third
     // and two thirds of the way along it, and none halfway) is no level
     // of the music's: it is laid again at two of them.
@@ -886,7 +968,7 @@ fn find(moments: &[Moment]) -> Option<Found> {
         }
     }
     if dotted {
-        pulses = lay(&o, &period);
+        pulses = lay(&by, &period);
     }
     // From the pulses of each run, the level its beat is counted at.
     let mut meters = vec![4usize; n];
@@ -905,12 +987,12 @@ fn find(moments: &[Moment]) -> Option<Found> {
             *m = meter;
         }
     }
-    let laid = if moved { lay(&o, &period) } else { pulses };
+    let laid = if moved { lay(&by, &period) } else { pulses };
     // Where a run was made to a click, its beats are a straight row.
     let (mut all, mut exact) = (Vec::with_capacity(laid.len()), Vec::with_capacity(laid.len()));
     for &(_, _, from, to) in &runs {
         let own = within(&laid, from, to);
-        match straight(&o, &own, from, to) {
+        match straight(&by, &own, from, to) {
             Some(row) => {
                 all.extend(row.iter().map(|&t| (t.round() as usize).min(n - 1)));
                 exact.extend(row.into_iter().map(Some));
@@ -1197,6 +1279,8 @@ mod tests {
             classes: [0.0; 12],
             hits: [0.0; 2],
             live: true,
+            said: Default::default(),
+            said_for: 0.0,
         };
         // A snare told 0.5 s in: it sounded `WAITS[1]` before that.
         for hop in 0..200 {

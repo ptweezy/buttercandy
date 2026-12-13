@@ -363,6 +363,9 @@ fn replay(told: &[Told]) -> (Vec<judge::Frame>, Grid) {
         .map(|(i, hop)| {
             grid.tell(hop, PACE as f32);
             let hits = [hop.kick, hop.snare, hop.hat, hop.note].map(|h| h.is_some());
+            if let Some(said) = &hop.form {
+                form.advise(said, hop.live);
+            }
             form.update(
                 &hop.level,
                 &hop.flux,
@@ -403,11 +406,11 @@ fn all_told<T: Sync>(name: &str, pieces: &[T], audio: impl Fn(&T) -> Vec<f32> + 
         // (Kept with other numbers to a hop, it is of another analyzer.)
         let each = words.next().unwrap_or(0.0) as usize;
         let mut all = Vec::new();
-        while let Some(hops) = words.next().filter(|_| each > 0) {
+        while let Some(hops) = words.next().filter(|_| each == Told::NUMBERS) {
             let numbers: Vec<f32> = words.by_ref().take(each * hops as usize).collect();
             all.push(numbers.chunks_exact(each).map(Told::of).collect());
         }
-        if [Told::NUMBERS, Told::FEWER].contains(&each) && all.len() == pieces.len() {
+        if each == Told::NUMBERS && all.len() == pieces.len() {
             return all;
         }
     }
@@ -456,11 +459,14 @@ fn kept(truth: &Truth, told: &[Told]) -> Kept {
 /// A song written down from what was told of it hop by hop, as a file is
 /// when it is loaded (survey.rs).
 fn surveyed(told: &[Told]) -> Song {
-    let (mut grid, mut form, mut scribe) = (Grid::new(), Form::new(), Scribe::new());
+    let (mut grid, mut form, mut scribe) = (Grid::new(), Form::ahead(), Scribe::new());
     let mut song = Song::new(1);
     for (i, hop) in told.iter().enumerate() {
         grid.tell(hop, PACE as f32);
         let hits = [hop.kick, hop.snare, hop.hat, hop.note].map(|h| h.is_some());
+        if let Some(said) = &hop.form {
+            form.advise(said, hop.live);
+        }
         form.update(
             &hop.level,
             &hop.flux,
@@ -473,7 +479,7 @@ fn surveyed(told: &[Told]) -> Song {
         scribe.keep(hop.hop());
         scribe.look((i + 1) as f64 * PACE, &grid, &form, &mut song);
     }
-    scribe.finish(&mut song);
+    scribe.finish(&mut song, &form);
     song
 }
 
@@ -726,12 +732,18 @@ fn real_songs() {
     let ahead = |f: &dyn Fn(&judge::Parts) -> f64| scores.iter().map(|s| f(&s.3.1)).sum::<f64>() / n;
     println!(
         "known ahead (a file, heard through when it is loaded): of the beats in a song's first ten seconds {:.0}% are counted (F), where hearing it as it plays counts {:.0}%; \
-         of its changes of part {:.0}% are told within 3 s either side, of those told {:.0}% are changes, told {:+.1} s after",
+         of its changes of part {:.0}% are told within 3 s either side, of those told {:.0}% are changes (F {:.1}), told {:+.1} s after; \
+         every two moments of one part told as one {:.0}%, of those told as one {:.0}% are (F {:.1}); {:.1} parts told",
         100.0 * scores.iter().map(|s| s.3.3).sum::<f64>() / n,
         100.0 * scores.iter().map(|s| s.3.2).sum::<f64>() / n,
         100.0 * ahead(&|p| p.changes_f().0),
         100.0 * ahead(&|p| p.changes_f().1),
+        100.0 * ahead(&|p| p.changes_f().2),
         ahead(&|p| p.late),
+        100.0 * ahead(&|p| p.same.1),
+        100.0 * ahead(&|p| p.same.0),
+        100.0 * ahead(&|p| p.same_f()),
+        ahead(&|p| p.told as f64),
     );
     let mean = |f: &dyn Fn(&judge::Parts) -> f64| scores.iter().map(|s| f(&s.1)).sum::<f64>() / n;
     println!(
@@ -801,6 +813,116 @@ fn real_songs() {
 /// Whether a grid told a song's first minute backwards counts the beats
 /// a grid told it forwards does: how far apart the two have each beat of
 /// the song's 20th to 45th second.
+/// A chord as people mark one ("Ab:min", "G:7/3", "N"): its root and
+/// whether it is minor, where it is a major or a minor chord (sevenths
+/// and the like by their triad); `None` for no chord and for the rest
+/// (diminished, augmented, suspended).
+fn marked_chord(label: &str) -> Option<(u8, bool)> {
+    let (root, kind) = label.split_once(':').unwrap_or((label, ""));
+    let root = root.split('/').next()?;
+    let step = match root.chars().next()? {
+        'C' => 0,
+        'D' => 2,
+        'E' => 4,
+        'F' => 5,
+        'G' => 7,
+        'A' => 9,
+        'B' => 11,
+        _ => return None,
+    };
+    let (sharps, flats) = (root.matches('#').count() as i32, root.matches('b').count() as i32);
+    let pitch = (step + sharps - flats).rem_euclid(12) as u8;
+    let kind = kind.split('/').next()?;
+    if kind.starts_with("min") {
+        Some((pitch, true))
+    } else if kind.is_empty() || kind.starts_with("maj") || kind.starts_with(|c: char| c.is_ascii_digit()) {
+        Some((pitch, false))
+    } else {
+        None
+    }
+}
+
+/// A marked chord: from when to when, and its root and whether it is
+/// minor (nothing where no chord is marked).
+type MarkedChord = (f64, f64, Option<(u8, bool)>);
+
+/// The chords of the RWC popular songs, as the app hears them playing:
+/// the share of the time in which the chord shown is the one people
+/// marked (the RWC Music Database's chord annotations, after Cho and
+/// Bello), and in which its root is. Counted where the marked chord is a
+/// major or a minor one, and not in its first 0.3 s, before it can be
+/// told.
+#[test]
+#[ignore = "needs the recordings; prints a table"]
+fn real_chords() {
+    let held = std::env::var("BUTTERCANDY_HELD").is_ok() as usize;
+    let pieces = rwc();
+    if pieces.is_empty() {
+        println!("rwc-p: not there (looked in {})", root().display());
+        return;
+    }
+    let marks = root().join("rwc-annotations/01_annotations_preprocessed/chords/RWC-P");
+    let work: Vec<_> = pieces
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| i % 2 == held)
+        .map(|(_, w)| w)
+        .collect();
+    let scores = each(&work, |(name, audio, _)| {
+        let text = std::fs::read_to_string(marks.join(format!("{name}.csv"))).unwrap_or_default();
+        let chords: Vec<MarkedChord> = text
+            .lines()
+            .skip(1)
+            .filter_map(|line| {
+                let mut cells = line.split(';');
+                let (from, to) = (cells.next()?.parse().ok()?, cells.next()?.parse().ok()?);
+                Some((from, to, marked_chord(cells.next()?.trim())))
+            })
+            .collect();
+        let audio = player::decode(audio, RATE).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let tap = Tap::new();
+        let mut a = Analysis::new();
+        let (mut right, mut root_right, mut all) = (0usize, 0usize, 0usize);
+        // (How often the chord told changes, against how often the
+        // marked one does: a chord that flickers is no use to a picture.)
+        let (mut told, mut last) = (0usize, a.chords.chord);
+        let marked = chords.windows(2).filter(|w| w[0].2 != w[1].2).count();
+        let minutes = audio.len() as f64 / (2.0 * RATE as f64 * 60.0);
+        for (n, chunk) in audio.chunks(2 * RATE as usize / 100).enumerate() {
+            tap.push_interleaved(chunk, 2);
+            a.update(Some(&tap), 0.01);
+            told += (a.chords.chord != last) as usize;
+            last = a.chords.chord;
+            let t = (n + 1) as f64 * 0.01;
+            let i = chords.partition_point(|c| c.0 <= t);
+            let Some(&(from, to, Some((pitch, minor)))) = i.checked_sub(1).and_then(|i| chords.get(i)) else {
+                continue;
+            };
+            if t < to && t - from > 0.3 {
+                all += 1;
+                right += (a.chords.chord.root == pitch && a.chords.chord.minor == minor) as usize;
+                root_right += (a.chords.chord.root == pitch) as usize;
+            }
+        }
+        (
+            right as f64 / all.max(1) as f64,
+            root_right as f64 / all.max(1) as f64,
+            told as f64 / minutes,
+            marked as f64 / minutes,
+        )
+    });
+    let n = scores.len() as f64;
+    println!(
+        "rwc-p, {} songs ({}): the chord right {:.1}% of the time, its root {:.1}%; {:.0} changes of chord told a minute where {:.0} are marked",
+        scores.len(),
+        if held == 1 { "held" } else { "chosen" },
+        100.0 * scores.iter().map(|s| s.0).sum::<f64>() / n,
+        100.0 * scores.iter().map(|s| s.1).sum::<f64>() / n,
+        scores.iter().map(|s| s.2).sum::<f64>() / n,
+        scores.iter().map(|s| s.3).sum::<f64>() / n
+    );
+}
+
 #[test]
 #[ignore = "a measurement, on recordings that are not in the repository"]
 fn back_evidence() {
@@ -2270,7 +2392,8 @@ fn hit_lag() {
 /// by the tracker as it is given out (`final0`, which was taught on these
 /// very recordings, so it is the most there is to be had), and by the
 /// ones each taught without the piece it is asked of (`folds`, the fair
-/// one).
+/// one). `BUTTERCANDY_YARDSTICK` names other runs kept there instead
+/// (`live`, the same makers' tracker that hears as the music plays).
 #[test]
 #[ignore = "needs the recordings and the yardstick's beats; prints a table"]
 fn yardstick() {
@@ -2298,7 +2421,8 @@ fn yardstick() {
             ));
         }
     }
-    for way in ["final0", "folds"] {
+    let ways = std::env::var("BUTTERCANDY_YARDSTICK").unwrap_or_else(|_| "final0,folds".to_owned());
+    for way in ways.split(',') {
         let scores: Vec<Option<Whole>> = pieces
             .iter()
             .map(|(_, name, (beats, firsts, meter))| {
@@ -2370,6 +2494,96 @@ fn yardstick() {
             );
         }
     }
+}
+
+/// A yardstick for the form: the parts the All-In-One analyzer found in
+/// the RWC songs (kept under `_yardstick`, and no part of this program:
+/// a line for each, from and to in seconds and what it called it), scored
+/// as `real_songs` scores the parts this program tells of a file it has
+/// heard through. Its changes are every boundary it marks: it names parts
+/// more coarsely than the markings do, a verse where they have verse A and
+/// verse B, and marks the boundary between the two all the same. Two
+/// moments are of one part where it gives them one name, so they are less
+/// often one as marked.
+#[test]
+#[ignore = "needs the recordings and the yardstick's parts; prints a line"]
+fn yardstick_parts() {
+    let held = std::env::var("BUTTERCANDY_HELD").is_ok() as usize;
+    let dir = root().join("_yardstick/allin1/parts");
+    let mut scores = Vec::new();
+    for (_, (name, _, marks)) in rwc().iter().enumerate().filter(|(i, _)| i % 2 == held) {
+        let Ok(text) = std::fs::read_to_string(dir.join(format!("{name}.parts"))) else {
+            continue;
+        };
+        let found: Vec<(f64, f64, &str)> = text
+            .lines()
+            .filter_map(|line| {
+                let mut words = line.split_whitespace();
+                Some((words.next()?.parse().ok()?, words.next()?.parse().ok()?, words.next()?))
+            })
+            .collect();
+        let seconds = found.last().map_or(0.0, |f| f.1);
+        // (Where the music begins and ends is no part, and no change.)
+        let found: Vec<(f64, f64, &str)> = found.into_iter().filter(|f| !matches!(f.2, "start" | "end")).collect();
+        let mut names: Vec<&str> = found.iter().map(|f| f.2).collect();
+        names.sort_unstable();
+        names.dedup();
+        // The part at every tenth of a second, as frames tell it: by its
+        // name, or (`each`) every stretch it marks a part of its own.
+        let frames = |each: bool| -> Vec<judge::Frame> {
+            (0..(seconds * 10.0) as usize)
+                .map(|i| {
+                    let t = i as f64 / 10.0;
+                    let at = found.partition_point(|f| f.0 <= t).saturating_sub(1);
+                    judge::Frame {
+                        t,
+                        tempo: 0.0,
+                        lock: 0.0,
+                        beats: 0.0,
+                        first: 0,
+                        meter: 4,
+                        chord: (0, false),
+                        key: (0, false),
+                        part: if each {
+                            at
+                        } else {
+                            names.iter().position(|n| *n == found[at].2).unwrap_or(0)
+                        },
+                        drops: 0.0,
+                        build: 0.0,
+                    }
+                })
+                .collect()
+        };
+        let sections = marked_sections(&std::fs::read_to_string(&marks[1]).unwrap_or_default());
+        let changes = judge::parts_told_by(&sections, seconds, &frames(true), (-3.0, 3.0));
+        let named = judge::parts_told_by(&sections, seconds, &frames(false), (-3.0, 3.0));
+        scores.push(judge::Parts {
+            same: named.same,
+            told: named.told,
+            ..changes
+        });
+    }
+    let n = scores.len().max(1) as f64;
+    let mean = |f: &dyn Fn(&judge::Parts) -> f64| scores.iter().map(f).sum::<f64>() / n;
+    println!(
+        "all-in-one, {} songs, a song on average: of its changes of part {:.0}% told within 3 s either side, of those told {:.0}% are changes (F {:.1}), told {:+.1} s after; \
+         every two moments of one part told as one {:.0}%, of those told as one {:.0}% are (F {:.1}); {:.1} parts told where {:.1} are marked, {:.1} changes told where {:.1} are; by chance {:.1} changes found, not {:.1}",
+        scores.len(),
+        100.0 * mean(&|p| p.changes_f().0),
+        100.0 * mean(&|p| p.changes_f().1),
+        100.0 * mean(&|p| p.changes_f().2),
+        mean(&|p| p.late),
+        100.0 * mean(&|p| p.same.1),
+        100.0 * mean(&|p| p.same.0),
+        100.0 * mean(&|p| p.same_f()),
+        mean(&|p| p.told as f64),
+        mean(&|p| p.there as f64),
+        mean(&|p| (p.found + p.stray) as f64),
+        mean(&|p| p.changes as f64),
+        mean(&|p| p.by_chance),
+        mean(&|p| p.found as f64),
+    );
 }
 
 #[test]

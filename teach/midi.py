@@ -1,5 +1,6 @@
-"""Reads a MIDI file's notes: enough of the format for the sets the nets are
-taught on (their drum hits and notes are written down as MIDI)."""
+"""Reads a MIDI file's notes, and where its beats and bars fall: enough of
+the format for the sets the nets are taught on (their drum hits and notes
+are written down as MIDI)."""
 
 from __future__ import annotations
 
@@ -31,8 +32,11 @@ def _number(data: bytes, at: int) -> tuple[int, int]:
             return value, at
 
 
-def notes(path: str) -> list[Note]:
-    """Every note of the file, in the order they are struck."""
+def _read(path: str) -> tuple[int, list[tuple[int, int, tuple]]]:
+    """How many ticks the file counts to a quarter note, and its events in
+    order of time, as (ticks, kind, ...): 0 a tempo (microseconds to a
+    quarter), 1 a note let go, 2 a note struck, 3 a time signature (so
+    many of which note to the bar)."""
     with open(path, "rb") as f:
         data = f.read()
     if data[:4] != b"MThd":
@@ -61,6 +65,8 @@ def notes(path: str) -> list[Note]:
                 size, at = _number(data, at + 1)
                 if kind == 0x51:
                     events.append((ticks, 0, (int.from_bytes(data[at : at + 3], "big"),)))
+                elif kind == 0x58:
+                    events.append((ticks, 3, (data[at], 1 << data[at + 1])))
                 at += size
             elif status in (0xF0, 0xF7):
                 size, at = _number(data, at)
@@ -75,6 +81,12 @@ def notes(path: str) -> list[Note]:
                 at += size
         at = end
     events.sort(key=lambda e: (e[0], e[1]))
+    return division, events
+
+
+def notes(path: str) -> list[Note]:
+    """Every note of the file, in the order they are struck."""
+    division, events = _read(path)
     out: list[Note] = []
     sounding: dict[tuple[int, int, int], Note] = {}
     seconds, last, beat = 0.0, 0, 500_000
@@ -88,8 +100,41 @@ def notes(path: str) -> list[Note]:
             note = Note(seconds, seconds, pitch, hard, channel, track)
             sounding[(track, channel, pitch)] = note
             out.append(note)
-        elif (note := sounding.pop(rest, None)) is not None:
+        elif kind == 1 and (note := sounding.pop(rest, None)) is not None:
             note.off = seconds
     for note in sounding.values():
         note.off = max(note.off, seconds)
+    return out
+
+
+def beats(path: str) -> list[tuple[float, int, int]]:
+    """Where the file's beats fall, by the tempos and time signatures
+    written in it: for each, when (seconds), which beat of its bar it is
+    (0 for the first) and how many beats its bar has. A bar of six, nine
+    or twelve eighths is counted in beats of three of them, as it is felt;
+    a new time signature begins a bar."""
+    division, events = _read(path)
+    if not events:
+        return []
+    end = events[-1][0]
+    signs = [(ticks, rest) for ticks, kind, rest in events if kind == 3]
+    if not signs or signs[0][0] > 0:
+        signs.insert(0, (0, (4, 4)))
+    at: list[tuple[float, int, int]] = []
+    for (start, (many, of)), until in zip(signs, [s[0] for s in signs[1:]] + [end + 1]):
+        step, count = division * 4.0 / of, many
+        if of == 8 and many >= 6 and many % 3 == 0:
+            step, count = 3 * step, many // 3
+        n = 0
+        while start + n * step < until:
+            at.append((start + n * step, n % count, count))
+            n += 1
+    # (Ticks to seconds: by the tempos up to each.)
+    tempos = [(0, 500_000)] + [(ticks, rest[0]) for ticks, kind, rest in events if kind == 0]
+    out, seconds, i = [], 0.0, 0
+    for ticks, beat, count in at:
+        while i + 1 < len(tempos) and tempos[i + 1][0] <= ticks:
+            seconds += (tempos[i + 1][0] - tempos[i][0]) * tempos[i][1] / division / 1e6
+            i += 1
+        out.append((seconds + (ticks - tempos[i][0]) * tempos[i][1] / division / 1e6, beat, count))
     return out

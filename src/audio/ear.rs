@@ -11,9 +11,12 @@ use super::harmony::Chord;
 use super::mind::WHO;
 
 /// What may come next: the music lifts, or goes over to another part.
-/// (The mind is also asked whether the music is about to fall away, and
-/// cannot tell: measured, it says so before next to none of the falls,
-/// so that is not shown.)
+/// The first is the mind's word. The second is the form net's, which says
+/// it more surely than the mind does (measured against the changes people
+/// marked in songs neither was taught on), and the mind's where there is
+/// no form net. (The mind is also asked whether the music is about to
+/// fall away, and cannot tell: measured, it says so before next to none
+/// of the falls, so that is not shown.)
 pub const NEXT: [&str; 2] = ["Lift", "New part"];
 
 /// The kinds of instrument the readout names, of `mind::WHO`: those the
@@ -22,6 +25,9 @@ pub const NEXT: [&str; 2] = ["Lift", "New part"];
 /// than where they do not, and a synth seldom but rightly; guitar and
 /// keys it says of nearly everything, and winds it mostly misses.
 pub const SHOWN: [usize; 4] = [0, 1, 4, 6];
+
+/// How sure the form must be of the kind of part to name it.
+const KIND_SURE: f32 = 0.6;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Ear {
@@ -35,8 +41,12 @@ pub struct Ear {
     /// opinion; and how sure it is that the song ends within ten seconds.
     pub through: Option<f32>,
     pub ending: f32,
+    /// How like the song so far the music is just now, 0..1, by the
+    /// song's fingerprint (it falls when other music takes over).
+    pub same: Option<f32>,
     /// How sure the mind is that within a few seconds the music lifts,
-    /// and that it goes over to another part.
+    /// and how sure the form net is (or, without one, the mind) that it
+    /// goes over to another part.
     pub next: [f32; 2],
     /// Which part of the song is playing, counted from 0 as the parts were
     /// first heard, and for how many seconds it has been playing; how much
@@ -44,6 +54,10 @@ pub struct Ear {
     pub part: usize,
     pub part_for: f32,
     pub build: f32,
+    /// Which kind of part it is, as the form net has it (one of
+    /// `form::KIND`, 0 for none), and how sure of that, 0..1.
+    pub kind: usize,
+    pub kind_sure: f32,
     /// Beats a minute, beats to the bar, which beat of the bar it is, and
     /// how firmly the grid has hold of the music, 0..1.
     pub tempo: f32,
@@ -59,8 +73,10 @@ pub struct Ear {
     /// How full the sound has been lately, 0..1.
     pub energy: f32,
     /// How sure the mind is that each kind of instrument is playing
-    /// (`mind::WHO`), 0..1, evened out over a few seconds.
+    /// (`mind::WHO`), 0..1, evened out over a few seconds; and how sure
+    /// the who net is that somebody sings (who.rs).
     pub playing: [f32; WHO.len()],
+    pub singing: f32,
 }
 
 impl Ear {
@@ -72,10 +88,20 @@ impl Ear {
             song_for: a.form.song_for,
             through: mind.map(|m| m.through()),
             ending: mind.map_or(0.0, |m| m.ending()),
-            next: mind.map_or([0.0; 2], |m| [m.next()[0], m.next()[2]]),
+            same: mind.map(|m| m.alike()),
+            next: [
+                mind.map_or(0.0, |m| m.next()[0]),
+                if a.form.advised() {
+                    a.form.coming
+                } else {
+                    mind.map_or(0.0, |m| m.next()[2])
+                },
+            ],
             part: a.form.part,
             part_for: a.form.part_for,
             build: a.form.build,
+            kind: a.form.kind,
+            kind_sure: a.form.kind_sure,
             tempo: a.grid.tempo,
             meter: a.grid.meter(),
             beat: a.grid.beat_of_bar as usize,
@@ -86,13 +112,20 @@ impl Ear {
             feel: a.feel.kind(a.grid.lock),
             energy: a.energy,
             playing: a.playing,
+            singing: a.singing,
         }
     }
 
     /// The part by its letter: A for the first heard, B for the next.
+    /// And the kind of part it is, where the form is fairly sure of it
+    /// (measured on songs the form net was never taught on, it is then
+    /// right about three times in four, and sure that much half the time).
     pub fn part_name(&self) -> String {
         let letter = (b'A' + (self.part % 26) as u8) as char;
-        letter.to_string()
+        match super::form::KIND.get(self.kind) {
+            Some(kind) if self.kind > 0 && self.kind_sure >= KIND_SURE => format!("{letter}  ·  {kind}"),
+            _ => letter.to_string(),
+        }
     }
 
     /// The key in words: "A minor".
@@ -129,6 +162,16 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(ear.part_name(), "C");
+        // The kind of part, where the form is fairly sure of it.
+        let chorus = |sure| {
+            Ear {
+                kind: 3,
+                kind_sure: sure,
+                ..ear
+            }
+            .part_name()
+        };
+        assert_eq!((chorus(0.8).as_str(), chorus(0.5).as_str()), ("C  ·  Chorus", "C"));
         assert_eq!(ear.key_name(), "A minor");
         assert_eq!(ear.meter_name(), "3/4");
         assert_eq!(clock(102.7), "1:42");
@@ -143,5 +186,6 @@ mod tests {
         assert_eq!(ear.through, None);
         assert_eq!(ear.next, [0.0; 2]);
         assert_eq!(ear.playing, [0.0; WHO.len()]);
+        assert_eq!(ear.singing, 0.0);
     }
 }

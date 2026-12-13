@@ -27,14 +27,187 @@
 //! sound after a silence, or where the music plainly becomes other music),
 //! and its parts are numbered from the first again.
 //!
-//! None of this is sure. On a hundred pop songs whose sections people
-//! marked, about six in ten of the changes told are a marked section's
-//! beginning (four in ten would be by chance), and two moments told as
-//! the same part are the same marked section twice as often as chance
-//! would have it. What is told is that the sound changed and stayed
-//! changed, which is what a picture wants to know.
+//! Where there is a form net (net.rs, `form.bin`), it tells changes of
+//! part as well. It was taught on recordings whose parts another net
+//! marked, one that hears a whole song at once (`teach/teach_form.py`).
+//! A net that follows the music as it plays cannot know that a part has
+//! ended before it has heard some of the next, so at each look (twenty a
+//! second) it says how long ago the song last went over to another part;
+//! what the looks since had of one moment is added up, and where that
+//! crests, the change was, unless the music since sounds as the part did.
+//! It also names the kind of part (a verse, a chorus...) and guesses how
+//! soon the next change comes. A part heard before is then known again by
+//! its sound: how loud each band is against the others and which notes of
+//! the scale sound, each held against the song on the whole. Of a song
+//! heard through before it plays (survey.rs), the parts are told again
+//! from all of it at its end, its stretches gathered into parts at once.
+//!
+//! None of this is sure. On the hundred songs of the RWC Music Database
+//! (Popular Music), whose sections the AIST Annotation marks, none of them
+//! taught on, the form with its net finds about three in four of the
+//! changes from one section to another as the music plays, some three
+//! seconds late, where without it it found four in ten; about two in three
+//! of the changes it tells are a marked one (as many told at other moments
+//! would be a little over one in three). Two moments told as the same part
+//! are the same marked section about half the time as the music plays, and
+//! two times in three once a whole file is known, where one in six would be
+//! by chance. What is told is that the sound changed and stayed changed,
+//! which is what a picture wants to know.
 
 use super::analysis::AGE_CAP;
+use super::net::Follower;
+
+/// The form net's answers at a look (`teach/teach_form.py`): how likely
+/// it is that the song last went over to another part each of `SINCE`
+/// half-second steps ago, or longer ago than those; that it next will
+/// within one, two, four, eight and sixteen seconds, or later; that this
+/// is each kind of part; and `LIKE` numbers that are alike for moments
+/// of one kind of part of a song.
+pub const SINCE: usize = 16;
+pub const SOONS: usize = 6;
+pub const KINDS: usize = 8;
+pub const LIKE: usize = 12;
+/// What the kinds of part are called. (The first is none: before the
+/// music and after it.)
+pub const KIND: [&str; KINDS] = [
+    "",
+    "Intro",
+    "Verse",
+    "Chorus",
+    "Bridge",
+    "Instrumental",
+    "Break",
+    "Outro",
+];
+/// How many looks a step ago is, and how many looks back the net may say
+/// a change was.
+const STEP: usize = 10;
+const SPAN: usize = SINCE * STEP;
+/// A second, in looks.
+const A_SECOND: f32 = 20.0;
+/// How many looks on a moment is weighed up: what each of them had of a
+/// change of part there, on average. And how many looks either side it
+/// must be the likeliest of, which is how many more it is told after.
+const HEARD: usize = 60;
+const WAIT: usize = 10;
+/// The same of a song that is heard through before it is played
+/// (survey.rs): there is no hurry, and the longer it is heard on, the
+/// surer.
+const HEARD_AHEAD: usize = 120;
+/// How likely a change must have been held, on average.
+const SURE: f32 = 0.12;
+/// The fewest looks from one change to the next.
+const LOOKS_APART: usize = 120;
+/// What a part is known again by: how loud each of the five bands is
+/// against the others (in bels, counted for `BANDS` of what the notes
+/// are), which notes of the scale sound, and the net's own numbers
+/// (counted for `OWN`). Each look's are held against what the song has
+/// been like on the whole: a part is told by what sets it apart.
+const SHAPE: usize = 5 + 12 + LIKE;
+const BANDS: f32 = 0.5;
+const OWN: f32 = 0.0;
+/// How alike (the cosine, each against the song on the whole) a new
+/// part's first looks must be to a part heard before, to be that part.
+const ALIKE_SAID: f32 = 0.5;
+/// The net counts bars too, and may tell a change where a part has
+/// played as long as parts mostly do. Where the music then goes on this
+/// like the part so far (the cosine again), there is none.
+const STILL: f32 = 0.9;
+/// How many looks of a part must have been heard for that to be known.
+const STILL_KNOWN: f32 = 40.0;
+/// Once the whole of a song is known (a file heard through), its parts
+/// are told again from all of it: the stretches between its changes are
+/// gathered, the two likest groups at a time (each group by what its
+/// stretches sounded like on the whole), while those are this alike.
+/// Two stretches side by side are never one part: there was a change
+/// between them.
+const GROUPED: f32 = 0.7;
+/// How fast what is shown of the net's guesses follows them: the share
+/// of the way it goes at each look.
+const EASE: f32 = 0.2;
+
+/// The form net's word at a look.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Said {
+    pub ago: [f32; SINCE + 1],
+    pub soon: [f32; SOONS],
+    pub kind: [f32; KINDS],
+    pub like: [f32; LIKE],
+}
+
+impl Said {
+    /// How many numbers it is.
+    pub const NUMBERS: usize = SINCE + 1 + SOONS + KINDS + LIKE;
+
+    /// From the net's answers: each group as how likely each of its
+    /// answers is, and the last numbers at unit length.
+    pub fn of(answers: &[f32]) -> Self {
+        fn likely<const N: usize>(of: &[f32]) -> [f32; N] {
+            let most = of.iter().cloned().fold(f32::MIN, f32::max);
+            let all: f32 = of.iter().map(|x| (x - most).exp()).sum();
+            std::array::from_fn(|i| (of[i] - most).exp() / all)
+        }
+        debug_assert_eq!(answers.len(), Self::NUMBERS);
+        let (ago, rest) = answers.split_at(SINCE + 1);
+        let (soon, rest) = rest.split_at(SOONS);
+        let (kind, like) = rest.split_at(KINDS);
+        let long = like.iter().map(|x| x * x).sum::<f32>().sqrt().max(1e-9);
+        Self {
+            ago: likely(ago),
+            soon: likely(soon),
+            kind: likely(kind),
+            like: std::array::from_fn(|i| like[i] / long),
+        }
+    }
+
+    /// As numbers, and from them.
+    #[cfg(test)]
+    pub fn numbers(&self) -> [f32; Self::NUMBERS] {
+        let mut out = [0.0; Self::NUMBERS];
+        let all = self.ago.iter().chain(&self.soon).chain(&self.kind).chain(&self.like);
+        for (o, n) in out.iter_mut().zip(all) {
+            *o = *n;
+        }
+        out
+    }
+
+    #[cfg(test)]
+    pub fn from(n: &[f32]) -> Self {
+        let (ago, rest) = n.split_at(SINCE + 1);
+        let (soon, rest) = rest.split_at(SOONS);
+        let (kind, like) = rest.split_at(KINDS);
+        Self {
+            ago: std::array::from_fn(|i| ago[i]),
+            soon: std::array::from_fn(|i| soon[i]),
+            kind: std::array::from_fn(|i| kind[i]),
+            like: std::array::from_fn(|i| like[i]),
+        }
+    }
+}
+
+/// The form net as it was taught (`form.bin`, written by
+/// `teach/teach_form.py`).
+pub fn net() -> Option<Follower> {
+    // (A test may do without it, or name another to try.)
+    #[cfg(test)]
+    match std::env::var("BUTTERCANDY_FORM").ok().as_deref() {
+        Some("0") => return None,
+        Some(path) => {
+            return Some(Follower::read(&std::fs::read(path).expect("BUTTERCANDY_FORM names a file")).expect("a net"));
+        }
+        None => {}
+    }
+    Some(Follower::read(include_bytes!("form.bin")).expect("form.bin is no net"))
+}
+
+/// A number a test may set by name, to try another.
+fn set(_name: &str, as_built: f32) -> f32 {
+    #[cfg(test)]
+    if let Some(tried) = std::env::var(_name).ok().and_then(|v| v.parse().ok()) {
+        return tried;
+    }
+    as_built
+}
 
 /// The numbers a beat is summed up as: five bands' loudness, five bands'
 /// new sound, four voices' hits, twelve notes of the scale.
@@ -95,6 +268,18 @@ pub struct Form {
     /// seconds (as far as it goes: for whoever puts it in words).
     pub song_for: f32,
     pub part_for: f32,
+    /// Which kind of part this is, as the form net has it (one of `KIND`;
+    /// 0 where it is not known, or there is no net), and how sure, 0..1.
+    pub kind: usize,
+    pub kind_sure: f32,
+    /// How likely the song is to go over to another part within the next
+    /// four seconds, 0..1: the net's guess (nothing with no net, see
+    /// `advised`).
+    pub coming: f32,
+    /// How long after it happened the last change of part was told, in
+    /// seconds (0 where the net did not tell it: then it was a bar and a
+    /// beat).
+    pub told_late: f32,
     /// The beat under way: which it is, its sums so far, and over how
     /// many hops of sound.
     beat: i64,
@@ -123,6 +308,51 @@ pub struct Form {
     kicked: f32,
     entry: Option<f64>,
     clock: f64,
+    /// Whether the form net has had its say (the changes are then its to
+    /// tell), whether it is not to be listened to (a test may say so), and
+    /// the numbers that weigh its word.
+    advised: bool,
+    deaf: bool,
+    both: bool,
+    stands: f32,
+    heard: usize,
+    sure: f32,
+    alike: f32,
+    /// Of each of the last `SPAN` looks, the newest at `at`: what the
+    /// looks since have had of a change of part there, summed; and what
+    /// the net said of that look itself.
+    turned: [f32; SPAN],
+    shown: [[f32; SHAPE]; SPAN],
+    kinds: [[f32; KINDS]; SPAN],
+    at: usize,
+    /// The sound since the net last had its say: each band's energy and
+    /// each note of the scale, summed over so many hops.
+    sound: ([f32; 5], [f32; 12], f32),
+    /// What every look of the song so far was like, summed, and how many.
+    whole: ([f32; SHAPE], f32),
+    /// How many looks of this song the net has had its say of, and how
+    /// many since the last change of part happened; how many of those
+    /// went into the part's numbers when it was told; and how many looks
+    /// there had been when each of the last `KEPT` beats ended.
+    looks: usize,
+    looks_since: usize,
+    summed: usize,
+    beat_looks: [usize; KEPT],
+    /// What the `heard` looks after them had of the moments around the
+    /// one weighed now (which is in the middle).
+    crest: [f32; 2 * WAIT + 1],
+    /// What each part's looks were like, summed, and how many; and how
+    /// likely each kind has been held through this part, summed.
+    shapes: Vec<([f32; SHAPE], f32)>,
+    /// What each stretch of the song between its changes was like,
+    /// summed, and how many looks it is: the one playing last.
+    stretches: Vec<([f32; SHAPE], f32)>,
+    grouped: f32,
+    neighbors: bool,
+    kind_sum: [f32; KINDS],
+    own: f32,
+    bands: f32,
+    still: f32,
 }
 
 impl Default for Form {
@@ -146,6 +376,10 @@ impl Form {
             song_age: AGE_CAP,
             song_for: 0.0,
             part_for: 0.0,
+            kind: 0,
+            kind_sure: 0.0,
+            coming: 0.0,
+            told_late: 0.0,
             beat: i64::MIN,
             sum: [0.0; SUMS],
             hops: 0.0,
@@ -162,15 +396,45 @@ impl Form {
             kicked: 0.0,
             entry: None,
             clock: 0.0,
+            advised: false,
+            deaf: set("BUTTERCANDY_FORM_DEAF", 0.0) > 0.0,
+            both: set("BUTTERCANDY_FORM_BOTH", 1.0) > 0.0,
+            stands: set("BUTTERCANDY_FORM_STANDS", STANDS),
+            heard: (set("BUTTERCANDY_FORM_HEARD", HEARD as f32) as usize).clamp(1, SPAN - 2 * WAIT - 1),
+            sure: set("BUTTERCANDY_FORM_SURE", SURE),
+            alike: set("BUTTERCANDY_FORM_ALIKE", ALIKE_SAID),
+            turned: [0.0; SPAN],
+            shown: [[0.0; SHAPE]; SPAN],
+            sound: ([0.0; 5], [0.0; 12], 0.0),
+            whole: ([0.0; SHAPE], 0.0),
+            kinds: [[0.0; KINDS]; SPAN],
+            at: 0,
+            looks: 0,
+            looks_since: 0,
+            summed: 0,
+            beat_looks: [0; KEPT],
+            crest: [0.0; 2 * WAIT + 1],
+            shapes: vec![([0.0; SHAPE], 0.0)],
+            stretches: vec![([0.0; SHAPE], 0.0)],
+            grouped: set("BUTTERCANDY_FORM_GROUPED", GROUPED),
+            neighbors: set("BUTTERCANDY_FORM_NEIGHBORS", 0.0) > 0.0,
+            kind_sum: [0.0; KINDS],
+            own: set("BUTTERCANDY_FORM_OWN", OWN),
+            bands: set("BUTTERCANDY_FORM_BANDS", BANDS),
+            still: set("BUTTERCANDY_FORM_STILL", STILL),
         }
     }
 
     /// Go on in part `part`, as told from elsewhere. A file heard through
     /// before numbers its parts as that hearing found them, which may be
-    /// further on than the parts heard here: each part's sums are kept as
-    /// far as that number. (A part not heard here begins as the last bar.)
+    /// further on than the parts heard here: each part's sums, and what its
+    /// looks were like, are kept as far as that number. (A part not heard
+    /// here begins as the last bar, with no looks.)
     pub fn tell_part(&mut self, part: usize) {
         self.part = part;
+        while self.shapes.len() <= part {
+            self.shapes.push(([0.0; SHAPE], 0.0));
+        }
         // (The first part's sums begin with its first bar: `build`.)
         if part > 0 && self.parts.len() <= part {
             let bar = if self.filled >= AFTER {
@@ -182,6 +446,285 @@ impl Form {
                 self.parts.push((bar, AFTER as f32));
             }
         }
+    }
+
+    /// The form of a song that is heard through before it is played: its
+    /// changes of part may be told later after they happen, having been
+    /// heard on for longer.
+    pub fn ahead() -> Self {
+        let heard = set("BUTTERCANDY_FORM_AHEAD", HEARD_AHEAD as f32) as usize;
+        let form = Self::new();
+        Self {
+            heard: heard.clamp(1, SPAN - 2 * WAIT - 1),
+            both: set("BUTTERCANDY_FORM_AHEAD_BOTH", form.both as u8 as f32) > 0.0,
+            ..form
+        }
+    }
+
+    /// Take the form net's word at a look; `live`, whether there is music
+    /// at all (of silence it says nothing worth hearing).
+    pub fn advise(&mut self, said: &Said, live: bool) {
+        if self.deaf || !live {
+            return;
+        }
+        self.advised = true;
+        // What this look has of each of the last `SPAN`, itself among
+        // them: how likely the song went over to another part there.
+        self.at = (self.at + 1) % SPAN;
+        self.turned[self.at] = 0.0;
+        self.shown[self.at] = self.shape(&said.like);
+        for (w, s) in self.whole.0.iter_mut().zip(&self.shown[self.at]) {
+            *w += s;
+        }
+        self.whole.1 += 1.0;
+        if let Some((sum, looks)) = self.stretches.last_mut() {
+            for (s, l) in sum.iter_mut().zip(&self.shown[self.at]) {
+                *s += l;
+            }
+            *looks += 1.0;
+        }
+        self.kinds[self.at] = said.kind;
+        for back in 0..SPAN {
+            self.turned[(self.at + SPAN - back) % SPAN] += said.ago[back / STEP];
+        }
+        self.looks += 1;
+        self.looks_since += 1;
+        self.coming += EASE * (said.soon[..3].iter().sum::<f32>() - self.coming);
+        for (sum, kind) in self.kind_sum.iter_mut().zip(&said.kind) {
+            *sum += kind;
+        }
+        self.name();
+
+        // The moment `heard` looks old: what the looks since had of it,
+        // on average. The one in the middle of those weighed lately is a
+        // change of part if none of them was likelier.
+        let on = self.turned[(self.at + SPAN + 1 - self.heard) % SPAN] / self.heard as f32;
+        self.crest.rotate_left(1);
+        self.crest[2 * WAIT] = on;
+        let (ago, mid) = (self.heard - 1 + WAIT, self.crest[WAIT]);
+        let crest = self.looks > self.heard + 2 * WAIT && mid >= self.sure && self.crest.iter().all(|&c| c <= mid);
+        if !(crest && self.looks_since >= ago + LOOKS_APART) || self.goes_on(ago) {
+            // The part playing goes on. A look is its own once nothing
+            // can be told of the moments before it any more (and the
+            // looks a change was told by are the new part's already).
+            let old = self.heard + 2 * WAIT;
+            if self.looks_since > old + self.summed {
+                let was = self.shown[(self.at + SPAN - old) % SPAN];
+                let (sum, looks) = &mut self.shapes[self.part];
+                for (s, l) in sum.iter_mut().zip(&was) {
+                    *s += l;
+                }
+                *looks += 1.0;
+            }
+            return;
+        }
+        self.another(ago);
+    }
+
+    /// What the last `ago` looks were like, summed.
+    fn lately(&self, ago: usize) -> [f32; SHAPE] {
+        let mut shape = [0.0f32; SHAPE];
+        for back in 0..ago {
+            for (s, l) in shape.iter_mut().zip(&self.shown[(self.at + SPAN - back) % SPAN]) {
+                *s += l;
+            }
+        }
+        shape
+    }
+
+    /// How alike `looks` looks of the song, summed as `sum`, are to the
+    /// part `part` as it has been heard (the cosine), each held against
+    /// what the song has been like on the whole.
+    fn like(&self, sum: &[f32; SHAPE], looks: f32, part: usize) -> f32 {
+        self.alike_as((sum, looks), (&self.shapes[part].0, self.shapes[part].1))
+    }
+
+    /// How alike two stretches of the song are, each summed over so many
+    /// looks (the cosine, each held against what the song has been like
+    /// on the whole).
+    fn alike_as(&self, one: (&[f32; SHAPE], f32), other: (&[f32; SHAPE], f32)) -> f32 {
+        let usual = self.whole.0.map(|w| w / self.whole.1.max(1.0));
+        let (mut both, mut new, mut old) = (0.0f32, 0.0f32, 0.0f32);
+        for i in 0..SHAPE {
+            let (a, b) = (
+                one.0[i] / one.1.max(1.0) - usual[i],
+                other.0[i] / other.1.max(1.0) - usual[i],
+            );
+            both += a * b;
+            new += a * a;
+            old += b * b;
+        }
+        both / (new * old).sqrt().max(1e-9)
+    }
+
+    /// The song's parts told again from all of it, for a song heard
+    /// through: which part each stretch between its changes is (the
+    /// song's first stretch first, counted from 0 in the order the parts
+    /// come). None where the form net has not had its say.
+    pub fn grouped(&self) -> Option<Vec<usize>> {
+        // (A test may try the parts as they were told as the song played.)
+        if !self.advised || self.grouped > 1.0 {
+            return None;
+        }
+        // Each group: the stretches in it, and their sums.
+        let mut groups: Vec<(Vec<usize>, [f32; SHAPE], f32)> = self
+            .stretches
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (vec![i], s.0, s.1))
+            .collect();
+        while groups.len() > 1 {
+            let mut best = (f32::MIN, 0, 0);
+            for i in 0..groups.len() {
+                for j in i + 1..groups.len() {
+                    let side_by_side = groups[i]
+                        .0
+                        .iter()
+                        .any(|a| groups[j].0.iter().any(|b| a.abs_diff(*b) == 1));
+                    if side_by_side && !self.neighbors {
+                        continue;
+                    }
+                    let alike = self.alike_as((&groups[i].1, groups[i].2), (&groups[j].1, groups[j].2));
+                    if alike > best.0 {
+                        best = (alike, i, j);
+                    }
+                }
+            }
+            let (alike, i, j) = best;
+            if alike < self.grouped {
+                break;
+            }
+            let (them, sum, looks) = groups.remove(j);
+            groups[i].0.extend(them);
+            for (s, l) in groups[i].1.iter_mut().zip(&sum) {
+                *s += l;
+            }
+            groups[i].2 += looks;
+        }
+        let mut of = vec![0; self.stretches.len()];
+        for (g, (them, _, _)) in groups.iter().enumerate() {
+            for &i in them {
+                of[i] = g;
+            }
+        }
+        // (Counted in the order they come.)
+        let mut order = Vec::new();
+        Some(
+            of.iter()
+                .map(|g| match order.iter().position(|o| o == g) {
+                    Some(k) => k,
+                    None => {
+                        order.push(*g);
+                        order.len() - 1
+                    }
+                })
+                .collect(),
+        )
+    }
+
+    /// Whether the music of the last `ago` looks is the part playing,
+    /// gone on as it was.
+    fn goes_on(&self, ago: usize) -> bool {
+        self.shapes[self.part].1 >= STILL_KNOWN && self.like(&self.lately(ago), ago as f32, self.part) >= self.still
+    }
+
+    /// Whether there is a form net, and it has had its say.
+    pub fn advised(&self) -> bool {
+        self.advised
+    }
+
+    /// Another part, since `ago` looks: the one heard before that the
+    /// looks since are most like, if they are like any.
+    fn another(&mut self, ago: usize) {
+        let ago = ago.clamp(1, SPAN - 1);
+        let shape = self.lately(ago);
+        // (The looks since the change are the next stretch's.)
+        if let Some((sum, looks)) = self.stretches.last_mut() {
+            for (s, l) in sum.iter_mut().zip(&shape) {
+                *s -= l;
+            }
+            *looks = (*looks - ago as f32).max(0.0);
+        }
+        self.stretches.push((shape, ago as f32));
+        self.kind_sum = [0.0; KINDS];
+        for back in 0..ago {
+            for (sum, kind) in self
+                .kind_sum
+                .iter_mut()
+                .zip(&self.kinds[(self.at + SPAN - back) % SPAN])
+            {
+                *sum += kind;
+            }
+        }
+        let nearest = (0..self.shapes.len())
+            .filter(|&i| i != self.part && self.shapes[i].1 > 0.0)
+            .map(|i| (i, self.like(&shape, ago as f32, i)))
+            .max_by(|a, b| a.1.total_cmp(&b.1));
+        self.part = match nearest {
+            Some((part, alike)) if alike >= self.alike || self.shapes.len() >= PARTS => part,
+            _ => {
+                self.shapes.push(([0.0; SHAPE], 0.0));
+                self.shapes.len() - 1
+            }
+        };
+        // (The parts' sums keep step with their numbers.)
+        let bar = if self.filled >= AFTER {
+            self.mean(1, AFTER)
+        } else {
+            [0.0; SUMS]
+        };
+        while self.parts.len() < self.shapes.len() {
+            self.parts.push((bar, AFTER as f32));
+        }
+        let (sum, looks) = &mut self.shapes[self.part];
+        for (s, l) in sum.iter_mut().zip(&shape) {
+            *s += l;
+        }
+        *looks += ago as f32;
+        self.name();
+        self.changes += 1.0;
+        self.age = 0.0;
+        self.told_late = ago as f32 / A_SECOND;
+        self.part_for = self.told_late;
+        self.since = 0;
+        (self.looks_since, self.summed) = (ago, ago);
+    }
+
+    /// What the music was like since the net last had its say, with the
+    /// net's own numbers for it (`like`): see `SHAPE`.
+    fn shape(&mut self, like: &[f32; LIKE]) -> [f32; SHAPE] {
+        let (bands, notes, hops) = std::mem::replace(&mut self.sound, ([0.0; 5], [0.0; 12], 0.0));
+        let mut shape = [0.0f32; SHAPE];
+        if hops > 0.0 {
+            // (A band far below the loudest of them is as good as silent.)
+            let most = bands.iter().cloned().fold(0.0f32, f32::max);
+            let bels = bands.map(|e| (e + 1e-6 * most + 1e-20).log10());
+            let mean = bels.iter().sum::<f32>() / 5.0;
+            for (s, b) in shape.iter_mut().zip(&bels) {
+                *s = self.bands * (b - mean);
+            }
+            let size = notes.iter().map(|n| n * n).sum::<f32>().sqrt();
+            if size > 1e-12 {
+                for (s, n) in shape[5..].iter_mut().zip(&notes) {
+                    *s = n / size;
+                }
+            }
+        }
+        for (s, l) in shape[17..].iter_mut().zip(like) {
+            *s = self.own * l;
+        }
+        shape
+    }
+
+    /// The kind of part this is: the likeliest through the part so far
+    /// (none, if that is likeliest), and how much of all that is likely
+    /// it holds.
+    fn name(&mut self) {
+        let all: f32 = self.kind_sum.iter().sum();
+        let kind = (0..KINDS)
+            .max_by(|&a, &b| self.kind_sum[a].total_cmp(&self.kind_sum[b]))
+            .unwrap_or(0);
+        (self.kind, self.kind_sure) = (kind, if all > 0.0 { self.kind_sum[kind] / all } else { 0.0 });
     }
 
     /// Hear `dt` seconds more: how loud each band is and how much new
@@ -225,14 +768,18 @@ impl Form {
         for b in 0..5 {
             self.sum[b] += level[b] * level[b];
             self.sum[5 + b] += flux[b];
+            self.sound.0[b] += level[b] * level[b];
         }
         for (sum, hit) in self.sum[10..14].iter_mut().zip(hits) {
             *sum += hit as u8 as f32;
         }
         let shared = classes.iter().sum::<f32>() / 12.0;
-        for (sum, class) in self.sum[14..].iter_mut().zip(classes) {
-            *sum += (class - shared).max(0.0);
+        for (c, class) in classes.iter().enumerate() {
+            let above = (class - shared).max(0.0);
+            self.sum[14 + c] += above;
+            self.sound.1[c] += above;
         }
+        self.sound.2 += 1.0;
         self.hops += 1.0;
     }
 
@@ -252,6 +799,16 @@ impl Form {
         self.build = 0.0;
         self.loudest = 0.0;
         (self.kicking, self.kicked, self.entry) = (0.0, 0.0, None);
+        (self.kind, self.kind_sure, self.coming, self.told_late) = (0, 0.0, 0.0, 0.0);
+        self.turned = [0.0; SPAN];
+        self.crest = [0.0; 2 * WAIT + 1];
+        (self.looks, self.looks_since, self.summed) = (0, 0, 0);
+        self.shapes.clear();
+        self.shapes.push(([0.0; SHAPE], 0.0));
+        self.stretches = vec![([0.0; SHAPE], 0.0)];
+        self.sound = ([0.0; 5], [0.0; 12], 0.0);
+        self.whole = ([0.0; SHAPE], 0.0);
+        self.kind_sum = [0.0; KINDS];
     }
 
     /// A kick. It is the beat coming back if the last two bars had one
@@ -348,6 +905,7 @@ impl Form {
             }
         }
         self.kept[self.head] = now;
+        self.beat_looks[self.head] = self.looks;
         self.kicking += ((sum[10] > 0.0) as u8 as f32 - self.kicking) / 8.0;
         self.kicked = self.kicking.max(self.kicked * 0.995);
         self.head = (self.head + 1) % KEPT;
@@ -369,7 +927,11 @@ impl Form {
         let unlike = self.unlike(&bar, &self.mean(1 + AFTER, BEFORE), WEIGH);
         let [was, before] = self.unlike;
         self.unlike = [unlike, was];
-        let crest = was >= before && was > unlike && was > (STANDS * self.usual).max(LEAST);
+        // (Where the form net has its say, the changes are its to tell.)
+        let crest = was >= before
+            && was > unlike
+            && was > (self.stands * self.usual).max(LEAST)
+            && (!self.advised || self.both);
         self.usual += (unlike - self.usual) / 24.0;
         if !(crest && self.since > APART) {
             // The part playing goes on, and is what it has been all along.
@@ -384,8 +946,15 @@ impl Form {
             }
             return;
         }
-        // Another part, since a bar and a beat ago: the one heard before
-        // that it is most like, if it is like any.
+        // Another part, since a bar and a beat ago. (Where the net has its
+        // say, the part is known again by the net's numbers: so many
+        // looks of them as there have been since.)
+        if self.advised {
+            let then = self.beat_looks[(self.head + KEPT - (AFTER + 2)) % KEPT];
+            self.another(self.looks.saturating_sub(then));
+            return;
+        }
+        // The one heard before that it is most like, if it is like any.
         let nearest = (0..self.parts.len())
             .filter(|&i| i != self.part)
             .map(|i| (i, self.unlike(&bar, &self.parts[i].0, HOLD)))
@@ -394,11 +963,13 @@ impl Form {
             Some((part, unlike)) if unlike < ALIKE || self.parts.len() >= PARTS => part,
             _ => {
                 self.parts.push((bar, AFTER as f32));
+                self.shapes.push(([0.0; SHAPE], 0.0));
                 self.parts.len() - 1
             }
         };
         self.changes += 1.0;
         self.age = 0.0;
+        self.told_late = 0.0;
         self.part_for = 0.0;
         self.since = 0;
     }
@@ -473,6 +1044,102 @@ mod tests {
         }
         assert_eq!(parts, [0, 1, 0, 1]);
         assert_eq!(form.changes, 3.0);
+    }
+
+    /// The net's word at a look: that the song went over to another part
+    /// `since` looks ago (never, if none), and that this is the kind
+    /// `kind`.
+    fn word(since: Option<usize>, kind: usize) -> Said {
+        let mut said = Said {
+            ago: [0.0; SINCE + 1],
+            soon: [0.0; SOONS],
+            kind: [0.0; KINDS],
+            like: [0.0; LIKE],
+        };
+        said.ago[since.map_or(SINCE, |looks| (looks / STEP).min(SINCE))] = 1.0;
+        said.kind[kind] = 1.0;
+        said
+    }
+
+    /// A look of music, and the net's word of it: ten hops that are
+    /// loudest in the band `band` and sound the note `class`.
+    fn look(form: &mut Form, said: &Said, band: usize, class: usize) {
+        let mut classes = [0.0f32; 12];
+        classes[class] = 1.0;
+        let level: [f32; 5] = std::array::from_fn(|b| 0.5f32.powi(b.abs_diff(band) as i32));
+        for _ in 0..10 {
+            form.update(&level, &[0.0; 5], &classes, [false; 4], true, 0.0, 0.005);
+        }
+        form.advise(said, true);
+    }
+
+    #[test]
+    fn the_net_tells_a_change_of_part_where_it_was() {
+        let mut form = Form::new();
+        // The song goes over to its chorus at the 200th look.
+        for at in 0..400usize {
+            match at.checked_sub(200) {
+                Some(since) => look(&mut form, &word(Some(since), 3), 4, 7),
+                None => look(&mut form, &word(None, 2), 0, 0),
+            }
+            // It is told once the looks after it have been weighed, and
+            // those around it: that long after it happened.
+            let told = at >= 200 + HEARD - 1 + WAIT;
+            assert_eq!(form.changes, told as u8 as f32, "at look {at}");
+            assert_eq!(form.part, told as usize);
+            if told {
+                assert_eq!(form.told_late, (HEARD - 1 + WAIT) as f32 / A_SECOND);
+                assert_eq!((KIND[form.kind], form.kind_sure), ("Chorus", 1.0));
+            } else if at < 200 {
+                assert_eq!(KIND[form.kind], "Verse");
+            }
+        }
+    }
+
+    #[test]
+    fn a_part_the_net_knows_again_is_the_same_part() {
+        let mut form = Form::new();
+        let mut parts = Vec::new();
+        // Verse, chorus, verse, chorus, then a bridge: fifteen seconds
+        // each. The verse is low and on one note, the chorus high and on
+        // another, the bridge between them and on a third.
+        for at in 0..1500usize {
+            let (part, since) = (at / 300, at % 300);
+            let which = if part == 4 { 2 } else { part % 2 };
+            let said = word((part > 0).then_some(since), 2 + which);
+            look(&mut form, &said, [0, 4, 2][which], [0, 7, 4][which]);
+            if since == 299 {
+                parts.push(form.part);
+            }
+        }
+        assert_eq!(parts, [0, 1, 0, 1, 2]);
+        assert_eq!(form.changes, 4.0);
+        // Told again from the whole song, as a file heard through is.
+        assert_eq!(form.grouped(), Some(vec![0, 1, 0, 1, 2]));
+        // Another song: its parts are counted from the first again, and
+        // nothing said of the last one is held against it.
+        form.begin_song();
+        for at in 0..300 {
+            look(&mut form, &word(None, 1), 2, 4);
+            assert_eq!((form.part, form.changes), (0, 4.0), "at look {at}");
+        }
+        assert_eq!(KIND[form.kind], "Intro");
+    }
+
+    #[test]
+    fn the_net_s_answers_are_read_as_how_likely_each_is() {
+        let mut answers = [0.0f32; Said::NUMBERS];
+        answers[3] = 9.0;
+        answers[SINCE + 1 + SOONS + 2] = 9.0;
+        answers[Said::NUMBERS - 1] = 5.0;
+        let said = Said::of(&answers);
+        for likely in [&said.ago[..], &said.soon, &said.kind] {
+            assert!((likely.iter().sum::<f32>() - 1.0).abs() < 1e-5);
+        }
+        assert!(said.ago[3] > 0.99 && said.kind[2] > 0.99);
+        assert!((said.soon[0] - 1.0 / SOONS as f32).abs() < 1e-6);
+        assert_eq!(said.like[LIKE - 1], 1.0);
+        assert_eq!(Said::from(&said.numbers()), said);
     }
 
     #[test]

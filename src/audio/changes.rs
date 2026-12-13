@@ -379,7 +379,8 @@ fn tells(audio: &[f32]) -> Vec<f64> {
 
 /// What came of one hearing: for each change, how long after it a song
 /// was told (if one was); how many songs were told that were not there
-/// (the first sound of all is a song beginning, and is not counted);
+/// (the first sound of all is a song beginning: the first song told
+/// within `WITHIN` of it is that one, and is not counted);
 /// how many were told where a song was only sought through; minutes.
 struct Came {
     told: Vec<Option<f64>>,
@@ -392,14 +393,16 @@ fn came(heard: &Heard) -> Came {
     let tells = tells(&heard.audio);
     let first = seconds(sounds(&heard.audio).0);
     let mut told = vec![None; heard.changes.len()];
-    let (mut wrong, mut at_seek) = (0, 0);
+    let (mut wrong, mut at_seek, mut begun) = (0, 0, false);
     for at in tells {
         let near = |to: &f64| at >= to - EARLY && at < to + WITHIN;
         if let Some(i) = heard.changes.iter().position(near) {
             told[i] = told[i].or(Some(at - heard.changes[i]));
         } else if heard.sought.iter().any(near) {
             at_seek += 1;
-        } else if at > first + 2.0 {
+        } else if !begun && at < first + WITHIN {
+            begun = true;
+        } else {
             wrong += 1;
         }
     }

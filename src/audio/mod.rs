@@ -24,6 +24,7 @@ pub mod judge;
 mod kit;
 pub mod looks;
 pub mod mind;
+pub mod net;
 pub mod player;
 #[cfg(test)]
 mod real;
@@ -34,6 +35,7 @@ pub mod survey;
 mod teach;
 #[cfg(test)]
 mod train;
+pub mod who;
 pub mod whole;
 
 use std::path::PathBuf;

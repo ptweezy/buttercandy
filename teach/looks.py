@@ -2,8 +2,10 @@
 
 A .looks file is a song summed up twenty times a second. Each look holds the
 power in 64 bands, the twelve pitch classes, the new sound in five bands, the
-hardest hit of four voices and eight measures; the layout below must match
-src/audio/looks.rs.
+hardest hit of four voices, eight measures, 72 single notes and the new sound
+of the look's first half in the five bands; the layout below must match
+src/audio/looks.rs. (A file written before the last two were added is read
+with noughts in their place: good for the nets that are not shown them.)
 """
 
 from __future__ import annotations
@@ -21,7 +23,13 @@ CLASSES = BANDS
 FLUX = CLASSES + 12
 HITS = FLUX + 5
 MEASURES = HITS + 4
-WIDTH = MEASURES + 8
+SEMIS = MEASURES + 8
+NOTES = 72
+EARLY = SEMIS + NOTES
+WIDTH = EARLY + 5
+# Where the bass note's pitch is, and how many numbers a look held at first.
+BASS_AT = SEMIS - 1
+ONCE = SEMIS
 # How many kinds of instrument are told apart (slakh.py).
 WHO = 7
 
@@ -42,11 +50,13 @@ def read(path: str) -> np.ndarray:
         head = f.read(24)
         if head[:8] != MAGIC:
             raise ValueError(f"{path}: not a looks file")
-        width, count = np.frombuffer(head[8:16], "<u4")
-        if width != WIDTH:
+        width, count = (int(n) for n in np.frombuffer(head[8:16], "<u4"))
+        if width not in (WIDTH, ONCE):
             raise ValueError(f"{path}: {width} numbers to a look, {WIDTH} expected")
-        looks = np.frombuffer(f.read(), "<f4")
-    return looks[: count * width].reshape(count, width)
+        looks = np.frombuffer(f.read(), "<f4")[: count * width].reshape(count, width)
+    if width == ONCE:
+        looks = np.concatenate([looks, np.zeros((count, WIDTH - ONCE), np.float32)], 1)
+    return looks
 
 
 @dataclass

@@ -267,6 +267,53 @@ the music it was taught on is.
   matching", PhD thesis, Columbia University (2016)), also under that
   license, and says of every piece which instruments play when: that is
   where the mind learned who is playing.
+- **The fingerprint** (`src/audio/same.bin`), which the mind tells one
+  song from another by, was taught on the same two: the owner's own
+  collection and Slakh2100.
+- **The pulse** (`src/audio/pulse.bin`) and **the harmony**
+  (`src/audio/chords.bin`) were taught on Slakh2100, where each piece's
+  beats and bars, the notes that sound, its chords and its key are read
+  from the piece's MIDI, which Slakh2100 keeps beside the sound; and on
+  the owner's own collection, as two other nets marked it. Its beats and
+  bars were marked by **Beat This!**: F. Foscarin, J. Schlüter and
+  G. Widmer, "Beat this! Accurate beat tracking without DBN
+  postprocessing", Proceedings of the 25th International Society for Music
+  Information Retrieval Conference (ISMIR), San Francisco (2024), whose
+  code and weights are under the MIT License. Its chords were marked by
+  **BTC**: J. Park, K. Choi, S. Jeon, D. Kim and J. Park, "A
+  bi-directional transformer for musical chord recognition", Proceedings
+  of the 20th International Society for Music Information Retrieval
+  Conference (ISMIR), Delft (2019), 620-627, whose code is under the MIT
+  License. Only what those nets said of the owner's songs was used:
+  neither they nor anything of theirs is in buttercandy.
+- **The who net** (`src/audio/who.bin`), which tells whether somebody
+  sings and which kinds of instrument play, was taught on three things.
+  On **OpenMIC-2018**: E. J. Humphrey, S. Durand and B. McFee,
+  "OpenMIC-2018: an open dataset for multiple instrument recognition",
+  Proceedings of the 19th International Society for Music Information
+  Retrieval Conference (ISMIR), Paris (2018), 438-444, whose marks of
+  which instruments are heard are under the Creative Commons Attribution
+  4.0 International License. Its ten-second clips are of recordings from
+  the Free Music Archive, each under the Creative Commons license its
+  artist chose (some of which ask that the work not be used commercially,
+  not be altered, or be shared alike); the set's own list
+  (`openmic-2018-metadata.csv`) names every clip's artist, title and
+  license. Clips of every license were taught on, and the half of the set
+  its makers keep for testing was only measured on. On Slakh2100 (above),
+  for the kinds of instrument. And on the owner's own collection, taken
+  apart into its singing, its drums, its bass and the rest by **Demucs**
+  (cited below, its code and weights under the MIT License): where each
+  of those is heard in a song is what the net was taught, and nothing
+  that Demucs made is in buttercandy.
+- **The form net** (`src/audio/form.bin`), which tells where a song goes
+  over to another part and which kind of part it is, was taught on the
+  owner's own collection as **All-In-One** marked its parts: T. Kim and
+  J. Nam, "All-in-one metrical and functional structure analysis with
+  neighborhood attentions on demixed audio", IEEE Workshop on Applications
+  of Signal Processing to Audio and Acoustics (WASPAA), New Paltz (2023),
+  whose code is under the MIT License (it takes each song apart with
+  Demucs first, cited below). Only what it said of the owner's songs was
+  used: neither it nor anything of its is in buttercandy.
 
 ## Recordings the analyzer is measured against
 
@@ -299,6 +346,30 @@ are skipped where they are not on the machine. They are:
   Annotation**: M. Goto, "AIST Annotation for the RWC Music Database",
   Proceedings of the 7th International Conference on Music Information
   Retrieval (ISMIR), Victoria (2006), 359-360.
+
+## Programs the analyzer is measured against
+
+To know how far the analyzer is from the best that is published, the same
+recordings are also given to other people's programs, and their answers
+scored as the analyzer's are (`yardstick` and `yardstick_parts` in
+`src/audio/real.rs`). They are kept beside the recordings, none of them or
+their weights is in this repository or in buttercandy, and those tests are
+skipped where their answers are not on the machine. They are:
+
+- **Beat This!** (cited above) and **Beat This! Live**, the same makers'
+  tracker that follows music as it plays (ISMIR 2026,
+  <https://github.com/CPJKU/beat_this_live>), for beats and bars.
+- **BTC** (cited above), for chords.
+- **All-In-One** (cited above), for the parts of a song.
+- **Demucs**: S. Rouard, F. Massa and A. Défossez, "Hybrid transformers
+  for music source separation", IEEE International Conference on
+  Acoustics, Speech and Signal Processing (ICASSP), Rhodes (2023), for
+  where a voice sings.
+- **Basic Pitch**: R. M. Bittner, J. J. Bosch, D. Rubinstein,
+  G. Meseguer-Brocal and S. Ewert, "A lightweight instrument-agnostic
+  model for polyphonic note transcription and multipitch estimation", IEEE
+  International Conference on Acoustics, Speech and Signal Processing
+  (ICASSP), Singapore (2022), for the notes that sound.
 
 ## Libraries
 
