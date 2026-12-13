@@ -70,8 +70,8 @@ Headless rendering (no window, no audio device):
   --seconds <n>        seconds to render before the capture (default 4)
   --skip <n>           seconds of music to skip first (default 12)
   --ui <state>         interface to draw: none, hero, demo, system, player,
-                       queue, palette, settings, genres, help, drop, key
-                       (default none)
+                       queue, palette, settings, genres, help, drop, key,
+                       about (default none)
   --mouse <x,y>        pointer position, in logical pixels
   --toast <text>       show a toast
   --oldest             draw the interface as on the oldest system buttercandy

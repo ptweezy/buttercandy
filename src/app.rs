@@ -794,6 +794,8 @@ impl Running {
                     view.popover = Popover::None;
                 } else if view.queue_open {
                     view.queue_open = false;
+                } else if view.about_open {
+                    view.about_open = false;
                 } else if self.window.fullscreen().is_some() {
                     self.window.set_fullscreen(None);
                 }
@@ -822,6 +824,7 @@ impl Running {
                 "q" => view.queue_open = !view.queue_open,
                 "f" => self.toggle_fullscreen(),
                 "h" => view.hidden = !view.hidden,
+                "i" => view.about_open = !view.about_open,
                 "g" => self.step_genre(1),
                 "k" => {
                     self.settings.show_key = !self.settings.show_key;

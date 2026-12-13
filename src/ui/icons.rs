@@ -27,6 +27,8 @@ pub enum Icon {
     ChevronDown,
     Check,
     Stop,
+    /// About: a serif i.
+    Info,
 }
 
 enum Shape {
@@ -184,6 +186,12 @@ fn shapes(icon: Icon) -> &'static [Shape] {
         Icon::ChevronDown => &[Line(6.0, 9.6, 12.0, 15.4), Line(12.0, 15.4, 18.0, 9.6)],
         Icon::Check => &[Line(5.4, 12.6, 9.8, 17.0), Line(9.8, 17.0, 18.6, 7.4)],
         Icon::Stop => &[Bar(6.6, 6.6, 10.8, 10.8, 2.4)],
+        Icon::Info => &[
+            Bar(10.6, 5.2, 2.8, 2.8, 1.4),
+            Line(10.0, 10.5, 12.0, 10.5),
+            Line(12.0, 10.5, 12.0, 17.9),
+            Line(9.9, 17.9, 14.1, 17.9),
+        ],
     }
 }
 
@@ -305,6 +313,7 @@ mod tests {
             ChevronDown,
             Check,
             Stop,
+            Info,
         ] {
             let px = 48;
             let img = rasterize(icon, px);

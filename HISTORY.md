@@ -3,6 +3,7 @@
 ## 1.0.5
 
 - Windows now has an installer, with a Start menu entry and an optional desktop shortcut. The standalone `.exe` is still there.
+- A new sheet tells what the preset on screen is and where the idea for it came from. Open it with `I`, or the i beside the preset tabs.
 
 ## 1.0.4
 

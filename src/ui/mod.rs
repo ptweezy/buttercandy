@@ -658,6 +658,12 @@ impl Ui {
         shaped.width / self.scale
     }
 
+    /// Break `s` into lines no wider than `width` at `size` and `weight`,
+    /// for drawing one under another with [`text`](Self::text).
+    pub fn wrap(&mut self, s: &str, width: f32, size: f32, weight: u16) -> Vec<String> {
+        wrap_with(s, width, |line| self.text_width(line, size, weight))
+    }
+
     /// Draw `s` vertically centered in `r`, aligned horizontally, and
     /// truncated with an ellipsis if it does not fit.
     pub fn label(&mut self, s: &str, r: Rect, size: f32, weight: u16, color: Color, align: Align) {
@@ -678,5 +684,46 @@ impl Ui {
             let end = self.emit(&shaped, ox, oy, (avail - dots.width).max(0.0), color, color, [0.0; 4]);
             self.emit(&dots, end.round(), oy, f32::MAX, color, color, [0.0; 4]);
         }
+    }
+}
+
+/// Break `s` into lines at its spaces, each as many words as `measure` says
+/// fit in `width`. A word wider than that has a line to itself.
+fn wrap_with(s: &str, width: f32, mut measure: impl FnMut(&str) -> f32) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    for word in s.split(' ').filter(|w| !w.is_empty()) {
+        if line.is_empty() {
+            line.push_str(word);
+            continue;
+        }
+        let longer = format!("{line} {word}");
+        if measure(&longer) <= width {
+            line = longer;
+        } else {
+            lines.push(std::mem::replace(&mut line, word.to_owned()));
+        }
+    }
+    if !line.is_empty() {
+        lines.push(line);
+    }
+    lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::wrap_with;
+
+    #[test]
+    fn wrapping_fills_each_line_and_never_overflows() {
+        let chars = |s: &str| s.chars().count() as f32;
+        assert_eq!(wrap_with("a bb ccc dddd", 6.0, chars), ["a bb", "ccc", "dddd"]);
+        assert_eq!(wrap_with("one  two", 7.0, chars), ["one two"]);
+        // Too long for any line: alone on its own, never split.
+        assert_eq!(
+            wrap_with("a sesquipedalian b", 5.0, chars),
+            ["a", "sesquipedalian", "b"]
+        );
+        assert!(wrap_with("", 10.0, chars).is_empty());
     }
 }

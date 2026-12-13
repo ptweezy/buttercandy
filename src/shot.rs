@@ -141,6 +141,7 @@ fn take(
     };
     stage.view.pin = true;
     stage.view.queue_open = state == "queue";
+    stage.view.about_open = state == "about";
     stage.view.popover = match state {
         "palette" => Popover::Palette,
         "settings" => Popover::Settings,

@@ -5,7 +5,6 @@ Media Player visualizations
 
 **Download for Windows ([x64][windows-amd64-setup] · [arm64][windows-arm64-setup]),
 macOS ([universal][macos]) or Linux ([x64][linux-amd64] · [arm64][linux-arm64]).**
-Setup steps are under [Installing](#installing).
 
 ![The landing screen](docs/hero.jpg)
 
@@ -32,168 +31,19 @@ or a **microphone**.
     the window.
   - *Microphone / line-in*.
 - **Twenty-six presets** that show what the music is doing, not just how
-  loud it is, in five genres: the *Liquidic* presets, the *Fractals*, the
-  *Diagrams*, the *Collaboration* presets and the nine *Classics*. Presets
-  cross-dissolve, and can auto-cycle on the beat within their genre.
-- **The Liquidic presets** keep a record of the song. Each voice works one
-  tool of a real craft, and what it leaves stays in the picture until what
-  is played next pushes it aside.
-  - *Suminagashi*: floating ink, the Japanese art of marbling. The kick
-    drops ink that shoves the rest into rings, the snare drags a stylus
-    through it, the bass is a tide.
-  - *Light Show*: a 1960s liquid light show, colored oil pressed between
-    glass dishes on an overhead projector and thrown up on a dark wall.
-    The kick brings the top dish down and squeezes in a cell of its oil
-    that shoves the rest into rings; the snare tears the oil open along a
-    straight crack, the hats flick beads of oil along the top, the bass
-    pools heavy dyed water along the bottom, and the tune trails a thread
-    of dye at the height of its pitch. Surface tension keeps every body of
-    oil round and apart, so the wall is a record of who played.
-  - *Ink Drop*: fluorescent ink in a tall tank of water, seen through the
-    glass. The kick bursts a drop that rolls up into a sinking vortex ring,
-    banded by the chord, and drops at one spot leapfrog through each other;
-    the snare slashes a rod through the water and leaves a row of curls;
-    the hats spray droplets under the surface; the bass pools syrup on the
-    floor; the tune draws a thread that spreads along its layer. Left alone,
-    the ink settles into strata.
-  - *Watercolor*: a harmonograph, the pendulum drawing machine, with a
-    brush for each voice, painting on cold-pressed paper pinned to a
-    board under a desk lamp. The kick swings the big pendulum out and
-    back once a beat, so each kick lands on the tip of a petal and the
-    flower goes round once every four bars. The bass loops round the
-    rim, the hats spatter droplets along the top, and the snare flicks
-    a loaded brush across it all. The tune swings two pendulums at the
-    ratio of its interval: a fifth paints a clean closed figure, a
-    semitone a knot. The paint is a film of water that flows: it beads
-    along the foot of a stroke and now and then runs down the board,
-    blooms where wet meets damp, dries with a dark rim, settles into the
-    grain, and fades slowly.
-- **The Fractals** fall inward for ever, and put the voices at the scales
-  they live at: the kick on the biggest things in the picture, the hats on
-  the finest, the tune on a band of scales that slides with its pitch.
-  - *Jawbreaker*: a real dive into the Mandelbrot set, a hundred thousand
-    million times deep at a stretch, drawn as a sweet cut open: layer inside
-    layer round the set, in carved relief. Each fall ends at a miniature
-    copy of the whole set, and the next one begins from it, never the same
-    way twice. The snare cracks the layers along the set's own rays.
-  - *Gumball*: glass sweets packed for ever (an Apollonian gasket), every
-    one big enough to see into holding the whole packing again. The bass
-    fills the big ones like syrup; on the snare they clack, with a spark
-    wherever two touch.
-  - *Gingerbread*: a flight down a hall with no end, its pillars and vaults
-    made of chains of pearls. The kick is a wave of light from its far end,
-    the tune a line of light round every pillar, the snare light in the
-    seams between the pearls.
-  - *Lollipop*: a swirl of boiled sugar with no bottom (a Julia set, seen
-    from the point it winds into), its ropes of candy wound tighter or
-    looser by the harmony. The bass fills the sweets set along each channel;
-    on the snare the hearts of the small swirls spark.
-  - *Humbug*: five striped boiled sweets drawn out to a single point (the
-    basins of Newton's method for five roots of unequal weight), and a fall
-    into that point for ever. Each sweet is one voice's, and grows while its
-    voice plays: the kick sends a ring of light out along its sweet, the
-    bass fills its own, the tune lights a band of stripes that slides with
-    its pitch, the hats catch the ridges of theirs, and the snare lights the
-    seams where the sweets are pressed together.
-  - *Rock Candy*: a fall between clear sugar crystals with no end to it,
-    every crystal with smaller ones grown round it and smaller ones round
-    those. A light burns at the far end of the fall and flares on the kick;
-    the bass fills the biggest crystals with light, the tune lights the
-    crystals of one size, smaller as it climbs, and the snare runs along
-    their edges.
-  - *Pearl*: strings of pearls on the dark, each strung with smaller
-    strings, winding down a spiral that has no end (the limit set of a
-    Kleinian group, out of "Indra's Pearls"). The kick runs out along the
-    necklace as a wave of light, the bass glows in the heart of the biggest
-    pearls, and on the snare the thread they are strung on shows.
-- **The Diagrams** draw the music as a figure you can read: where a thing is
-  in the picture is a measurement of it, and the voices keep their colors
-  and motions on top. When there is nothing to measure (no beat to find, no
-  chord to name), the paper fades.
-  - *Groove*: the beat as a spiral, one turn a bar, the downbeat at twelve
-    o'clock. Every hit is set down where it fell in the bar, so swing and a
-    rushing snare show, and last bar is drawn ahead of the hand as a ghost
-    to play against.
-  - *Tonnetz*: the harmony on the neo-Riemannian lattice, where every
-    triangle is a major or minor chord and neighbors share two notes. The
-    chord sounding is a pane of light, the progression a path across the
-    lattice, and the key's six chords are shaded.
-  - *Loom*: the partials of the sound followed from moment to moment and
-    woven into cloth that runs past a reed: each note of the tune and the
-    bass is a warp thread at its pitch, with its overtones above it, and the
-    drums are the weft. What has no pitch is plain thread.
-  - *Soundstage*: where each sound is between the speakers. The listener
-    sits at the bottom, facing up, and each pitch is drawn where its sound
-    comes from: a point for a sound in one place, a haze for one that comes
-    from everywhere.
-  - *Refrain*: the shape of the song so far, as the stretches of it that
-    come back (after Martin Wattenberg's "The Shape of Song"). Each is
-    joined to its return by an arch, so a chorus heard three times is
-    joined three ways and a loop is a chain of arches; under the line, a
-    lane for each voice shows what it did.
-- **The Collaboration presets** are made together with friends, and each
-  carries its friend's name.
-  - *Marcus's Duel*, made with Marcus: two stick figures of light fight in a
-    dark cube whose walls are tiled with facets, with a smaller cube floating
-    in an opening at the back and a smaller one inside that. Every blow is
-    wound up early enough for its fist, foot or blade to arrive as the drum
-    sounds, and is held where it lands: for an instant the two of them all but
-    stop, the one struck already thrown back, before the fight goes on. To be
-    early enough, the fight has to know that the drum is coming. When the song
-    is a file or the demo track, played by buttercandy, it hears the music
-    three seconds before you do, and has a blow for every hit. Music from
-    system audio or the microphone can only be heard as it plays, so there it
-    learns the patterns of the drums as the song goes, each as it repeats
-    every beat, bar, two bars or four, and strikes for the hits it foresees. A
-    hit it could not foresee is answered at once, and a blow thrown for a hit
-    that never comes lands dark. The kick is the leader's blow: it flashes
-    where it lands, with a short ring of light and splinters thrown the way it
-    was going, and the room bumps with it, its walls pushed outward behind the
-    fighters and the cubes within a moment after. The snare is the other's
-    answer, with a straight crack of light, or, where both drums sound, the
-    two strike at once and meet. The hats are flicks of a hand; the bass line
-    fills the floor with light, and holds the room swollen for as long as it
-    plays; and each note of the tune sends a mote into the cube at the back,
-    which rides up and down with the pitch. The fight is in phrases of eight
-    bars, each in a style of its own: fists, feet, both, in the air, with
-    blades, and with blasts of light thrown early enough to arrive on the
-    kick. What a blow does comes of the combination being worked through: it
-    is met by a guard, or lands, or sends the other sliding, into the air to
-    be struck there on the next kick, or onto its back; and one driven back to
-    a wall hops up onto it and springs off over the blow. What the music was a
-    moment ago flows out along the facets from the innermost cube, low notes
-    down the middle of each face and high ones at its corners, in the color of
-    the chord. And the room rolls with the phrases: on the kick two beats
-    before a new one the two crouch and jump, the whole room turns a quarter
-    under them while they turn over in the air, and they come down on what was
-    a wall as the first kick of the phrase lands. It goes the same way round
-    each time until a drop turns it back, the room rolling on the drop too.
-    When the song is known ahead, the last few kicks before the drums fall
-    silent are all met by a guard that gives ground, until the last of them,
-    when the one that gave it sends the other the length of the room in slow
-    motion; and while no drum plays, they bow and show their forms, a move to
-    each note.
-- **The Classics** are the scenes buttercandy began with: in each one, every
-  voice of the music has something of its own to move.
-  - *Skyline*: the spectrum as a city on water. The kick rings the water,
-    the snare streaks the sky, the tune lights the windows.
-  - *Corona*: a star. The kick is its shock wave, the snare a jet, the tune
-    its prominences.
-  - *Wormhole*: a winding tunnel tiled with the spectrogram. The kick
-    squeezes it, the snare splits a seam, the tune flowers at the far end.
-  - *Synthgrid*: a neon highway through mountains made of the spectrogram.
-    The sun is the kick; when the kick drops out, it goes into eclipse.
-  - *Ribbon*: an oscilloscope. Every drum hit freezes the trace, which
-    peels off as a ribbon in that drum's color.
-  - *Kaleido*: a tunnel of kaleidoscopes, steered by the harmony.
-  - *Sprinkles*: candy under a macro lens: balls for the kick, stars for
-    the snare, sugar for the hats, rods for the tune.
-  - *Gumdrop*: a sugared jelly on a mirror. The kick squashes it, the snare
-    sweeps a sheet of light across it, the bass pools under it.
-  - *Sugarplum*: a tree that forks once for every octave, so low notes are
-    the trunk and high notes the twigs. The kick climbs it, the snare cracks
-    a bough, the bass line lights the roots, and the tune ripens the fruit
-    and draws a constellation in the sky for each note it sounds.
+  loud it is, in five genres. Presets cross-dissolve, and can auto-cycle on
+  the beat within their genre. Press `I` for the story of the one on screen:
+  what it is, and where the idea came from.
+  - *Liquidic*: real crafts with ink, oil and paint, whose marks stay in the
+    picture as a record of the song.
+  - *Fractals*: endless falls into the Mandelbrot set and other shapes that
+    repeat at every scale, each drawn as a sweet.
+  - *Diagrams*: figures you can read the music off: its beat, its harmony,
+    its partials, where each sound sits and the shape of the song.
+  - *Collaboration*: presets made with friends and named for them, so far a
+    stick-figure fight that lands every blow on a drum.
+  - *Classics*: the nine scenes buttercandy began with, from a city of
+    spectrum bars to a neon highway.
 - **Sixteen palettes** that recolor every preset *and* the interface, from
   candy pastels to a thermal camera. Each one also assigns the five voices
   their colors.
@@ -354,6 +204,7 @@ shortcuts:
 | `[` `]` | Previous / next palette |
 | `-` `=` | React less / more to the music |
 | `K` | Show the key: which voice is which color, and what is playing |
+| `I` | About the preset on screen: what it is, and where the idea came from |
 | `C` | Auto-cycle presets |
 | `↑` `↓` | Volume |
 | `N` `B` | Next / previous track |
@@ -422,9 +273,9 @@ cargo run --release -- --shot wallpaper.png --preset synthgrid --palette synthwa
 ```
 
 `--ui <state>` also draws the interface (`hero`, `demo`, `player`, `queue`,
-`palette`, `settings`, `genres`, `help`, `drop`), `--oldest` draws it as
-the oldest system buttercandy runs on has it, `--skip` and `--seconds`
-choose the moment, and `--silent` renders the idle animation.
+`palette`, `settings`, `genres`, `help`, `drop`, `key`, `about`), `--oldest`
+draws it as the oldest system buttercandy runs on has it, `--skip` and
+`--seconds` choose the moment, and `--silent` renders the idle animation.
 `--sheet 3x2 --every 0.8` saves a contact sheet of successive frames,
 `--sheet palettes` the same moment in every palette and `--sheet presets`
 in every preset of the chosen preset's genre; a name ending
@@ -466,7 +317,7 @@ Retina copy), laid out by [packaging/macos/dmg.json](packaging/macos/dmg.json).
 | Path | What lives there |
 | --- | --- |
 | `src/audio/` | The engine (`mod.rs`), decoder thread and seeking (`player.rs`), polyphase resampler, FFT, analysis (`analysis.rs`, with the drum net in `drums.rs`, the beat and the bars in `grid.rs` and the song's form in `form.rs`), the scorer that hears files and the demo ahead (`ahead.rs`), the survey that hears a whole file as it is loaded (`survey.rs`), demo synth and the lock-free buffers. Also what the analyzer is measured with: a test band (`band.rs`) and its judge (`judge.rs`), the made-up kits the drum net is taught on (`kit.rs`, `train.rs`) and the scoring against marked recordings (`real.rs`). |
-| `src/gfx/` | wgpu setup, the visualizer pipeline (`renderer.rs`), the preset table, preset drivers and all WGSL (`shaders/`). |
+| `src/gfx/` | wgpu setup, the visualizer pipeline (`renderer.rs`), the preset table and each preset's story (`about.rs`), preset drivers and all WGSL (`shaders/`). |
 | `src/ui/` | The UI toolkit (`mod.rs`), text shaping and glyph atlas, icon and logo rasterizers, its renderer, and the interface itself (`view.rs`). |
 | `src/stage.rs` | Analysis + visualizer + interface, shared by the app and headless mode. |
 | `src/app.rs` | Window, input, playlist and actions. |
@@ -534,7 +385,9 @@ changes from frame to frame, which is how "too jumpy" gets a number.
 which is the test of the contract: a stranger should be able to label the
 columns. To ship it, add the file to
 `src/gfx/shaders/presets/` and one line to `PRESETS` in `src/gfx/presets.rs`,
-which also says which genre it belongs to.
+which also says which genre it belongs to, and its story to
+`src/gfx/about.rs`: what the picture is, and where the idea came from, which
+the `I` key shows beside it.
 
 A fractal goes in the Fractals genre, whose presets also get
 `src/gfx/shaders/fractal.wgsl` (to render one from a file, name any fractal
