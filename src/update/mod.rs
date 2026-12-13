@@ -4,12 +4,16 @@
 //! it does about one depends on who looks after the copy it runs from:
 //!
 //! - **The copy is its own** (a release download, run where it was saved or
-//!   unpacked, or put in Applications by the Homebrew cask, whose
-//!   `brew upgrade` goes by the version in the app and so never undoes this):
-//!   it fetches the new release, checks it, and puts it in place of itself.
-//!   The next launch runs it, and the interface says so.
-//! - **A package manager installed it** (Scoop, winget, a Linux distribution,
-//!   Nix, a Homebrew formula): it says the command that updates it, once per
+//!   unpacked, or put in place by the Windows installer, or put in
+//!   Applications by the Homebrew cask, whose `brew upgrade` goes by the
+//!   version in the app and so never undoes this): it fetches the new
+//!   release, checks it, and puts it in place of itself. The next launch
+//!   runs it, and the interface says so. On Windows it also corrects the
+//!   version Installed apps shows for an installed copy (`listing.rs`),
+//!   which is what winget goes by.
+//! - **A package manager installed it** (Scoop, a Linux distribution, Nix, a
+//!   Homebrew formula, or winget where it keeps the bare exe itself and not
+//!   what the installer left): it says the command that updates it, once per
 //!   release, and leaves the rest to the package manager.
 //! - **It cannot replace itself** (a folder only an administrator may write
 //!   to, or the app run straight from the disk image): it says where to get
@@ -25,6 +29,8 @@
 mod archive;
 mod feed;
 mod install;
+#[cfg(any(windows, test))]
+mod listing;
 
 use std::fs::File;
 use std::io::{Read, Write};

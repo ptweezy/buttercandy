@@ -1,5 +1,9 @@
 # History
 
+## 1.0.5
+
+- Windows now has an installer, with a Start menu entry and an optional desktop shortcut. The standalone `.exe` is still there.
+
 ## 1.0.4
 
 - When the system will not let the window be drawn to, as Windows can for a while after it opens, buttercandy no longer stops without a word. The window stays open, says in its title that it is waiting for the display, and the picture starts as soon as it can.
