@@ -63,6 +63,12 @@ def shares(of: tuple, among: tuple) -> np.ndarray:
 class Rooms:
     """Draws rooms and imitates them, on one device."""
 
+    # The share of the speakers that are small ones (a laptop's, a little
+    # box's) beyond those the simulator draws: with nothing to speak of under
+    # 150 to 320 Hz. A real laptop that heard itself (2026-12-16) had 21 dB
+    # less at 100 Hz and 31 dB less at 62 Hz than in the middle.
+    small = 0.0
+
     def __init__(self, seed: int, device: torch.device | str = "cpu"):
         self.device = torch.device(device)
         self.dice = torch.Generator(self.device).manual_seed(seed)
@@ -107,7 +113,8 @@ class Rooms:
         two_or_four = lambda: torch.where(self.some(n, 0.5), 2.0, 4.0)
         two = torch.full((n,), 2.0, device=self.device)
         if which == "speaker":
-            passes(self.many(n, 40, 250), two_or_four(), False)
+            small = self.some(n, self.small)
+            passes(torch.where(small, self.many(n, 150, 320), self.many(n, 40, 250)), torch.where(small, 4.0, two_or_four()), False)
             passes(self.many(n, 9000, 20000), two, True)
             peaks = (3, 100, 8000, 6.0)
         else:
