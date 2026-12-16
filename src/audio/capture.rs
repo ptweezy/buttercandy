@@ -1215,34 +1215,64 @@ impl Room {
     }
 
     /// The room's ringing, at no level in particular: noise in each octave
-    /// (split at the geometric middles between the octaves, by fourth-order
-    /// Butterworth filters, whose squares add up to one) dying away as the
-    /// room rings there, coming in over the mixing time.
+    /// dying away as the room rings there, coming in over the mixing time.
+    /// Each octave's noise is made in its own share of the spectrum: all of
+    /// it between the geometric middles of the octaves, handed over to the
+    /// next across a sixth of an octave, the squares of the shares adding up
+    /// to one (filters with gentler skirts let a slower octave's ringing
+    /// into its neighbor: the living room's 250 Hz octave rang 16% long).
+    /// And it is evened out over eight of its own cycles: left as it comes,
+    /// it would ring up to a fifth longer or shorter than the room in an
+    /// octave by chance (as a real room does when measured from one place),
+    /// and a named room must ring as it is built from its own impulse.
     fn tail(&self, len: usize, rate: u32, mixing: f32, rng: &mut Rng) -> Vec<f32> {
         let sr = rate as f32;
+        let n = len.next_power_of_two().max(4);
+        let fourier = Fourier::new(n);
         let edges: Vec<f32> = OCTAVES.windows(2).map(|w| (w[0] * w[1]).sqrt()).collect();
+        // (How far across an edge's hand-over `hz` lies, 0 to 1.)
+        let across = |edge: f32, hz: f32| ((hz / edge).log2() * 6.0 + 0.5).clamp(0.0, 1.0);
+        let share = |band: usize, hz: f32| {
+            let below = if band > 0 {
+                (0.5 * PI * across(edges[band - 1], hz)).sin()
+            } else {
+                1.0
+            };
+            let above = if band < edges.len() {
+                (0.5 * PI * across(edges[band], hz)).cos()
+            } else {
+                1.0
+            };
+            below * above
+        };
         let mut tail = vec![0.0f32; len];
-        for (b, &rt60) in self.rt60.iter().enumerate() {
-            let mut band = white(len, rng);
-            let mut curve = Vec::new();
-            if b > 0 {
-                curve.extend(Filter::highs(edges[b - 1], 4));
+        // (Two octaves at a time: one as the real part of what is turned
+        // back, the other as the imaginary.)
+        for pair in (0..OCTAVES.len()).step_by(2) {
+            let (mut re, mut im) = (vec![0.0f32; n], vec![0.0f32; n]);
+            for k in 1..n / 2 {
+                let hz = k as f32 * sr / n as f32;
+                let (a, b) = (share(pair, hz), share(pair + 1, hz));
+                let (ar, ai, br, bi) = (rng.noise(), rng.noise(), rng.noise(), rng.noise());
+                (re[k], im[k]) = (a * ar - b * bi, a * ai + b * br);
+                (re[n - k], im[n - k]) = (a * ar + b * bi, b * br - a * ai);
             }
-            if b < edges.len() {
-                curve.extend(Filter::lows(edges[b], 4));
-            }
-            shape(&curve, sr, &mut band);
-            let fall = (-6.908 / (sr as f64 * rt60.max(0.01) as f64)).exp();
-            let mut strength = 1.0f64;
-            for (i, (t, v)) in tail.iter_mut().zip(&band).enumerate() {
-                let s = i as f32 / sr;
-                let ramp = if s < mixing {
-                    0.5 - 0.5 * (PI * s / mixing).cos()
-                } else {
-                    1.0
-                };
-                *t += v * strength as f32 * ramp;
-                strength *= fall;
+            fourier.run(&mut re, &mut im, true);
+            for (band, mut noise) in [(pair, re), (pair + 1, im)] {
+                noise.truncate(len);
+                even_out(&mut noise, (8.0 * sr / OCTAVES[band]) as usize);
+                let fall = (-6.908 / (sr as f64 * self.rt60[band].max(0.01) as f64)).exp();
+                let mut strength = 1.0f64;
+                for (i, (t, v)) in tail.iter_mut().zip(&noise).enumerate() {
+                    let s = i as f32 / sr;
+                    let ramp = if s < mixing {
+                        0.5 - 0.5 * (PI * s / mixing).cos()
+                    } else {
+                        1.0
+                    };
+                    *t += v * strength as f32 * ramp;
+                    strength *= fall;
+                }
             }
         }
         tail
@@ -1251,6 +1281,24 @@ impl Room {
 
 fn gap(a: [f32; 3], b: [f32; 3]) -> f32 {
     a.iter().zip(&b).map(|(x, y)| (x - y) * (x - y)).sum::<f32>().sqrt()
+}
+
+/// Even out a signal's power over `width` samples around each, keeping its
+/// mean power.
+fn even_out(x: &mut [f32], width: usize) {
+    let mut sums = vec![0.0f64; x.len() + 1];
+    for (i, v) in x.iter().enumerate() {
+        sums[i + 1] = sums[i] + (*v as f64).powi(2);
+    }
+    let mean = sums[x.len()] / x.len().max(1) as f64;
+    let half = width / 2;
+    for (i, v) in x.iter_mut().enumerate() {
+        let (from, to) = (i.saturating_sub(half), (i + half + 1).min(sums.len() - 1));
+        let local = (sums[to] - sums[from]) / (to - from) as f64;
+        if local > 0.0 {
+            *v *= (mean / local).sqrt() as f32;
+        }
+    }
 }
 
 // ---- microphones --------------------------------------------------------------------
@@ -2940,8 +2988,9 @@ mod tests {
         }
     }
 
-    /// A room's ringing time in one octave, from impulses of it (several,
-    /// as a room is measured from several places): each kept to the octave
+    /// A room's ringing time in one octave, from impulses of it (one, or
+    /// several as a room is measured from several places): each kept to the
+    /// octave
     /// (its edges eased over a sixth of an octave), their energies summed
     /// back from the end (Schroeder's), and the fall from -5 to -25 dB
     /// fitted, three times over (T20).
@@ -2995,44 +3044,63 @@ mod tests {
 
     #[test]
     fn rooms_ring_as_built() {
+        // Each named condition's own paths through its room, as it hears
+        // the music through them.
         let mut worst = (0.0f32, String::new());
-        for (name, distance) in [("bedroom", 1.0), ("living", 3.0), ("office", 1.5), ("hall", 6.0)] {
-            let room = Room::named(name).unwrap();
-            assert_eq!(room.name, name);
-            let (from, to) = room.places(distance, 1, 0.0, 1);
-            assert!(from.iter().chain(&to).all(|&p| room.inside(p, 0.2)), "{name}");
-            let hs: Vec<Vec<f32>> = (0..6)
-                .map(|seed| {
-                    let mut rng = dice(name, "room", seed, 0);
-                    room.impulses(&from, &to, 2.0, RATE, &mut rng)
-                        .swap_remove(0)
-                        .swap_remove(0)
-                })
+        let mut rooms = Vec::new();
+        for c in battery() {
+            let (Some(room), Some(mic)) = (&c.room, &c.mic) else {
+                continue;
+            };
+            rooms.push(room.name.clone());
+            let (sources, spread, q) = match &c.speaker {
+                Some(s) => (if s.mono { 1 } else { 2 }, s.spread, s.q),
+                None => (2, 0.3, 2.0),
+            };
+            let (from, to) = room.places(c.distance, sources, spread, mic.capsules);
+            assert!(from.iter().chain(&to).all(|&p| room.inside(p, 0.2)), "{}", c.name);
+            let paths: Vec<Vec<f32>> = room
+                .impulses(&from, &to, q, RATE, &mut c.dice("room", 0))
+                .into_iter()
+                .flatten()
                 .collect();
-            for h in &hs {
-                // The direct sound comes first, at once, and whole.
-                let loudest = (0..h.len()).max_by(|&a, &b| h[a].abs().total_cmp(&h[b].abs())).unwrap();
-                assert_eq!(loudest, 0, "{name}");
-                assert!((h[0] - 1.0).abs() < 0.1, "{name}: {}", h[0]);
-                // And the room has gone quiet by the end.
+            // The direct sound of the nearest pair comes first, at once, and
+            // whole.
+            let nearest = paths.iter().max_by(|a, b| a[0].total_cmp(&b[0])).unwrap();
+            let loudest = (0..nearest.len())
+                .max_by(|&a, &b| nearest[a].abs().total_cmp(&nearest[b].abs()))
+                .unwrap();
+            assert_eq!(loudest, 0, "{}", c.name);
+            assert!((nearest[0] - 1.0).abs() < 0.1, "{}: {}", c.name, nearest[0]);
+            for (p, h) in paths.iter().enumerate() {
+                // The room has gone quiet by the end.
                 let total: f32 = h.iter().map(|v| v * v).sum();
                 let end: f32 = h[h.len() * 19 / 20..].iter().map(|v| v * v).sum();
                 assert!(
                     end < 1e-5 * total,
-                    "{name}: {:.1} dB at the end",
+                    "{}: {:.1} dB at the end",
+                    c.name,
                     10.0 * (end / total).log10()
                 );
-            }
-            for (band, &hz) in OCTAVES.iter().enumerate() {
-                let (rings, built) = (ring_time(&hs, hz, RATE), room.rt60[band]);
-                let said = format!("{name} at {hz} Hz rings {rings:.3} s, built for {built}");
-                println!("{said}");
-                let off = (rings / built - 1.0).abs();
-                if off > worst.0 {
-                    worst = (off, said);
+                // And it rings as built in every octave.
+                for (band, &hz) in OCTAVES.iter().enumerate() {
+                    let (rings, built) = (ring_time(std::slice::from_ref(h), hz, RATE), room.rt60[band]);
+                    let said = format!(
+                        "{} ({}, path {p}) at {hz} Hz rings {rings:.3} s, built for {built}",
+                        c.name, room.name
+                    );
+                    println!("{said}");
+                    let off = (rings / built - 1.0).abs();
+                    if off > worst.0 {
+                        worst = (off, said);
+                    }
                 }
             }
         }
+        rooms.sort();
+        rooms.dedup();
+        assert_eq!(rooms, ["bedroom", "hall", "living", "office"]);
+        println!("worst: {}", worst.1);
         assert!(worst.0 < 0.15, "{}", worst.1);
     }
 
