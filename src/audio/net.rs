@@ -152,6 +152,18 @@ pub struct Follower {
     answers: Vec<f32>,
 }
 
+/// What a net has heard, kept to be put back (`Follower::kept`): its
+/// filters' pasts and where each writes next, the power it has heard, and
+/// its answers; not its weights. (Only the tests put a net back, until
+/// the analyzer hears a told song again from where it began.)
+#[cfg(test)]
+#[derive(Clone)]
+pub struct Kept {
+    pasts: Vec<(Vec<f32>, usize)>,
+    levels: Option<(f64, f64)>,
+    answers: Vec<f32>,
+}
+
 /// The next four bytes as a number.
 fn word(at: &mut &[u8]) -> Option<usize> {
     let (word, rest) = at.split_first_chunk::<4>()?;
@@ -251,6 +263,28 @@ impl Follower {
     /// both ways, whose answer at a look is of the look that many before.
     pub fn delay(&self) -> usize {
         self.filters.iter().map(|f| f.back).sum()
+    }
+
+    /// What it has heard so far, to be put back later (`restore`).
+    #[cfg(test)]
+    pub fn kept(&self) -> Kept {
+        Kept {
+            pasts: self.filters.iter().map(|f| (f.past.clone(), f.at)).collect(),
+            levels: self.levels,
+            answers: self.answers.clone(),
+        }
+    }
+
+    /// As it was when `kept` was taken: it answers from then on as it did
+    /// from there. (`kept` is of this net.)
+    #[cfg(test)]
+    pub fn restore(&mut self, kept: &Kept) {
+        for (filter, (past, at)) in self.filters.iter_mut().zip(&kept.pasts) {
+            filter.past.copy_from_slice(past);
+            filter.at = *at;
+        }
+        self.levels = kept.levels;
+        self.answers.copy_from_slice(&kept.answers);
     }
 
     /// As if nothing had sounded yet.
@@ -386,6 +420,28 @@ mod tests {
         // Begun again, it has heard nothing.
         net.begin_again();
         assert_eq!(net.hear(&quiet)[0], 0.5);
+    }
+
+    #[test]
+    fn a_net_put_back_answers_as_it_did() {
+        let mut net = Follower::read(include_bytes!("pulse.bin")).expect("the pulse net");
+        let mut rng = super::super::band::Rng(11);
+        let looks: Vec<Look> = (0..300).map(|_| std::array::from_fn(|_| 0.02 * rng.unit())).collect();
+        for look in &looks[..120] {
+            net.hear(look);
+        }
+        let kept = net.kept();
+        let then: Vec<Vec<f32>> = looks[120..].iter().map(|look| net.hear(look).to_vec()).collect();
+        // Begun again, and then put back: it answers as it did, number for
+        // number.
+        net.begin_again();
+        net.hear(&looks[7]);
+        net.restore(&kept);
+        let again: Vec<Vec<f32>> = looks[120..].iter().map(|look| net.hear(look).to_vec()).collect();
+        assert!(then == again, "put back, the net answers otherwise");
+        // (And what it heard does matter: begun again, it answers otherwise.)
+        net.begin_again();
+        assert!(net.hear(&looks[120]) != then[0].as_slice());
     }
 
     /// Any net's weights against the check file beside them, before they
