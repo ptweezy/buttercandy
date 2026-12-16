@@ -395,6 +395,7 @@ fn write_joined_looks() {
     let songs: Vec<PathBuf> = list.lines().filter(|l| !l.is_empty()).map(PathBuf::from).collect();
     let n = songs.len();
     assert!(n >= 4, "a few songs to join");
+    stamped(&to);
     const RATE: u32 = 48_000;
     let jobs: Vec<(How, usize)> = How::JOINED
         .iter()
@@ -453,6 +454,7 @@ fn write_mixed_looks() {
     let number = |name: &str, or: usize| std::env::var(name).ok().and_then(|n| n.parse().ok()).unwrap_or(or);
     let (streams, seed) = (number("BUTTERCANDY_STREAMS", 1000), number("BUTTERCANDY_SEED", 1));
     const RATE: u32 = 48_000;
+    stamped(&to);
     std::fs::create_dir_all(&to).expect("BUTTERCANDY_TO can be made");
     let todo: Vec<usize> = (0..streams)
         .filter(|i| !to.join(format!("{i:05}.looks")).exists())
@@ -495,6 +497,7 @@ fn write_mixed_looks() {
 #[ignore = "writes what the nets are taught on; needs BUTTERCANDY_TO"]
 fn write_band_looks() {
     let to = folder("BUTTERCANDY_TO").join("band");
+    stamped(&to);
     std::fs::create_dir_all(&to).expect("a folder to write to");
     each(&super::band::SONGS, |name| {
         let track = super::band::song(name);
