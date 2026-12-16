@@ -576,6 +576,10 @@ pub struct Grid {
     against: f32,
     quiet: f32,
     after_silence: bool,
+    /// Whether those that hear the music over time are to begin again at
+    /// this look, and whether they have in the silence there is now.
+    hear_anew: bool,
+    begun_in_silence: bool,
     /// Scratch: the autocorrelation of the newest samples alone. For how
     /// long they have gone at another tempo than the clock's, in seconds.
     near: Vec<f32>,
@@ -842,6 +846,8 @@ impl Grid {
             against: 0.0,
             quiet: 0.0,
             after_silence: false,
+            hear_anew: false,
+            begun_in_silence: false,
             near: vec![0.0; FAR + 1],
             other_for: 0.0,
             songs: 0,
@@ -1019,9 +1025,18 @@ impl Grid {
         self.level = *level;
         // After a silence, what sounds is heard afresh.
         self.after_silence = false;
+        self.hear_anew = false;
         let hush = !live || level.iter().zip(&self.peaks).all(|(level, peak)| *level <= HUSH * peak);
         if hush {
             self.quiet += dt;
+            // (Those that hear the music over time begin again as soon as
+            // the silence has lasted long enough to let go, while it is
+            // still silent, so that they hear the music come back from its
+            // first sound. Not where whoever plays it has already said
+            // that the same song goes on.)
+            if self.quiet >= LET_GO && !self.begun_in_silence && !self.same {
+                (self.hear_anew, self.begun_in_silence) = (true, true);
+            }
         } else {
             if self.quiet >= LET_GO {
                 // It is taken for another song, unless whoever plays the
@@ -1044,6 +1059,9 @@ impl Grid {
                 // of, the net hears afresh too, and its beat is shown until
                 // the grid has hold again.)
                 self.after_silence = !self.same;
+                // (Where they had no silence to begin again in, a song
+                // being awaited: now.)
+                self.hear_anew = self.after_silence && !self.begun_in_silence;
                 if self.lead.2 && !self.same {
                     self.let_go();
                 }
@@ -1056,6 +1074,7 @@ impl Grid {
             self.same = false;
             self.awaited = false;
             self.quiet = 0.0;
+            self.begun_in_silence = false;
         }
         let (t0, v0, l0) = self.last;
         while self.due <= self.time {
@@ -1396,6 +1415,17 @@ impl Grid {
     /// `LET_GO` or more that whoever plays it has not said was a pause.
     pub fn after_a_silence(&self) -> bool {
         self.after_silence
+    }
+
+    /// Whether those that hear the music over time (the pulse net) are to
+    /// begin again at this look: as soon as a silence has lasted `LET_GO`,
+    /// while it is still silent, so that they hear what comes after it
+    /// from its first sound; or, where a song was awaited with no such
+    /// silence before it, when it sounds. Not where whoever plays the
+    /// music has said, by then, that the same song goes on. (The app's
+    /// own pause is told only once the music is back.)
+    pub fn hear_anew(&self) -> bool {
+        self.hear_anew
     }
 
     /// Another song has begun a moment ago, with no silence before it:
@@ -2173,5 +2203,76 @@ impl Grid {
             led_period: self.led_period,
             looked: self.looked,
         }
+    }
+}
+
+#[cfg(test)]
+mod afresh {
+    use super::*;
+
+    /// What the grid is played, in turn.
+    enum Step {
+        Sound(f64),
+        Silence(f64),
+        Another,
+        Same,
+    }
+
+    /// The moments (seconds in) at which the grid says to begin again.
+    fn begun(steps: &[Step]) -> Vec<f64> {
+        const DT: f64 = 0.005;
+        let mut grid = Grid::new();
+        let (mut t, mut at) = (0.0, Vec::new());
+        for step in steps {
+            let (sound, seconds) = match *step {
+                Step::Sound(s) => (true, s),
+                Step::Silence(s) => (false, s),
+                Step::Another => {
+                    grid.expect_another();
+                    continue;
+                }
+                Step::Same => {
+                    grid.expect_same();
+                    continue;
+                }
+            };
+            let mut hop = Told::of(&[0.0; Told::NUMBERS]);
+            (hop.kick, hop.snare, hop.hat, hop.note, hop.chord) = (None, None, None, None, None);
+            hop.live = sound;
+            hop.level = [if sound { 0.1 } else { 0.0 }; 5];
+            for _ in 0..(seconds / DT).round() as usize {
+                grid.tell(&hop, DT as f32);
+                t += DT;
+                if grid.hear_anew() {
+                    at.push(t);
+                }
+            }
+        }
+        at
+    }
+
+    #[test]
+    fn while_it_is_still_silent() {
+        use Step::*;
+        let near = |at: &[f64], t: f64| at.len() == 1 && (at[0] - t).abs() < 0.011;
+        // Once a silence has lasted `LET_GO`, and not again when the music
+        // is back.
+        let at = begun(&[Sound(3.0), Silence(3.0), Sound(2.0)]);
+        assert!(near(&at, 3.0 + LET_GO as f64), "{at:?}");
+        // As the music begins, after the silence the app starts in.
+        let at = begun(&[Silence(2.0), Sound(2.0)]);
+        assert!(near(&at, LET_GO as f64), "{at:?}");
+        // A song awaited with no silence before it: when it sounds.
+        let at = begun(&[Sound(3.0), Another, Sound(2.0)]);
+        assert!(near(&at, 3.005), "{at:?}");
+        // The same song going on, said before the silence was long: never.
+        assert_eq!(
+            begun(&[Sound(3.0), Silence(0.5), Same, Silence(2.0), Sound(1.0)]),
+            Vec::<f64>::new()
+        );
+        // A pause told only when the music is back: in the silence, as for
+        // any other.
+        let at = begun(&[Sound(3.0), Silence(2.0), Same, Sound(1.0)]);
+        assert!(near(&at, 3.0 + LET_GO as f64), "{at:?}");
     }
 }

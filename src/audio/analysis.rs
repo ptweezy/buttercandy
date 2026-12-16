@@ -1275,6 +1275,21 @@ fn net_afresh() -> bool {
     true
 }
 
+/// Whether the pulse net begins again as soon as a silence has lasted long
+/// enough to let go, while it is still silent (`Grid::hear_anew`), and not
+/// when the music is back (a test may say otherwise, to measure it:
+/// `BUTTERCANDY_SILENCE_RESTART=0`).
+fn silence_restart() -> bool {
+    #[cfg(test)]
+    {
+        std::env::var("BUTTERCANDY_SILENCE_RESTART")
+            .ok()
+            .is_none_or(|v| v != "0")
+    }
+    #[cfg(not(test))]
+    true
+}
+
 /// The pulse net as it was taught (`pulse.bin`, written by
 /// `teach/teach_pulse.py`).
 fn pulse_net() -> Option<Follower> {
@@ -2245,8 +2260,19 @@ impl Analysis {
         let songs = self.grid.songs();
         self.grid.update(&grid_flux, &grid_level, &classes, hard, music, dt);
         // (After a silence the pulse net hears afresh too: what it heard
-        // before says nothing of what sounds now.)
-        if self.grid.after_a_silence() && net_afresh() {
+        // before says nothing of what sounds now. It begins again while
+        // it is still silent, and hears the music come back from its first
+        // sound: begun again only once the grid had the music back, it
+        // missed the first tenth of a second of it, and measured, beats
+        // and bars in a song's first ten seconds after a silence went the
+        // worse for that.)
+        let afresh = (self.grid.hear_anew() || self.grid.after_a_silence())
+            && if silence_restart() {
+                self.grid.hear_anew()
+            } else {
+                self.grid.after_a_silence()
+            };
+        if afresh && net_afresh() {
             if let Some(pulse) = &mut self.pulse {
                 pulse.begin_again();
             }

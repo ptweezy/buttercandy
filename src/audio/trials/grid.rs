@@ -29,6 +29,9 @@ const SAMPLES: f64 = 20.0;
 /// heard afresh, in seconds.
 const GAP: f64 = 2.0;
 const FRESH: f64 = 20.0;
+/// How much of the piece before is heard, for a piece heard after another
+/// (as `after_another` in real.rs has it), in seconds.
+const BEFORE: f64 = 40.0;
 /// The analyzer's silence: no part of the spectrum this loud
 /// (analysis.rs `QUIET`).
 const QUIET: f32 = 3.87e-4;
@@ -47,6 +50,8 @@ struct Replayed {
     at: Vec<At>,
     causes: Vec<(f64, Cause)>,
     songs: Vec<f64>,
+    /// When the grid said that the pulse net is to begin again.
+    anew: Vec<f64>,
 }
 
 /// A fresh grid told `told` hop by hop (as `real::replay` tells one),
@@ -54,8 +59,13 @@ struct Replayed {
 fn replay(told: &[Told], from: usize) -> Replayed {
     let mut grid = Grid::new();
     let mut at = Vec::with_capacity(told.len().saturating_sub(from));
+    let shift = from as f64 * PACE;
+    let mut anew = Vec::new();
     for (i, hop) in told.iter().enumerate() {
         grid.tell(hop, PACE as f32);
+        if grid.hear_anew() {
+            anew.push((i + 1) as f64 * PACE - shift);
+        }
         if i < from {
             continue;
         }
@@ -82,11 +92,11 @@ fn replay(told: &[Told], from: usize) -> Replayed {
             live: hop.live,
         });
     }
-    let shift = from as f64 * PACE;
     Replayed {
         at,
         causes: grid.causes.iter().map(|&(t, c)| (t - shift, c)).collect(),
         songs: grid.song_log.iter().map(|&t| t - shift).collect(),
+        anew,
     }
 }
 
@@ -639,6 +649,9 @@ struct Start {
     /// it heard before that (where the grid was told from the first sound).
     live: Option<f64>,
     snap: Option<usize>,
+    /// When, in the piece, the grid said that the pulse net is to begin
+    /// again.
+    anew: Vec<f64>,
 }
 
 fn start(truth: &Truth, r: &Replayed, snap: Option<usize>) -> Start {
@@ -650,6 +663,7 @@ fn start(truth: &Truth, r: &Replayed, snap: Option<usize>) -> Start {
         bars: real::early_bars(truth, &frames),
         live: at.iter().position(|a| a.live).map(|i| i as f64 * PACE),
         snap,
+        anew: r.anew.iter().copied().filter(|&t| t >= 0.0).collect(),
         ..Start::default()
     };
     let places = places(truth);
@@ -780,7 +794,7 @@ struct Job<'a> {
     first_sound: bool,
 }
 
-const KINDS: [&str; 11] = [
+const KINDS: [&str; 15] = [
     "excerpt (Ballroom)",
     "from 0 (RWC)",
     "heard to begin (RWC)",
@@ -792,6 +806,10 @@ const KINDS: [&str; 11] = [
     "demo from 0, afresh",
     "demo heard to begin, afresh",
     "band heard to begin, afresh",
+    "after another, 2 s between, afresh (RWC)",
+    "after another, straight on, afresh (RWC)",
+    "band after another, 2 s between, afresh",
+    "band after another, straight on, afresh",
 ];
 
 /// The demo's tempo (demo.rs `BPM`): its beats fall from its first sample,
@@ -805,10 +823,14 @@ const DEMO_BPM: f64 = 124.0;
 /// beginning again after the silence as it does in the app), and the
 /// band's songs; and the grid told each song heard to begin from its first
 /// sound, the analyzer's ninth of a second before it calls the sound music
-/// included; and the app's demo and the band's songs heard afresh. The
-/// excerpt and from-0 rows are `known_beats`' as it plays. (With
+/// included; the app's demo and the band's songs heard afresh; and each
+/// heard afresh after the first 40 s of another (the one `after_another`
+/// pairs it with), with 2 s of silence between and with none. The excerpt
+/// and from-0 rows are `known_beats`' as it plays. (With
 /// `BUTTERCANDY_NET_AFRESH=0` the rows heard afresh after a silence are
-/// heard by a pulse net that does not begin again after it.)
+/// heard by a pulse net that does not begin again after it, and with
+/// `BUTTERCANDY_SILENCE_RESTART=0` by one that begins again only once the
+/// music is back.)
 #[test]
 #[ignore]
 fn starts_by_kind() {
@@ -840,6 +862,30 @@ fn starts_by_kind() {
         all
     };
     let band_afresh: Vec<Vec<Told>> = real::each(&tracks, |track| real::told(&behind(&track.audio)));
+    // Heard afresh after another: the first `BEFORE` seconds of the piece
+    // `after_another` pairs each with, then 2 s of nothing or none, then
+    // the piece's first seconds; and the hop at which the piece begins.
+    let after = |before: &[f32], piece: &[f32], between: bool| -> (Vec<Told>, usize) {
+        let mut heard = before[..before.len().min(2 * (BEFORE * band::RATE as f64) as usize)].to_vec();
+        if between {
+            heard.extend_from_slice(&silence);
+        }
+        let from = (heard.len() / 2) as f64 / (PACE * band::RATE as f64);
+        heard.extend_from_slice(&piece[..piece.len().min(2 * (FRESH * band::RATE as f64) as usize)]);
+        (real::told(&heard), from.round() as usize)
+    };
+    let paired = |i: usize, n: usize| (i + n / 2 + 3) % n;
+    let pairs: Vec<(usize, bool)> = (0..files.len()).flat_map(|i| [(i, true), (i, false)]).collect();
+    let after_rwc: Vec<(Vec<Told>, usize)> = real::each(&pairs, |&(i, between)| {
+        let decode = |(name, audio, _): &(String, std::path::PathBuf, [std::path::PathBuf; 3])| {
+            player::decode(audio, band::RATE).unwrap_or_else(|e| panic!("{name}: {e}"))
+        };
+        after(&decode(&files[paired(i, files.len())]), &decode(&files[i]), between)
+    });
+    let band_pairs: Vec<(usize, bool)> = (0..tracks.len()).flat_map(|i| [(i, true), (i, false)]).collect();
+    let after_band: Vec<(Vec<Told>, usize)> = real::each(&band_pairs, |&(i, between)| {
+        after(&tracks[paired(i, tracks.len())].audio, &tracks[i].audio, between)
+    });
     let demo = crate::audio::ahead::tests::demo_audio(None, FRESH);
     let demo_told = [real::told(&demo), real::told(&behind(&demo))];
     let beat = 60.0 / DEMO_BPM;
@@ -893,6 +939,29 @@ fn starts_by_kind() {
                 first_sound,
             });
         }
+    }
+    for ((i, between), (told, from)) in pairs.iter().zip(&after_rwc) {
+        jobs.push(Job {
+            kind: if *between { 11 } else { 12 },
+            truth: truth_of(songs[*i]),
+            told,
+            silence: 0,
+            from: *from,
+            first_sound: false,
+        });
+    }
+    for ((i, between), (told, from)) in band_pairs.iter().zip(&after_band) {
+        if tracks[*i].truth.beats.is_empty() {
+            continue;
+        }
+        jobs.push(Job {
+            kind: if *between { 13 } else { 14 },
+            truth: tracks[*i].truth.clone(),
+            told,
+            silence: 0,
+            from: *from,
+            first_sound: false,
+        });
     }
     for (kind, told) in [8, 9].into_iter().zip(&demo_told) {
         jobs.push(Job {
@@ -1158,6 +1227,21 @@ fn starts_by_kind() {
             snaps.first().copied().unwrap_or(0),
             snaps.last().copied().unwrap_or(0),
             snaps.len()
+        );
+    }
+    // Where the grid's hush lasts `LET_GO` inside a piece, the pulse net
+    // begins again there (with the silence restart, while it is still
+    // silent): the hops kept of such pieces are of the hearing before.
+    for kind in [0, 1, 4] {
+        let all = of(kind);
+        let mut first: Vec<f64> = all.iter().filter_map(|s| s.anew.first().copied()).collect();
+        first.sort_by(f64::total_cmp);
+        println!(
+            "{}: the grid's hush lasts LET_GO in {} of {} pieces (first at {})",
+            KINDS[kind],
+            first.len(),
+            all.len(),
+            first.iter().map(|t| format!("{t:.1}")).collect::<Vec<_>>().join(" ")
         );
     }
     println!(
