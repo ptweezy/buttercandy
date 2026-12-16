@@ -344,8 +344,8 @@ pub const FRAME: usize = 2 * drums::SHORT + drums::LONG + drums::NOISE + drums::
 /// run at either (which, goes by the file's place in the list).
 ///
 /// `BUTTERCANDY_LIST` names a file of those to hear, one to a line, each a
-/// path under `BUTTERCANDY_FROM`. They keep the places they have among all,
-/// so each is heard at the rate it has been heard at before. And
+/// path under `BUTTERCANDY_FROM` and after a tab, if it is to be another
+/// than its place would give, the rate it is heard at. And
 /// `BUTTERCANDY_CAPTURE` names a condition they are heard through
 /// (capture.rs; `draw` draws one for each), in step with the clean looks.
 ///
@@ -363,11 +363,15 @@ fn write_drum_frames() {
     let mut found = Vec::new();
     sounds(&from, Path::new(""), only.as_deref(), &mut found);
     let mut found: Vec<(usize, PathBuf)> = found.into_iter().enumerate().step_by(every.max(1)).collect();
-    if let Some(list) = std::env::var_os("BUTTERCANDY_LIST") {
+    let list = std::env::var_os("BUTTERCANDY_LIST").map(|list| {
         let list = std::fs::read_to_string(list).expect("BUTTERCANDY_LIST names a file");
-        let list: std::collections::HashSet<&Path> = list.lines().map(Path::new).collect();
-        found.retain(|(_, song)| list.contains(song.as_path()));
-    }
+        let line = |line: &str| {
+            let (song, rate) = line.split_once('\t').unwrap_or((line, ""));
+            (PathBuf::from(song), rate.trim().parse::<u32>().ok())
+        };
+        list.lines().map(line).collect::<std::collections::HashMap<_, _>>()
+    });
+    found.retain(|(_, song)| list.as_ref().is_none_or(|list| list.contains_key(song)));
     stamped(&to);
     let out = |song: &Path| {
         let mut name = song.as_os_str().to_owned();
@@ -382,7 +386,8 @@ fn write_drum_frames() {
         found.len()
     );
     let results = each(&found, |(i, song)| -> Result<f64, String> {
-        let rate = if i % 3 == 0 { 44_100 } else { 48_000 };
+        let said = list.as_ref().and_then(|list| *list.get(song)?);
+        let rate = said.unwrap_or(if i % 3 == 0 { 44_100 } else { 48_000 });
         let audio = player::decode(&from.join(song), rate)?;
         let mono = one_channel(&audio, rate);
         let frames = super::train::looks(&mono, rate);
