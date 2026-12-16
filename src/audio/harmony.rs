@@ -84,6 +84,11 @@ const KNOWN: f32 = 0.3;
 /// net's word on the key takes to count in full (seconds): it hears the
 /// last 25 seconds, so for a while it still hears the song before.
 const RAMP: f32 = 20.0;
+/// How far the harmony net's teaching softens the chord and the key marked
+/// (teach/teach_chords.py): it is taught to be this much less than certain,
+/// with that much shared out among all it can answer. So it says less than
+/// it holds, by as much, and `hear_net` takes that out again.
+const SOFTENED: f32 = 0.05;
 
 pub struct Harmony {
     /// The chord sounding: the last one heard, while nothing is.
@@ -237,16 +242,17 @@ impl Harmony {
         }
         self.answer.clear();
         self.answer.extend_from_slice(out);
-        let likely = |of: &[f32], into: &mut [f32]| {
+        let likely = |of: &[f32], softened: f32, into: &mut [f32]| {
             let most = of.iter().cloned().fold(f32::MIN, f32::max);
             let all: f32 = of.iter().map(|x| (x - most).exp()).sum();
+            let shared = softened / of.len() as f32;
             for (p, x) in into.iter_mut().zip(of) {
-                *p = (x - most).exp() / all;
+                *p = (((x - most).exp() / all - shared) / (1.0 - softened)).clamp(0.0, 1.0);
             }
         };
-        likely(&out[25..50], &mut self.chords_heard);
-        likely(&out[50..75], &mut self.keys_heard);
-        likely(&out[12..25], &mut self.bass_heard);
+        likely(&out[25..50], SOFTENED, &mut self.chords_heard);
+        likely(&out[50..75], SOFTENED, &mut self.keys_heard);
+        likely(&out[12..25], 0.0, &mut self.bass_heard);
         for (p, x) in self.notes_heard.iter_mut().zip(&out[..12]) {
             *p = 1.0 / (1.0 + (-x).exp());
         }
@@ -702,9 +708,11 @@ mod tests {
         hear(&mut h, &e_minor, 0.0, 1.0);
         assert_eq!(h.belief, h.sure);
         // With one, how likely it holds the chord to be, of all and none.
+        // (It says a twentieth less than that, with a share of it on each.)
         let mut answer = vec![0.0; 75];
         answer[25 + 16] = 4.0;
-        let likely = 4f32.exp() / (4f32.exp() + 24.0);
+        let unsoftened = |said: f32| (said - 0.05 / 25.0) / 0.95;
+        let likely = unsoftened(4f32.exp() / (4f32.exp() + 24.0));
         let mut h = Harmony::new();
         for _ in 0..60 {
             h.hear_net(&answer);
@@ -715,6 +723,13 @@ mod tests {
         }
         assert_eq!(h.chord, Chord { root: 4, minor: true }, "{}", h.chord.name());
         assert!((h.belief - likely).abs() < 0.01, "belief {} for {likely}", h.belief);
-        assert!((h.chords_heard[24] - 1.0 / (4f32.exp() + 24.0)).abs() < 1e-6);
+        assert!((h.chords_heard[24] - unsoftened(1.0 / (4f32.exp() + 24.0))).abs() < 1e-6);
+        // As sure as it was taught to be is certain; knowing nothing, every
+        // chord and none are as likely.
+        let most = (0.952f32 / 0.002).ln();
+        answer[25 + 16] = most;
+        h.hear_net(&answer);
+        assert!(h.chords_heard[16] > 0.9999 && h.chords_heard[0] < 1e-4);
+        assert!(h.keys_heard.iter().all(|p| (p - 0.04).abs() < 1e-6));
     }
 }
