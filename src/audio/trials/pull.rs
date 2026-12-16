@@ -36,24 +36,98 @@ use crate::audio::changes::{self, How};
 use crate::audio::harmony::Chord;
 use crate::audio::judge::Score;
 use crate::audio::player;
+use crate::audio::pull::{self, Followed, Sounding, Tension};
 use crate::audio::real::{self, each};
 use crate::audio::ring::Tap;
 use crate::audio::scores;
 
-/// What is kept of a song of the band's as it is heard for the scoreboard,
-/// and its score (trials/mod.rs).
+/// What is kept of a song of the band's as it is heard for the scoreboard
+/// (the tension at each frame, and when the harmony came home), and its
+/// score (trials/mod.rs): the mean tension while the key's dominant sounds
+/// and while its tonic does, and how many moves home there are, were told,
+/// and were told where one is.
 #[derive(Default)]
-pub struct Band {}
+pub struct Band {
+    tension: Vec<(f64, f32)>,
+    homes: Vec<f64>,
+    home_count: u32,
+    dominant: Option<f64>,
+    tonic: Option<f64>,
+    marked: usize,
+    found: usize,
+}
 
 /// The analyzer after a frame of the song, `t` seconds in.
-pub fn band_frame(_band: &mut Band, _t: f64, _a: &Analysis) {}
+pub fn band_frame(band: &mut Band, t: f64, a: &Analysis) {
+    band.tension.push((t, a.pull.tension));
+    if a.pull.homes != band.home_count {
+        band.homes.push(t - (a.time - a.pull.home_at));
+        band.home_count = a.pull.homes;
+    }
+}
 
 /// The song heard through, against what is known of it (`track.truth`).
-pub fn band_song(_band: &mut Band, _track: &Track) {}
+pub fn band_song(band: &mut Band, track: &Track) {
+    let truth = &track.truth;
+    let key = Chord {
+        root: truth.key.0,
+        minor: truth.key.1,
+    };
+    let of = |root: u8, minor: bool| Chord { root, minor };
+    let mean = |which: &dyn Fn(Chord) -> bool| {
+        let over: Vec<f64> = band
+            .tension
+            .iter()
+            .filter(|(t, _)| {
+                let chord = truth.chords.iter().find(|c| *t >= c.0 && *t < c.1);
+                chord.is_some_and(|c| which(of(c.2, c.3)))
+            })
+            .map(|f| f.1 as f64)
+            .collect();
+        (!over.is_empty()).then(|| over.iter().sum::<f64>() / over.len() as f64)
+    };
+    let fifth = of((key.root + 7) % 12, false);
+    (band.dominant, band.tonic) = (mean(&|c| c == fifth), mean(&|c| c == key));
+    let mut chords: Vec<(f64, Chord)> = Vec::new();
+    for c in &truth.chords {
+        if chords.last().is_none_or(|l| l.1 != of(c.2, c.3)) {
+            chords.push((c.0, of(c.2, c.3)));
+        }
+    }
+    let marked: Vec<f64> = homes(&chords, &[(0.0, f64::INFINITY, key)])
+        .iter()
+        .map(|h| h.0)
+        .collect();
+    band.homes.sort_by(f64::total_cmp);
+    (band.marked, band.found) = (marked.len(), pairs(&band.homes, &marked).len());
+}
 
 /// The lines for the band's songs heard at one frame rate (`set`), after
 /// the scoreboard's own.
-pub fn band_lines(_set: &str, _songs: &[(&Score, &Band)], _lines: &mut Vec<String>) {}
+pub fn band_lines(_set: &str, songs: &[(&Score, &Band)], lines: &mut Vec<String>) {
+    let mut cells = Vec::new();
+    for (score, band) in songs {
+        if let (Some(dominant), Some(tonic)) = (band.dominant, band.tonic) {
+            cells.push(format!("{} {dominant:.2}/{tonic:.2}", score.name));
+        }
+    }
+    lines.push(format!(
+        "the harmony's tension on the dominant and on the tonic: {}",
+        cells.join(", ")
+    ));
+    let sum = |of: &dyn Fn(&Band) -> usize| songs.iter().map(|(_, band)| of(band)).sum::<usize>();
+    let (marked, told, found) = (sum(&|b| b.marked), sum(&|b| b.homes.len()), sum(&|b| b.found));
+    let (f, found_share, right_share) = f_found_right(found, told, marked);
+    let each: Vec<String> = songs
+        .iter()
+        .filter(|(_, b)| b.marked + b.homes.len() > 0)
+        .map(|(s, b)| format!("{} {}/{}/{}", s.name, b.found, b.homes.len(), b.marked))
+        .collect();
+    lines.push(format!(
+        "coming home: F {f:.1}% (found {found_share:.1}%, right {right_share:.1}%); found, told and there: {}",
+        each.join(", ")
+    ));
+}
 
 /// How near a marked change of chord a change told counts as that one
 /// (seconds).
@@ -218,13 +292,16 @@ type Marked = (f64, f64, Option<Chord>);
 /// and the key.
 type InKey = (f64, f64, Chord);
 
-/// An RWC popular song: its name, where it is, its marked chords, and the
-/// keys they stand in.
+/// An RWC popular song: its name, where it is, its marked chords, the keys
+/// they stand in, and its marked beats.
 struct Song {
     name: String,
     audio: PathBuf,
     chords: Vec<Marked>,
+    /// The notes of each marked chord, and its bass, where they are known.
+    notes: Vec<Option<([bool; 12], u8)>>,
     keys: Vec<InKey>,
+    beats: Beats,
 }
 
 /// The RWC popular songs of the half heard, every other one as in real.rs.
@@ -234,7 +311,7 @@ fn rwc_songs() -> Vec<Song> {
         .into_iter()
         .enumerate()
         .filter(|(i, _)| i % 2 == held())
-        .map(|(_, (name, audio, _))| {
+        .map(|(_, (name, audio, [beats, ..]))| {
             let text = std::fs::read_to_string(marks.join(format!("{name}.csv"))).unwrap_or_default();
             let chords: Vec<Marked> = text
                 .lines()
@@ -245,13 +322,85 @@ fn rwc_songs() -> Vec<Song> {
                     Some((from, to, triad(cells.next()?.trim())))
                 })
                 .collect();
-            let keys = key_stretches(&chords);
+            let notes: Vec<_> = text
+                .lines()
+                .skip(1)
+                .filter_map(|line| line.split(';').nth(2).map(marked_notes))
+                .collect();
+            assert_eq!(notes.len(), chords.len(), "{name}: the notes of every chord");
+            let beats = std::fs::read_to_string(beats).unwrap_or_default();
             Song {
                 name,
                 audio,
+                keys: key_stretches(&chords),
                 chords,
-                keys,
+                notes,
+                beats: Beats(real::table(&beats, ';').map(|b| (b[0], b[1] as usize)).collect()),
             }
+        })
+        .collect()
+}
+
+/// The beats marked in a song: when, and which of its bar (from 1).
+struct Beats(Vec<(f64, usize)>);
+
+impl Beats {
+    /// How long a beat lasts at `t`: the one under way, or where the beat
+    /// was lost for a while, the song's middle one.
+    fn period(&self, t: f64) -> f64 {
+        let gaps = || self.0.windows(2).map(|w| w[1].0 - w[0].0);
+        let at = self.0.partition_point(|b| b.0 <= t).max(1) - 1;
+        match gaps().nth(at.min(self.0.len().saturating_sub(2))) {
+            Some(gap) if gap > 0.0 && gap <= 1.5 => gap,
+            _ => {
+                let mut gaps: Vec<f64> = gaps().collect();
+                if gaps.is_empty() {
+                    0.5
+                } else {
+                    median_and_90th(&mut gaps).0
+                }
+            }
+        }
+    }
+
+    /// How many bars begin from `from` up to `to`.
+    fn bars(&self, from: f64, to: f64) -> usize {
+        self.0.iter().filter(|b| b.1 == 1 && b.0 >= from && b.0 < to).count()
+    }
+}
+
+/// The marked chords as the app settles its own: when each began that held
+/// for a beat and was not the one before it (a chord standing through what
+/// is no major or minor chord).
+fn settled_marks(chords: &[Marked], beats: &Beats) -> Vec<(f64, Chord)> {
+    let mut runs: Vec<Marked> = Vec::new();
+    for &(from, to, chord) in chords {
+        match runs.last_mut() {
+            Some(last) if chord.is_none() || chord == last.2 => last.1 = to,
+            _ if chord.is_some() => runs.push((from, to, chord)),
+            _ => {}
+        }
+    }
+    let mut out: Vec<(f64, Chord)> = Vec::new();
+    for (from, to, chord) in runs {
+        if let Some(chord) = chord
+            && to - from >= beats.period(from)
+            && out.last().is_none_or(|l| l.1 != chord)
+        {
+            out.push((from, chord));
+        }
+    }
+    out
+}
+
+/// The moves home among chords one after another, in the key standing at
+/// each: when, and how strong a move it is (`pull::homeward`).
+fn homes(chords: &[(f64, Chord)], keys: &[InKey]) -> Vec<(f64, f32)> {
+    chords
+        .windows(2)
+        .filter_map(|w| {
+            let weight = pull::homeward(w[0].1, w[1].1, standing(keys, w[1].0)?.0);
+            (weight > 0.0).then_some((w[1].0, weight))
         })
         .collect()
 }
@@ -487,6 +636,7 @@ struct Told {
     belief: Believed,
     word: Believed,
     minutes: f64,
+    pulled: Pulled,
 }
 
 /// A stream of chords as it would read dated back: `chord` from `began`
@@ -571,9 +721,11 @@ fn real_pull() {
             belief: Believed::default(),
             word: Believed::default(),
             minutes: audio.len() as f64 / (2.0 * RATE as f64 * 60.0),
+            pulled: Pulled::default(),
         };
         let (mut last, mut last_settled) = (None, None);
         hear(&audio, |a, t| {
+            out.pulled.hear(a, t);
             let (chord, settled) = (a.chords.chord, a.pull.settled);
             match last {
                 None => date_back(&mut out.told_line, f64::NEG_INFINITY, chord),
@@ -706,6 +858,353 @@ fn real_pull() {
     ] {
         scores::row("real_pull", "rwc-p", name, value);
     }
+    let pulled: Vec<&Pulled> = told.iter().map(|t| &t.pulled).collect();
+    pulled_lines(&songs, &pulled, minutes);
+}
+
+/// What is told of the harmony's pull through a song (seconds): the tension
+/// every hundredth of a second; each time it came home (dated back, and
+/// when it was told); each chord settled (dated back) and how unexpected it
+/// was; and each beat of the app's (when, the forecast a quarter into it,
+/// its changes a bar, and how many beats make eight bars).
+#[derive(Default)]
+struct Pulled {
+    tension: Vec<f32>,
+    homes: Vec<(f64, f64)>,
+    settled: Vec<(f64, f32)>,
+    beats: Vec<(f64, f32, f32, usize)>,
+    home_count: u32,
+    settled_since: f64,
+    beat: f64,
+}
+
+impl Pulled {
+    fn hear(&mut self, a: &Analysis, t: f64) {
+        let pull = &a.pull;
+        // (The analyzer's clock runs beside the music's.)
+        let dated = |at: f64| t - (a.time - at);
+        self.tension.push(pull.tension);
+        if pull.homes != self.home_count {
+            self.homes.push((dated(pull.home_at), t));
+        }
+        if pull.settled_since != self.settled_since {
+            self.settled.push((dated(pull.settled_since), pull.surprise));
+        }
+        (self.home_count, self.settled_since) = (pull.homes, pull.settled_since);
+        let beats = a.grid.beats();
+        if beats.floor() > self.beat {
+            self.beats.push((t, f32::NAN, f32::NAN, 8 * a.grid.meter()));
+        }
+        self.beat = self.beat.max(beats.floor());
+        if let Some(beat) = self.beats.last_mut()
+            && beat.1.is_nan()
+            && beats - self.beat >= 0.25
+        {
+            (beat.1, beat.2) = (pull.next, pull.per_bar);
+        }
+    }
+}
+
+/// The tension of a song's marked chords through the app's own formula, as
+/// the app eases it, every hundredth of a second: nothing where no major or
+/// minor chord is marked.
+fn marked_tension(song: &Song, moments: usize) -> Vec<Option<f32>> {
+    let mut tension = Tension::default();
+    let mut i = 0;
+    (0..moments)
+        .map(|n| {
+            let t = (n + 1) as f64 * 0.01;
+            while i + 1 < song.chords.len() && song.chords[i + 1].0 <= t {
+                i += 1;
+            }
+            let here = song.chords.get(i).filter(|c| c.0 <= t && t < c.1).and_then(|c| c.2);
+            let heard = here.zip(song.notes[i]).zip(standing(&song.keys, t));
+            let Some(((chord, (notes, bass)), (key, _))) = heard else {
+                tension.hear(pull::Felt::default(), 0.0, 0.0, 0.01);
+                return None;
+            };
+            let (mut chords, mut keys, mut low) = ([0.0; 25], [0.0; 25], [0.0; 13]);
+            (chords[chord.index()], keys[key.index()], low[bass as usize]) = (1.0, 1.0, 1.0);
+            let felt = pull::tension_of(&Sounding {
+                chords: &chords,
+                keys: &keys,
+                notes: &notes.map(|n| n as u8 as f32),
+                bass: &low,
+            });
+            tension.hear(felt, 1.0, 1.0, 0.01);
+            Some(tension.told)
+        })
+        .collect()
+}
+
+/// Pearson's correlation of pairs of numbers.
+fn together(pairs: &[(f64, f64)]) -> f64 {
+    let n = pairs.len().max(1) as f64;
+    let (mx, my) = (
+        pairs.iter().map(|p| p.0).sum::<f64>() / n,
+        pairs.iter().map(|p| p.1).sum::<f64>() / n,
+    );
+    let (mut xy, mut xx, mut yy) = (0.0, 0.0, 0.0);
+    for (x, y) in pairs {
+        (xy, xx, yy) = (xy + (x - mx) * (y - my), xx + (x - mx).powi(2), yy + (y - my).powi(2));
+    }
+    xy / (xx * yy).sqrt().max(1e-12)
+}
+
+/// Where each number stands among all of them in order, from 1; equal ones
+/// share the middle of their places.
+fn ranks(v: &[f64]) -> Vec<f64> {
+    let mut order: Vec<usize> = (0..v.len()).collect();
+    order.sort_by(|&a, &b| v[a].total_cmp(&v[b]));
+    let mut out = vec![0.0; v.len()];
+    let mut i = 0;
+    while i < order.len() {
+        let same = order[i..].iter().take_while(|&&k| v[k] == v[order[i]]).count();
+        for &k in &order[i..i + same] {
+            out[k] = i as f64 + (same + 1) as f64 / 2.0;
+        }
+        i += same;
+    }
+    out
+}
+
+/// How often one of those that are so is given more than one that is not
+/// (half for as much): the area under the ROC curve.
+fn told_apart(given: &[(f64, bool)]) -> f64 {
+    let ranks = ranks(&given.iter().map(|g| g.0).collect::<Vec<_>>());
+    let so = given.iter().filter(|g| g.1).count() as f64;
+    let not = given.len() as f64 - so;
+    let sum: f64 = ranks.iter().zip(given).filter(|(_, g)| g.1).map(|(r, _)| r).sum();
+    (sum - so * (so + 1.0) / 2.0) / (so * not).max(1.0)
+}
+
+/// Matches each of `told` with the first of `marked` within `NEAR` of it
+/// that no other has taken, both in order: pairs of their places.
+fn pairs(told: &[f64], marked: &[f64]) -> Vec<(usize, usize)> {
+    let mut taken = vec![false; told.len()];
+    let mut out = Vec::new();
+    for (m, &at) in marked.iter().enumerate() {
+        if let Some(i) = (0..told.len()).find(|&i| !taken[i] && (told[i] - at).abs() <= NEAR) {
+            taken[i] = true;
+            out.push((i, m));
+        }
+    }
+    out
+}
+
+/// The lines for the harmony's pull (B3 to B7), each against the marked
+/// chords, keys and beats.
+fn pulled_lines(songs: &[Song], pulled: &[&Pulled], minutes: f64) {
+    let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len().max(1) as f64;
+    let row = |name: &str, value: f64| scores::row("real_pull", "rwc-p", name, value);
+    let marks: Vec<Vec<(f64, Chord)>> = songs.iter().map(|s| settled_marks(&s.chords, &s.beats)).collect();
+
+    // B3: the tension against the formula on the marks; and falling where
+    // the dominant goes home.
+    let mut alike = Vec::new();
+    let mut falls = Vec::new();
+    let mut jolts = Vec::new();
+    for ((song, told), marks) in songs.iter().zip(pulled).zip(&marks) {
+        let truth = marked_tension(song, told.tension.len());
+        let both: Vec<(f64, f64)> = told
+            .tension
+            .iter()
+            .zip(&truth)
+            .filter_map(|(&a, b)| Some((a as f64, (*b)? as f64)))
+            .collect();
+        alike.push(together(&both));
+        let over = |from: f64, to: f64| {
+            let place = |t: f64| ((t * 100.0).round().max(0.0) as usize).min(told.tension.len());
+            let span = &told.tension[place(from)..place(to)];
+            span.iter().map(|&x| x as f64).sum::<f64>() / span.len().max(1) as f64
+        };
+        let drops: Vec<f64> = homes(marks, &song.keys)
+            .iter()
+            .filter(|h| h.1 == 1.0)
+            .map(|&(at, _)| {
+                let beat = song.beats.period(at);
+                over(at - beat, at) - over(at, at + beat)
+            })
+            .collect();
+        if !drops.is_empty() {
+            falls.push(mean(&drops));
+        }
+        jolts.extend(told.tension.windows(2).map(|w| (w[1] - w[0]).abs() as f64));
+    }
+    // (The songs drawn again and again, always the same way.)
+    let mut random = crate::audio::band::Rng(0x2545_f491);
+    let mut drawn: Vec<f64> = (0..10_000)
+        .map(|_| {
+            let draw: Vec<f64> = falls
+                .iter()
+                .map(|_| falls[random.next() as usize % falls.len()])
+                .collect();
+            mean(&draw)
+        })
+        .collect();
+    drawn.sort_by(f64::total_cmp);
+    let (low, high) = (drawn[drawn.len() / 40], drawn[drawn.len() - 1 - drawn.len() / 40]);
+    jolts.sort_by(f64::total_cmp);
+    let jolt = jolts[jolts.len() * 95 / 100];
+    let mut in_order = alike.clone();
+    in_order.sort_by(f64::total_cmp);
+    println!(
+        "B3, the tension against the formula on the chords as marked: r {:.3} a song (middle {:.3}, least {:.3}); where the dominant goes home, {:.3} higher in the beat before than after (95% of draws {low:.3} to {high:.3}, {} songs); 95 in 100 hundredths of a second change it by {jolt:.4} or less",
+        mean(&alike),
+        in_order[in_order.len() / 2],
+        in_order[0],
+        mean(&falls),
+        falls.len()
+    );
+    row("tension r", mean(&alike));
+    row("tension falls home", mean(&falls));
+    row("tension falls home, low", low);
+    row("tension jolt", jolt);
+
+    // B4: coming home.
+    let (mut told_homes, mut marked_homes, mut found, mut by_kind) = (0, 0, 0, [[0usize; 2]; 2]);
+    let mut late = Vec::new();
+    for ((song, told), marks) in songs.iter().zip(pulled).zip(&marks) {
+        let homes = homes(marks, &song.keys);
+        let mut order = told.homes.clone();
+        order.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let at: Vec<f64> = order.iter().map(|h| h.0).collect();
+        let matched = pairs(&at, &homes.iter().map(|h| h.0).collect::<Vec<_>>());
+        (told_homes, marked_homes) = (told_homes + at.len(), marked_homes + homes.len());
+        found += matched.len();
+        for &(_, weight) in &homes {
+            by_kind[(weight < 1.0) as usize][0] += 1;
+        }
+        for (i, m) in matched {
+            by_kind[(homes[m].1 < 1.0) as usize][1] += 1;
+            late.push(order[i].1 - homes[m].0);
+        }
+    }
+    let (f, found_share, right_share) = f_found_right(found, told_homes, marked_homes);
+    let false_homes = (told_homes - found) as f64 / minutes;
+    let (late, late90) = median_and_90th(&mut late);
+    println!(
+        "B4, coming home: F {f:.1}% (found {found_share:.1}%, right {right_share:.1}%); {false_homes:.2} false a minute ({:.2} told, {:.2} marked); from the dominant {:.1}% found, the gentler ways {:.1}%; told a median {late:.2} s after (90th percentile {late90:.2} s)",
+        told_homes as f64 / minutes,
+        marked_homes as f64 / minutes,
+        100.0 * by_kind[0][1] as f64 / by_kind[0][0].max(1) as f64,
+        100.0 * by_kind[1][1] as f64 / by_kind[1][0].max(1) as f64
+    );
+    row("home F", f);
+    row("false homes a minute", false_homes);
+
+    // B5: how unexpected a change was, against the same model on the marks.
+    let mut surprise = Vec::new();
+    for ((song, told), marks) in songs.iter().zip(pulled).zip(&marks) {
+        let mut followed = Followed::new();
+        let mut heard = Vec::new();
+        let expected: Vec<(f64, bool)> = (0..marks.len())
+            .map(|i| {
+                let (at, chord) = marks[i];
+                let fresh = !heard.contains(&chord);
+                heard.push(chord);
+                let key = standing(&song.keys, at).map_or(Chord::default(), |k| k.0);
+                let unexpected = if i == 0 {
+                    0.0
+                } else {
+                    followed.follow(marks[i - 1].1, chord, key)
+                };
+                (unexpected as f64, fresh)
+            })
+            .collect();
+        let at: Vec<f64> = told.settled.iter().map(|s| s.0).collect();
+        for (i, m) in pairs(&at, &marks.iter().map(|m| m.0).collect::<Vec<_>>()) {
+            if m > 0 {
+                surprise.push((told.settled[i].1 as f64, expected[m].0, expected[m].1));
+            }
+        }
+    }
+    let (told_ranks, marked_ranks) = (
+        ranks(&surprise.iter().map(|s| s.0).collect::<Vec<_>>()),
+        ranks(&surprise.iter().map(|s| s.1).collect::<Vec<_>>()),
+    );
+    let order = together(&told_ranks.into_iter().zip(marked_ranks).collect::<Vec<_>>());
+    let fresh = told_apart(&surprise.iter().map(|s| (s.0, s.2)).collect::<Vec<_>>());
+    println!(
+        "B5, how unexpected a change is, over {} changes matched: Spearman {order:.3} with the same on the marks; a chord new to the song told from one heard before: AUC {fresh:.3}",
+        surprise.len()
+    );
+    row("surprise spearman", order);
+    row("surprise new chord auc", fresh);
+
+    // B6: the change of chord foreseen on the coming beat.
+    let mut foreseen: Vec<(f64, bool)> = Vec::new();
+    for (song, told) in songs.iter().zip(pulled) {
+        let changes = marked_changes(&song.chords);
+        let end = song
+            .chords
+            .iter()
+            .filter(|c| c.2.is_some())
+            .map(|c| c.1)
+            .fold(0.0, f64::max);
+        for w in told.beats.windows(2) {
+            let (next, beat) = (w[1].0, w[1].0 - w[0].0);
+            if w[0].1.is_nan() || next < changes.first().copied().unwrap_or(f64::MAX) || next > end {
+                continue;
+            }
+            let from = changes.partition_point(|&c| c < next - 0.6 * beat);
+            let comes = changes.get(from).is_some_and(|&c| c <= next + 0.25 * beat);
+            foreseen.push((w[0].1 as f64, comes));
+        }
+    }
+    let rate = foreseen.iter().filter(|f| f.1).count() as f64 / foreseen.len().max(1) as f64;
+    let wrong = |guess: &dyn Fn(f64) -> f64| {
+        mean(
+            &foreseen
+                .iter()
+                .map(|&(p, comes)| (guess(p) - comes as u8 as f64).powi(2))
+                .collect::<Vec<_>>(),
+        )
+    };
+    let (apart, skill) = (told_apart(&foreseen), 1.0 - wrong(&|p| p) / wrong(&|_| rate).max(1e-12));
+    println!(
+        "B6, a change foreseen on the coming beat, over {} beats ({:.1}% with one): AUC {apart:.3}, Brier skill {skill:.3}",
+        foreseen.len(),
+        100.0 * rate
+    );
+    row("forecast auc", apart);
+    row("forecast brier skill", skill);
+
+    // B7: changes of chord a bar, over the last eight.
+    let (mut off, mut means) = (Vec::new(), Vec::new());
+    for ((song, told), marks) in songs.iter().zip(pulled).zip(&marks) {
+        let mut both = Vec::new();
+        for (i, &(at, _, per_bar, eight)) in told.beats.iter().enumerate() {
+            let Some(from) = i.checked_sub(eight).map(|k| told.beats[k].0) else {
+                continue;
+            };
+            let beat = (at - from) / eight as f64;
+            let bars = song.beats.bars(from - 0.5 * beat, at - 0.5 * beat);
+            if bars == 0 || per_bar.is_nan() {
+                continue;
+            }
+            let (from, to) = (from - 0.6 * beat, at - 0.6 * beat);
+            let changes = marks.iter().filter(|m| m.0 >= from && m.0 < to).count();
+            both.push((per_bar as f64, changes as f64 / bars as f64));
+        }
+        if !both.is_empty() {
+            off.push(mean(&both.iter().map(|b| (b.0 - b.1).abs()).collect::<Vec<_>>()));
+            means.push((
+                mean(&both.iter().map(|b| b.0).collect::<Vec<_>>()),
+                mean(&both.iter().map(|b| b.1).collect::<Vec<_>>()),
+            ));
+        }
+    }
+    println!(
+        "B7, changes of chord a bar over eight bars: off by {:.2} a song (told {:.2}, marked {:.2}); r over {} songs {:.3}",
+        mean(&off),
+        mean(&means.iter().map(|m| m.0).collect::<Vec<_>>()),
+        mean(&means.iter().map(|m| m.1).collect::<Vec<_>>()),
+        means.len(),
+        together(&means)
+    );
+    row("changes a bar, off by", mean(&off));
+    row("changes a bar, r over songs", together(&means));
 }
 
 /// An AAM song of the half heard: its number, its mix, and its parts (when
@@ -1467,4 +1966,40 @@ fn a_key_told_late_is_not_a_false_one() {
     });
     assert_eq!((astray.wrong, astray.switches), (1, 3));
     assert!((astray.turns[0].told.unwrap() - 3.0).abs() < 0.02);
+}
+
+#[test]
+fn marked_chords_settle_and_come_home() {
+    let chord = |root, minor| Some(Chord { root, minor });
+    // Two beats a second; C, G, a passing F between G and G, none, and C.
+    let beats = Beats((0..40).map(|i| (0.5 * i as f64, i % 4 + 1)).collect());
+    let marked = [
+        (0.0, 2.0, chord(0, false)),
+        (2.0, 3.0, chord(7, false)),
+        (3.0, 3.3, chord(5, false)),
+        (3.3, 4.0, chord(7, false)),
+        (4.0, 6.0, None),
+        (6.0, 8.0, chord(0, false)),
+        (8.0, 8.5, chord(9, true)),
+    ];
+    let settled = settled_marks(&marked, &beats);
+    let at: Vec<f64> = settled.iter().map(|s| s.0).collect();
+    assert_eq!(at, vec![0.0, 2.0, 6.0, 8.0]);
+    let key = Chord { root: 0, minor: false };
+    let home = homes(&settled, &[(0.0, f64::INFINITY, key)]);
+    assert_eq!(home, vec![(6.0, 1.0)]);
+    // Four bars begin in eight seconds, and a beat lasts half a second,
+    // also after the last.
+    assert_eq!(beats.bars(0.0, 8.0), 4);
+    assert!((beats.period(7.1) - 0.5).abs() < 1e-9 && (beats.period(90.0) - 0.5).abs() < 1e-9);
+}
+
+#[test]
+fn numbers_are_set_in_order_and_told_apart() {
+    assert_eq!(ranks(&[3.0, 1.0, 3.0, 2.0]), vec![3.5, 1.0, 3.5, 2.0]);
+    assert!((together(&[(1.0, 2.0), (2.0, 4.0), (3.0, 6.0)]) - 1.0).abs() < 1e-9);
+    // Of the two that are so, one above both others, one level with one.
+    let given = [(0.9, true), (0.5, true), (0.5, false), (0.1, false)];
+    assert!((told_apart(&given) - 3.5 / 4.0).abs() < 1e-9);
+    assert_eq!(pairs(&[1.0, 1.2, 5.0], &[1.1, 1.3, 9.0]), vec![(0, 0), (1, 1)]);
 }

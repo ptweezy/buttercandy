@@ -129,6 +129,8 @@ pub struct Harmony {
     pub key_step: i8,
     /// The pitch class of the bass note sounding, if one is.
     pub bass: Option<u8>,
+    /// Whether music was arriving when last told (`update`).
+    pub music: bool,
     /// The harmony net's whole answer to the last look (`hear_net`): how
     /// likely each chord is and none (the 25th), each key and none, each
     /// pitch class sounding, and each bass note and none (the 13th).
@@ -217,6 +219,7 @@ impl Harmony {
             key_before: None,
             key_step: 0,
             bass: None,
+            music: false,
             chords_heard: [0.0; 25],
             keys_heard: [0.0; 25],
             notes_heard: [0.0; 12],
@@ -243,10 +246,11 @@ impl Harmony {
     /// `Analysis::chord_answer` keeps it): the 12 pitch classes sounding,
     /// the bass note of 12 or none, the chord of 24 or none, and the key of
     /// 24 or none. Only kept: the chords and keys it weighs come by
-    /// `advise`, as they always did.
-    pub fn hear_net(&mut self, out: &[f32]) {
+    /// `advise`, as they always did. Whether it is another answer than the
+    /// last.
+    pub fn hear_net(&mut self, out: &[f32]) -> bool {
         if out.len() < 75 || out == self.answer.as_slice() {
-            return;
+            return false;
         }
         self.answer.clear();
         self.answer.extend_from_slice(out);
@@ -264,6 +268,7 @@ impl Harmony {
         for (p, x) in self.notes_heard.iter_mut().zip(&out[..12]) {
             *p = 1.0 / (1.0 + (-x).exp());
         }
+        true
     }
 
     /// Another song has begun: the key heard song by song starts over, and
@@ -294,6 +299,7 @@ impl Harmony {
     /// music is arriving (not nothing, nor a silence): the key heard song
     /// by song stands still without it.
     pub fn update(&mut self, chroma: &[f32; 12], voiced: f32, bass_hz: f32, bassline: f32, dt: f32, music: bool) {
+        self.music = music;
         let [settle, margin, hold] = if self.advised { ADVISED } else { ALONE };
         // (A test may try other weights and paces.)
         #[cfg(test)]

@@ -32,6 +32,7 @@ pub mod parts;
 pub mod phrase;
 pub mod player;
 pub mod pull;
+mod pull_tables;
 #[cfg(test)]
 mod real;
 mod resample;
