@@ -614,7 +614,7 @@ fn paced(total: usize, fps: Option<f32>) -> impl Iterator<Item = Paced> {
 
 /// What `a` shows at `t`, as judge.rs keeps it: as much of it as is scored
 /// here.
-fn frame(t: f64, a: &Analysis) -> judge::Frame {
+pub(super) fn frame(t: f64, a: &Analysis) -> judge::Frame {
     judge::Frame {
         t,
         beats: a.grid.beats(),
@@ -654,7 +654,7 @@ fn spliced(mut one: Hearing, other: Hearing, from: f64, at: f64) -> Hearing {
 }
 
 /// What was shown at `t` (the first moment kept from then on).
-fn shown(frames: &[judge::Frame], t: f64) -> Option<&judge::Frame> {
+pub(super) fn shown(frames: &[judge::Frame], t: f64) -> Option<&judge::Frame> {
     frames.get(frames.partition_point(|f| f.t < t - 0.005))
 }
 
@@ -851,11 +851,19 @@ fn caught(marked: &[f64], counted: &[f64], from: f64) -> Option<f64> {
         .map(|at| at - from)
 }
 
+/// Whether the count shown is on a beat (within a quarter of one), and that
+/// the beat `count` (from 1) of a bar of `meter` (as `early_bars` in real.rs
+/// counts).
+pub(super) fn in_place(shown: &judge::Frame, count: usize, meter: usize) -> bool {
+    let n = shown.beats.round();
+    (shown.beats - n).abs() <= 0.25
+        && shown.meter == meter
+        && (n as i64 - shown.first as i64).rem_euclid(meter as i64) as usize == count - 1
+}
+
 /// Of a song's marked beats in its first ten seconds (from `from`, its
 /// marks falling `shift` later in the stream), how many, and at how many
-/// the count shown was on a beat (within a quarter of one) at that beat's
-/// place in the bar, with as many beats to the bar (as `early_bars` in
-/// real.rs counts).
+/// the count shown was at their place in the bar.
 fn bars(piece: &Piece, shift: f64, from: f64, frames: &[judge::Frame]) -> [usize; 2] {
     let mut out = [0; 2];
     let meter = piece.meter;
@@ -870,12 +878,8 @@ fn bars(piece: &Piece, shift: f64, from: f64, frames: &[judge::Frame]) -> [usize
         let Some(f) = shown(frames, t) else {
             continue;
         };
-        let n = f.beats.round();
-        let right = (f.beats - n).abs() <= 0.25
-            && f.meter == meter
-            && (n as i64 - f.first as i64).rem_euclid(meter as i64) as usize == count - 1;
         out[0] += 1;
-        out[1] += right as usize;
+        out[1] += in_place(f, count, meter) as usize;
     }
     out
 }
@@ -914,17 +918,17 @@ fn dumped(dir: &Path, name: &str, heard: &Heard, how: How, hearing: &Hearing) {
 }
 
 /// A recording heard here.
-struct Piece {
-    name: String,
-    path: PathBuf,
+pub(super) struct Piece {
+    pub(super) name: String,
+    pub(super) path: PathBuf,
     /// Its marked beats, and which beat of its bar each is (1 its first; 0
     /// where the marks do not say).
-    beats: Vec<f64>,
-    counts: Vec<usize>,
+    pub(super) beats: Vec<f64>,
+    pub(super) counts: Vec<usize>,
     /// Beats to its bar: the most the marks count to.
-    meter: usize,
+    pub(super) meter: usize,
     /// Its marked sections, from when and what (of the RWC songs).
-    sections: Vec<(f64, String)>,
+    pub(super) sections: Vec<(f64, String)>,
 }
 
 /// The recordings of a set that are heard here (every other one, as in
@@ -956,7 +960,7 @@ pub(super) fn set(name: &str, held: usize) -> Vec<(String, PathBuf, Vec<f64>)> {
 }
 
 /// The same recordings, with all that is marked of each.
-fn pieces(name: &str, held: usize) -> Vec<Piece> {
+pub(super) fn pieces(name: &str, held: usize) -> Vec<Piece> {
     let read = |path: &PathBuf| std::fs::read_to_string(path).unwrap_or_default();
     // (Where the beats of each are marked, and its sections.)
     let marks: Vec<(PathBuf, Option<PathBuf>)> = match name {

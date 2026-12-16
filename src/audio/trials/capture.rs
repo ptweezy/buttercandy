@@ -10,7 +10,10 @@
 //! - `capture_life`, through `life` (system audio) or `life@<condition>`
 //!   (a microphone): whether another song is told where one begins, and
 //!   none where none does; how well the beat is kept after whatever came
-//!   between; what is heard in talk and in silence.
+//!   between; what is heard in talk and in silence; and how well the beat
+//!   and the bars are kept after each song told, right or wrong (tells.rs).
+//!   `BUTTERCANDY_ORDERS=7` hears whole songs as they are lived with and no
+//!   other set, the songs in so many orders: for more songs told to go by.
 //! - `capture_state`: whether music is heard as music, talk as talk, and a
 //!   pause as nothing but the room, and how soon. Through a life, or for
 //!   single songs through any other condition (or none).
@@ -31,12 +34,13 @@
 use std::collections::HashSet;
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
+use std::sync::{Condvar, Mutex};
 
-use super::{Analysis, RATE, band, each, player, real};
+use super::{Analysis, RATE, band, each, player, real, tells};
 use crate::audio::band::Rng;
-use crate::audio::capture::{self, Change, Condition, Join, Kind, Life, Lived, Span, Stream, Who};
+use crate::audio::capture::{self, Captured, Change, Condition, Join, Kind, Life, Lived, Span, Stream, Who};
 use crate::audio::changes::{self, EARLY, WITHIN, early, frames, seconds};
-use crate::audio::judge::f_measure;
+use crate::audio::judge::{self, f_measure};
 use crate::audio::{ring::Tap, scores, teach};
 
 /// The frames of the picture a second these hear at, but for
@@ -86,6 +90,8 @@ struct Seen {
     /// After each frame of the picture: how far into the sound it had been
     /// heard, what was said of it, and how sure that somebody sings.
     frames: Vec<(f64, Said, f32)>,
+    /// And the count shown.
+    counted: Vec<judge::Frame>,
 }
 
 /// Hears `audio` (stereo, at `RATE`) through `c` as the app would.
@@ -93,6 +99,11 @@ fn see(c: &Condition, audio: Vec<f32>, seed: u64) -> Seen {
     let heard = c.apply(&audio, RATE, seed);
     // (A stream takes hundreds of megabytes.)
     drop(audio);
+    see_heard(c, &heard)
+}
+
+/// The same of what `c` has made of it already.
+fn see_heard(c: &Condition, heard: &Captured) -> Seen {
     let mut a = Analysis::new().mindful();
     a.heard_by(c.source());
     // (As reactive as the app is set to begin with.)
@@ -100,7 +111,7 @@ fn see(c: &Condition, audio: Vec<f32>, seed: u64) -> Seen {
     let mut seen = Seen::default();
     let (mut songs, mut count, mut before) = (a.form.songs, a.grid.beats(), 0.0);
     let mut counts = [0.0f32; 4];
-    capture::feed(&heard, &mut a, FPS, |a, t| {
+    capture::feed(heard, &mut a, FPS, |a, t| {
         if a.form.songs > songs {
             songs = a.form.songs;
             seen.tells.push(t);
@@ -114,6 +125,7 @@ fn see(c: &Condition, audio: Vec<f32>, seed: u64) -> Seen {
         for (v, (when, _)) in new_hits(a, &mut counts) {
             seen.hits[v].push(t - when);
         }
+        seen.counted.push(changes::frame(t, a));
         a.follow(None);
         seen.frames.push((t, said(a), a.singing));
     });
@@ -256,6 +268,10 @@ fn sets(people: &[Vec<Vec<f32>>; 2]) -> Vec<Streams<'_>> {
             });
         }
     }
+    if let Some(times) = std::env::var("BUTTERCANDY_ORDERS").ok().and_then(|n| n.parse().ok()) {
+        sets.truncate(1);
+        sets[0].times = times;
+    }
     sets
 }
 
@@ -298,18 +314,47 @@ fn orders(set: &Streams, n: usize) -> Vec<(u64, Vec<usize>)> {
         .collect()
 }
 
+/// How many streams are made at once, however many are heard: one takes
+/// some two gigabytes while it is made, and a fifth of that from then on.
+const MADE_AT_ONCE: usize = 3;
+
+/// Lets in only so many at a time: how many more just now.
+struct Gate(Mutex<usize>, Condvar);
+
+/// One that was let in, until it is dropped.
+struct LetIn<'a>(&'a Gate);
+
+impl Gate {
+    fn enter(&self) -> LetIn<'_> {
+        let more = self.0.lock().unwrap();
+        *self.1.wait_while(more, |more| *more == 0).unwrap() -= 1;
+        LetIn(self)
+    }
+}
+
+impl Drop for LetIn<'_> {
+    fn drop(&mut self) {
+        *self.0.0.lock().unwrap() += 1;
+        self.0.1.notify_one();
+    }
+}
+
 /// Lays and hears every stream of a set through the life
 /// `BUTTERCANDY_CAPTURE` names, and what `work` makes of each.
 fn live<R: Send>(set: &Streams, pieces: &[Piece], work: impl Fn(&Lived, &Seen) -> R + Sync) -> Vec<R> {
     let name = wanted();
+    let making = Gate(Mutex::new(MADE_AT_ONCE), Condvar::new());
     each(&orders(set, pieces.len()), |(seed, order)| {
         let c = capture::lived_through(&name, *seed)
             .unwrap_or_else(|| panic!("BUTTERCANDY_CAPTURE={name}: streams are heard through life or life@living"));
+        let one = making.enter();
         let mut lived = capture::life(order, |i| Some(read(&pieces[i])), &set.life, *seed);
         if c.mic.is_some() {
             lived.in_a_room();
         }
-        let seen = see(&c, std::mem::take(&mut lived.audio), *seed);
+        let heard = c.apply(&std::mem::take(&mut lived.audio), RATE, *seed);
+        drop(one);
+        let seen = see_heard(&c, &heard);
         work(&lived, &seen)
     })
 }
@@ -429,23 +474,11 @@ fn told(lived: &Lived, tells: &[f64]) -> Told {
     let mut at_event = vec![0; events.len()];
     let mut begun = false;
     for &t in tells {
-        let change = lived.changes.iter().position(|c| {
-            let over = if matches!(c.how, Join::TalkOver(_)) {
-                c.clear
-            } else {
-                c.at
-            };
-            t >= c.from - EARLY && t < over + WITHIN
-        });
-        let an_ad_begins = lived
-            .spans
-            .iter()
-            .any(|s| s.kind == Kind::Ad && t >= s.from - EARLY && t < s.from + WITHIN);
-        if let Some(i) = change {
+        if let Some(i) = another_begins(lived, t) {
             out.changes[i].1 = out.changes[i].1.or(Some(t - lived.changes[i].at));
         } else if !begun && t < WITHIN {
             begun = true;
-        } else if an_ad_begins {
+        } else if an_ad_begins(lived, t) {
         } else if let Some(i) = events.iter().position(|&(_, from, to)| t >= from && t < to) {
             at_event[i] += 1;
         } else {
@@ -454,6 +487,42 @@ fn told(lived: &Lived, tells: &[f64]) -> Told {
     }
     out.events = events.iter().map(|e| e.0).zip(at_event).collect();
     out
+}
+
+/// The change of song that one told at `t` is told at, if it is.
+fn another_begins(lived: &Lived, t: f64) -> Option<usize> {
+    lived.changes.iter().position(|c| {
+        let over = if matches!(c.how, Join::TalkOver(_)) {
+            c.clear
+        } else {
+            c.at
+        };
+        t >= c.from - EARLY && t < over + WITHIN
+    })
+}
+
+fn an_ad_begins(lived: &Lived, t: f64) -> bool {
+    lived
+        .spans
+        .iter()
+        .any(|s| s.kind == Kind::Ad && t >= s.from - EARLY && t < s.from + WITHIN)
+}
+
+/// Each song told, with whether one begins there: none for a stream's first
+/// song and where an ad begins, which are neither right nor wrong (`told`).
+fn right_or_wrong(lived: &Lived, tells: &[f64]) -> Vec<(f64, Option<bool>)> {
+    let mut begun = false;
+    let mut right = |t: f64| {
+        if another_begins(lived, t).is_some() {
+            return Some(true);
+        }
+        if !begun && t < WITHIN {
+            begun = true;
+            return None;
+        }
+        (!an_ad_begins(lived, t)).then_some(false)
+    };
+    tells.iter().map(|&t| (t, right(t))).collect()
 }
 
 // ---- the beat after what came between --------------------------------------------------------------
@@ -581,14 +650,22 @@ fn capture_life() {
             println!("{}: not there (looked in {})", set.music, real::root().display());
             continue;
         }
-        let results = live(&set, &pieces, |lived, seen| {
+        let marked = changes::pieces(set.music, held() as usize);
+        let (results, kept): (Vec<_>, Vec<_>) = live(&set, &pieces, |lived, seen| {
+            let marks = tells::Marks::of(lived, &marked);
+            let right = right_or_wrong(lived, &seen.tells);
             (
-                told(lived, &seen.tells),
-                kept_up(lived, &seen.beats, |song| pieces[song].2.clone()),
-                besides(lived, &seen.hits),
-                sung_in_talk(lived, &seen.frames),
+                (
+                    told(lived, &seen.tells),
+                    kept_up(lived, &seen.beats, |song| pieces[song].2.clone()),
+                    besides(lived, &seen.hits),
+                    sung_in_talk(lived, &seen.frames),
+                ),
+                tells::kept(&marks, &right, &seen.beats, &seen.counted),
             )
-        });
+        })
+        .into_iter()
+        .unzip();
         let (test, name) = ("capture_life", set.name);
         let hours: f64 = results.iter().map(|r| r.0.hours).sum();
         println!(
@@ -684,6 +761,7 @@ fn capture_life() {
         let sung = percent(sung, of);
         println!("  singing told in talk: {} of the time", shown(sung, 0, "%"));
         keep(test, name, "singing in talk %", sung);
+        tells::lines(test, name, &kept);
     }
 }
 
@@ -1544,6 +1622,11 @@ mod tests {
         assert_eq!(at("the volume moved"), [1]);
         assert_eq!((told.elsewhere, told.events.len()), (2, 6));
         assert!((told.hours - 500.0 / 3600.0).abs() < 1e-9);
+        // The same, each for itself: the stream's first song and the ad's
+        // beginning are neither right nor wrong.
+        let (y, n) = (Some(true), Some(false));
+        let each: Vec<Option<bool>> = right_or_wrong(&stream, &tells).iter().map(|t| t.1).collect();
+        assert_eq!(each, [None, y, y, n, y, n, n, n, None, n, y, n, n, n]);
     }
 
     #[test]
