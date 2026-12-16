@@ -348,30 +348,27 @@ pub fn heard_through(name: &str) {
     }
 }
 
-/// What a score is heard as: `clean`, or what `BUTTERCANDY_CAPTURE` names
-/// once something has been heard through it. A measure that does not know
-/// the switch (it feeds an analyzer for itself) has heard the music clean,
-/// and may not keep its scores as heard through a condition.
-pub fn heard_as() -> String {
+/// Refuses a score where `BUTTERCANDY_CAPTURE` names a condition and nothing
+/// has been heard through it: a measure that does not know the switch (it
+/// feeds an analyzer for itself) has heard the music clean, and its scores
+/// may not be kept as heard through a condition.
+pub fn refuse_unheard() {
+    let value = std::env::var("BUTTERCANDY_CAPTURE").unwrap_or_default();
     let through = THROUGH.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    named_as(std::env::var("BUTTERCANDY_CAPTURE").ok().as_deref(), &through)
+    assert!(
+        is_heard(&value, &through),
+        "nothing was heard through BUTTERCANDY_CAPTURE={value}, only through {through:?}: this measure does not know \
+         the switch (it must hear through judge::play or capture::hand_over)"
+    );
 }
 
-/// `heard_as`, for a value of `BUTTERCANDY_CAPTURE` and what has been heard
-/// through.
-fn named_as(value: Option<&str>, through: &BTreeSet<String>) -> String {
-    match value.map(str::trim) {
-        None | Some("" | "clean") => "clean".into(),
-        Some(name) => {
-            // (A stream's microphone is named after the `@`.)
-            let by = name.rsplit('@').next().unwrap_or(name);
-            assert!(
-                through.contains(by),
-                "nothing was heard through BUTTERCANDY_CAPTURE={name}, only through {through:?}: this measure does \
-                 not know the switch (it must hear through judge::play or capture::hand_over)"
-            );
-            name.into()
-        }
+/// Whether a score may be kept as heard through what `value` (of
+/// `BUTTERCANDY_CAPTURE`) names, with `through` heard through so far.
+fn is_heard(value: &str, through: &BTreeSet<String>) -> bool {
+    match value.trim() {
+        "" | "clean" => true,
+        // (A stream's microphone is named after the `@`.)
+        name => through.contains(name.rsplit('@').next().unwrap_or(name)),
     }
 }
 
@@ -4117,23 +4114,20 @@ mod tests {
         if std::env::var_os("BUTTERCANDY_CAPTURE").is_none() {
             assert!(from_env().is_none());
         }
-        // A score is kept as heard through what something was heard
-        // through, and through nothing else.
+        // A score is kept as heard through a condition only where something
+        // was.
         let through = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<BTreeSet<String>>();
         for (value, names, kept) in [
-            (None, &[][..], "clean"),
-            (Some("clean"), &[], "clean"),
-            (Some("living"), &["living"], "living"),
-            (Some("life@living"), &["living"], "life@living"),
-            (Some("life"), &["life"], "life"),
+            ("", &[][..], true),
+            ("clean", &[], true),
+            ("living", &["living"], true),
+            ("life@living", &["living"], true),
+            ("life", &["life"], true),
+            ("living", &[], false),
+            ("living", &["blocks", "room"], false),
+            ("life@living", &["life"], false),
         ] {
-            assert_eq!(named_as(value, &through(names)), kept);
-        }
-        for (value, names) in [("living", &[][..]), ("living", &["blocks"]), ("life@living", &["life"])] {
-            assert!(
-                std::panic::catch_unwind(|| named_as(Some(value), &through(names))).is_err(),
-                "{value} was not heard, only {names:?}"
-            );
+            assert_eq!(is_heard(value, &through(names)), kept, "{value} with {names:?} heard");
         }
         // One key for each definition, and a new one for any change.
         let keys: HashSet<u64> = battery().iter().chain(&apart()).map(Condition::digest).collect();
