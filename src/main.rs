@@ -90,9 +90,10 @@ Headless rendering (no window, no audio device):
                        played as a file of whole passes of its sections),
                        live (as the app hears system audio: nothing known
                        ahead, a new song told by ear, and nothing at all
-                       while the music is silent) or mic (as live, but the
-                       silence keeps coming, as from a microphone); every
-                       frame is given its music at once
+                       where the music's player would have stopped: where it
+                       is exactly silent for a second and a half or more) or
+                       mic (as live, but every silence comes, as from a
+                       microphone); every frame is given its music at once
   --survey-speed <x>   how many times faster than it plays --hear file hears
                        the file through (default 20, about the app's pace on
                        a fast computer; done: all of it before it plays)

@@ -11,6 +11,7 @@
 //! writes down what the ear believed as it went.
 
 use std::io::Write;
+use std::ops::Range;
 
 use crate::Opts;
 use crate::audio::Source;
@@ -100,11 +101,13 @@ pub enum Hear {
     /// long.
     File,
     /// As the app hears system audio: nothing known ahead, where a song
-    /// begins told by ear, and nothing given at all while the music is
-    /// silent (loopback capture gives nothing while nothing plays).
+    /// begins told by ear, and nothing given at all where whatever plays the
+    /// music would have stopped (loopback capture gives nothing while
+    /// nothing plays): through an exact silence of `STOPPED` seconds or
+    /// more, from its first frame.
     Live,
     /// As the app hears a microphone, which keeps giving sound through a
-    /// silence: as `Live`, with the silence given as it comes.
+    /// silence: as `Live`, with every silence given as it comes.
     Mic,
 }
 
@@ -139,6 +142,12 @@ impl Hear {
         }
     }
 }
+
+/// How long the music is exactly silent, in seconds, where whatever plays it
+/// is taken to have stopped (`Hear::Live`). While it goes on it hands over
+/// the silences in its music as it does the rest, and those are shorter: the
+/// longest inside 220 songs measured was of 1.4 s.
+const STOPPED: f64 = 1.5;
 
 /// How many times faster than it plays the app's survey hears a file
 /// through beside it: about its pace on a fast computer (`survey.rs`).
@@ -175,6 +184,23 @@ fn reach() -> u64 {
     (ahead::REACH * RATE as f64) as u64
 }
 
+/// Where whatever plays `music` (interleaved stereo at `RATE`) would have
+/// stopped, in frames of it: each stretch that is exactly silent for
+/// `STOPPED` seconds or more.
+fn stops(music: &[f32]) -> Vec<Range<u64>> {
+    let least = (STOPPED * RATE as f64) as u64;
+    let (mut stops, mut from) = (Vec::new(), 0);
+    for silence in music.as_chunks::<2>().0.split(|frame| *frame != [0.0; 2]) {
+        let to = from + silence.len() as u64;
+        if to - from >= least {
+            stops.push(from..to);
+        }
+        // (The next begins after the frame that ended this one.)
+        from = to + 1;
+    }
+    stops
+}
+
 /// What a take plays, frame by frame, and how the analyzer is told of it:
 /// as the app tells it each frame (`app.rs`), the music heard, then what is
 /// known of it ahead, then what is known of it from its survey. Every frame
@@ -192,9 +218,11 @@ struct Listen<'a> {
     track: Option<&'a [f32]>,
     /// This frame's music, interleaved stereo.
     audio: Vec<f32>,
-    /// What is known of the music ahead, and how far ahead.
+    /// What is known of the music ahead.
     hits: Option<Vec<Hit>>,
-    reach: u64,
+    /// Where whatever plays the music would have stopped, and nothing comes
+    /// (`Hear::Live`).
+    stops: Vec<Range<u64>>,
     /// What the file's survey has handed the picture by each frame
     /// (`Hear::File`).
     known: Option<&'a [Option<Known>]>,
@@ -228,26 +256,33 @@ impl<'a> Listen<'a> {
         if let Some(voice) = solo {
             synth.voices = std::array::from_fn(|i| i == voice);
         }
-        // The music is played here, so it is known ahead, as in the app: its
-        // score, heard all at once from a second synth playing the same (or
-        // from the sound file, with silence after its end). Not so of music
-        // from elsewhere.
-        let reach = reach();
-        let hits = (!silent && !hear.elsewhere()).then(|| {
-            let mut all = vec![0.0f32; played_by(frames, fps) as usize * 2 + reach as usize * 2];
+        // All the music of the take, and as far on as the app knows it ahead:
+        // the sound file, with silence after it, or a second synth playing the
+        // same.
+        let music = || {
+            let len = (played_by(frames, fps) + reach()) as usize * 2;
+            let mut music = vec![0.0f32; len];
             match track {
                 Some(track) => {
-                    let n = track.len().min(all.len());
-                    all[..n].copy_from_slice(&track[..n]);
+                    let n = track.len().min(len);
+                    music[..n].copy_from_slice(&track[..n]);
                 }
                 None => {
                     let mut twin = DemoSynth::new(RATE);
                     twin.voices = synth.voices;
-                    twin.render(&mut all);
+                    twin.render(&mut music);
                 }
             }
-            ahead::score(&all, RATE, a.sensitivity, a.reactivity)
-        });
+            music
+        };
+        // It is played here, so it is known ahead, as in the app: its score,
+        // heard all at once. Not so of music from elsewhere, which stops
+        // coming where its player would have stopped.
+        let hits = (!silent && !hear.elsewhere()).then(|| ahead::score(&music(), RATE, a.sensitivity, a.reactivity));
+        let stops = match hear {
+            Hear::Live if !silent => stops(&music()),
+            _ => Vec::new(),
+        };
         Self {
             hear,
             silent,
@@ -257,7 +292,7 @@ impl<'a> Listen<'a> {
             track,
             audio: Vec::new(),
             hits,
-            reach,
+            stops,
             known,
             sensed: None,
             frames: 0,
@@ -279,10 +314,11 @@ impl<'a> Listen<'a> {
                 }
                 None => self.synth.render(&mut self.audio),
             }
-            // (System audio stops coming while the music is silent; a
-            // microphone, and the music the app plays, keep coming.)
-            let stalled = self.hear == Hear::Live && self.audio.iter().all(|s| *s == 0.0);
-            if !stalled {
+            // (System audio stops coming with the first frame wholly past
+            // where its player stopped; a microphone, and the music the app
+            // plays, keep coming.)
+            let (from, to) = (self.played, self.played + n);
+            if !self.stops.iter().any(|stop| stop.start <= from && to <= stop.end) {
                 self.tap.push_interleaved(&self.audio, 2);
             }
         }
@@ -292,7 +328,7 @@ impl<'a> Listen<'a> {
         a.update((!self.silent).then_some(&self.tap), dt);
         if let Some(hits) = &self.hits {
             let now = self.tap.written();
-            a.ahead = Some(Ahead::of(hits, 1, now, now + self.reach, RATE));
+            a.ahead = Some(Ahead::of(hits, 1, now, now + reach(), RATE));
         }
         // And what is known of it from its survey, which the app tells the
         // analyzer every frame (nothing, but of a file), and with which what
@@ -1476,24 +1512,45 @@ mod tests {
     }
 
     #[test]
-    fn system_audio_stops_coming_in_a_silence() {
-        // Two seconds of the demo, then two of silence, then the demo again.
-        let mut music = vec![0.0f32; RATE as usize * 2 * 6];
+    fn system_audio_stops_coming_where_its_player_would_have_stopped() {
+        // Eight seconds of the demo as a sound file, with two silences made
+        // in it: one no longer than a song's own, and one that is.
+        let at = |seconds: f64| (seconds * RATE as f64) as usize * 2;
+        let mut music = vec![0.0f32; at(8.0)];
         DemoSynth::new(RATE).render(&mut music);
-        music[RATE as usize * 4..RATE as usize * 8].fill(0.0);
-        let mut surveys = Surveys::default();
+        music[at(2.0)..at(3.4)].fill(0.0);
+        music[at(5.005)..at(6.605)].fill(0.0);
+        // The first comes as the music does. Of the second nothing comes,
+        // from the first frame wholly in it (the 302nd) to the last (the
+        // 396th), nor of the silence after the file's end (from the 481st
+        // on), though the take ends half a second into that. Through a
+        // microphone all of it comes.
+        let stopped = |frame: u64| frame.clamp(301, 396) - 301 + frame.max(480) - 480;
         for hear in [Hear::Live, Hear::Mic] {
-            play(hear, 60.0, 6 * 60, Some(&music), &mut surveys, |t, _, listen| {
-                let played = listen.played;
-                // (Nothing comes from the first frame wholly silent to the
-                // last, for system audio.)
-                let silent = match hear {
-                    Hear::Live => played.clamp(2 * RATE as u64, 4 * RATE as u64) - 2 * RATE as u64,
-                    _ => 0,
-                };
-                assert_eq!(listen.tap.written(), played - silent, "{hear:?} at {t:.3} s");
-            });
+            play(
+                hear,
+                60.0,
+                8 * 60 + 30,
+                Some(&music),
+                &mut Surveys::default(),
+                |t, _, listen| {
+                    let frame = listen.frames as u64;
+                    let came = if hear == Hear::Live {
+                        frame - stopped(frame)
+                    } else {
+                        frame
+                    };
+                    assert_eq!(listen.tap.written(), came * 800, "{hear:?} at {t:.3} s");
+                },
+            );
         }
+        // Nor does a voice of the demo stop between its notes: the bass alone
+        // comes all the while, once it has begun.
+        let bass = Listen::new(Hear::Live, false, Some(3), 60.0, 30 * 60, None, None, &Analysis::new());
+        let [before] = &bass.stops[..] else {
+            panic!("{:?}", bass.stops)
+        };
+        assert_eq!(before.start, 0);
     }
 
     #[test]
