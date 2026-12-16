@@ -441,7 +441,7 @@ impl Pull {
             self.next = self.beats.foresee(count);
         }
 
-        // The tension, in the key as far as it is known.
+        // The tension, as far as the music keeps to a key.
         if looked {
             self.felt = tension_of(&Sounding {
                 chords: &harmony.chords_heard,
@@ -450,8 +450,8 @@ impl Pull {
                 bass: &harmony.bass_heard,
             });
         }
-        let sure = if harmony.music { harmony.song_key_sure } else { 0.0 };
-        self.eased.hear(self.felt, harmony.belief, sure, dt);
+        let in_key = if harmony.music { harmony.in_key } else { 0.0 };
+        self.eased.hear(self.felt, harmony.belief, in_key, dt);
         self.tension = self.eased.told;
     }
 }
@@ -498,7 +498,7 @@ impl Analysis {
     /// A frame of the picture, `dt` seconds long, with what is `known` of
     /// a file heard through before.
     pub(super) fn follow_pull(&mut self, known: &Option<Known>, _dt: f32) {
-        self.pull.told_at = known.is_some().then(|| self.time + self.lead as f64);
+        self.pull.told_at = known.is_some().then_some(self.time + self.lead as f64);
     }
 }
 

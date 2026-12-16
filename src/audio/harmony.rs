@@ -132,6 +132,10 @@ pub struct Harmony {
     /// another song begins, and stands still while no music plays.
     pub song_key: Chord,
     pub song_key_sure: f32,
+    /// How far the notes of the song's last while keep to one key, 0..1,
+    /// whichever it is: how much of a home there is for the harmony to pull
+    /// toward.
+    pub in_key: f32,
     /// Seconds since the key shown last changed (infinite before a first
     /// change), which it does a while after the music has; the last key known
     /// before it, if one was; and the step from that in semitones, -5..6 (0
@@ -240,6 +244,7 @@ impl Harmony {
             key_sure: 0.0,
             song_key: Chord::default(),
             song_key_sure: 0.0,
+            in_key: 0.0,
             key_age: f32::INFINITY,
             key_before: None,
             key_step: 0,
@@ -480,6 +485,7 @@ impl Harmony {
             [&self.by_song, &self.through].map(|t| (t.key, t.sure, t.known))
         };
         (self.song_key, self.song_key_sure, _) = by_song;
+        self.in_key = self.by_song.sure;
         let (key, sure, known) = if self.keys_by_song { by_song } else { through };
         if key != self.key {
             self.key_age = 0.0;
