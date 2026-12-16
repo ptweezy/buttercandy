@@ -1719,7 +1719,9 @@ mod tests {
     #[test]
     fn what_was_sensed_reads_back_as_it_was_written() {
         for unknowing in [false, true] {
+            // (And exactly so, a bar all but over as no bar more.)
             let sense = Sense {
+                phrase: [7.99996, 1.0 / 3.0, 1.0e-7, 9.999_99],
                 unknowing,
                 ..made_up(5)
             };
