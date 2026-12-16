@@ -769,10 +769,13 @@ pub struct Grid {
     own: bool,
     /// When the last song was told, by the grid's own time.
     told_at: f64,
-    /// How many times the grid has begun again, and when each song was
-    /// told.
+    /// How many times the grid has begun again, how many of those were
+    /// after a silence that the pulse net hears afresh after too, and when
+    /// each song was told.
     #[cfg(test)]
     begun: u32,
+    #[cfg(test)]
+    silences: u32,
     #[cfg(test)]
     pub song_log: Vec<f64>,
     /// Why the grid began again or lost its hold, and when (see `Cause`);
@@ -916,6 +919,24 @@ impl Grid {
     /// comb catches at.
     pub fn advise_beat(&mut self, said: Said, ago: f32) {
         (self.said, self.said_for) = (said, ago);
+    }
+
+    /// Take the pulse net's words on the music just heard as it says them
+    /// on hearing that again, begun again where a song began (`words`, one
+    /// every `apart` seconds, the last of them said `since` seconds ago):
+    /// they take the place of what it had said, wherever that is still
+    /// weighed. Of what came before the first of them it has said nothing.
+    pub fn advise_again(&mut self, words: &[Said], apart: f64, since: f64) {
+        for i in 0..self.filled {
+            // (The word there was at the sample's moment: the last said by
+            // then.)
+            let ago = self.time - self.due + (i + 1) as f64 / RATE - since;
+            let back = (ago / apart - 1e-6).ceil().max(0.0) as usize;
+            let near = words.len().checked_sub(back + 1).map_or(0.0, |at| {
+                words[at].on_beat((back as f64 * apart - ago).max(0.0) as f32, self.period)
+            });
+            self.on_beat[(self.head + SPAN - 1 - i) % SPAN] = near;
+        }
     }
 
     /// What the net's two words count for (a test may try others).
@@ -1070,6 +1091,8 @@ impl Grid {
             told_at: f64::NEG_INFINITY,
             #[cfg(test)]
             begun: 0,
+            #[cfg(test)]
+            silences: 0,
             #[cfg(test)]
             song_log: Vec::new(),
             #[cfg(test)]
@@ -1273,6 +1296,8 @@ impl Grid {
                 // is in doubt, and what fell on which beat counts for
                 // little beside what is to come.)
                 self.begin_again(0);
+                #[cfg(test)]
+                self.causes.push((self.time, Cause::Silence));
                 self.sure *= 0.5;
                 // (Unless it was a pause whoever plays the music has told
                 // of, the net hears afresh too, and its beat is shown until
@@ -1281,6 +1306,10 @@ impl Grid {
                 // (Where they had no silence to begin again in, a song
                 // being awaited: now.)
                 self.hear_anew = self.after_silence && !self.begun_in_silence;
+                #[cfg(test)]
+                {
+                    self.silences += self.after_silence as u32;
+                }
                 if self.lead.2 && !self.same {
                     self.let_go();
                 }
@@ -1642,15 +1671,6 @@ impl Grid {
         #[cfg(test)]
         {
             self.begun += 1;
-            // (What it keeps says why: nothing after a silence, a moment
-            // where the mind told of a song, a few seconds where the music
-            // went on at another tempo.)
-            let why = match keep {
-                0 => Cause::Silence,
-                SINCE => Cause::Mind,
-                _ => Cause::Tempo,
-            };
-            self.causes.push((self.time, why));
         }
     }
 
@@ -1659,6 +1679,13 @@ impl Grid {
     #[cfg(test)]
     pub fn begun(&self) -> u32 {
         self.begun
+    }
+
+    /// How many times the music has sounded again after a silence that
+    /// what follows is heard afresh after (`after_a_silence`).
+    #[cfg(test)]
+    pub fn silences(&self) -> u32 {
+        self.silences
     }
 
     /// How many songs have begun in the grid's hearing: the first sound
@@ -1755,6 +1782,8 @@ impl Grid {
         }
         self.told_song();
         self.begin_again(SINCE + (waited * RATE as f32).round() as usize);
+        #[cfg(test)]
+        self.causes.push((self.time, Cause::Mind));
         self.lead_anew();
     }
 
@@ -2019,6 +2048,8 @@ impl Grid {
                         self.lead_anew();
                     }
                     self.begin_again(RECENT);
+                    #[cfg(test)]
+                    self.causes.push((self.time, Cause::Tempo));
                     return;
                 }
             } else {
@@ -2931,5 +2962,74 @@ mod afresh {
         // any other.
         let at = begun(&[Sound(3.0), Silence(2.0), Same, Sound(1.0)]);
         assert!(near(&at, 3.0 + LET_GO as f64), "{at:?}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What the net says as the music plays, and what it says of the same
+    /// music on hearing it again, stand in the same places: a grid told the
+    /// second holds what one told it at the time would.
+    #[test]
+    fn what_the_net_says_on_hearing_again_takes_its_words_places() {
+        const HOP: f64 = 0.005;
+        const APART: f64 = 0.05;
+        // (Two words on the same music: of the song before, at 100 beats a
+        // minute, and of the one that began two thirds of a second ago, at
+        // 141 and off the other's beat.)
+        let word = |t: f64, bpm: f64, off: f64, sure: f32| Said {
+            tempo: bpm as f32,
+            tempo_sure: 0.5,
+            beat: (t * bpm / 60.0 + off).rem_euclid(1.0) as f32,
+            beat_sure: sure,
+            ..Said::default()
+        };
+        let began = 11.35;
+        let play = |hops: usize, said_at: &dyn Fn(f64) -> Said| {
+            let (mut grid, mut said, mut said_for) = (Grid::new(), Said::default(), 0.0f32);
+            for hop in 1..=hops {
+                grid.advise_beat(said, said_for);
+                said_for += HOP as f32;
+                grid.update(&[0.0; 5], &[0.1; 5], &[0.0; 12], [0.0; 2], true, HOP as f32);
+                if hop % 10 == 0 {
+                    (said, said_for) = (said_at(hop as f64 * HOP), 0.0);
+                }
+            }
+            grid
+        };
+        let old = |t: f64| word(t, 100.0, 0.3, 0.8);
+        let new = |t: f64| word(t, 141.0, 0.0, 0.9);
+        let words: Vec<Said> = (1..=240)
+            .map(|look| look as f64 * APART)
+            .filter(|&t| t > began)
+            .map(new)
+            .collect();
+        // (Told them as the last is said, and seven hops after.)
+        for late in [0, 7] {
+            let hops = (12.0 / HOP).round() as usize + late;
+            let then = play(hops, &|t| if t > began { new(t) } else { Said::default() });
+            let mut now = play(hops, &old);
+            now.another_song(0.0);
+            assert_eq!(now.filled, SINCE);
+            now.advise_again(&words, APART, late as f64 * HOP);
+            let held = |grid: &Grid, back: usize| grid.on_beat[(grid.head + SPAN - 1 - back) % SPAN];
+            let mut on = 0;
+            for back in 0..SINCE {
+                // (At the time, a word is taken a hop after it is said: so
+                // much later does it stand there.)
+                let (want, got) = (held(&then, back), held(&now, back));
+                assert!(
+                    (want - got).abs() < 0.1,
+                    "{late} hops late, {back} samples back: {got}, not {want}"
+                );
+                on += (got > 0.5) as usize;
+            }
+            // (The beats since the song began are there, and nothing
+            // before it.)
+            assert!((10..40).contains(&on), "{on} samples near a beat");
+            assert!((70 + late / 2..SINCE).all(|back| held(&now, back) == 0.0));
+        }
     }
 }
