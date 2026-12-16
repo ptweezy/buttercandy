@@ -125,9 +125,9 @@ const TOLD_BY: f64 = 3.6;
 pub struct At {
     /// The grid's own count of beats where the music has been heard to
     /// (`Grid::heard`); which beat of it begins a bar, and the beats to the
-    /// bar (`Grid::own_bars`); how firmly the beat is held; the seconds a
-    /// beat takes; and whether nothing has sounded for a while
-    /// (`Grid::silent`).
+    /// bar (`Grid::own_bars`); how firmly the beat is held; how long a beat
+    /// of that count is, in seconds (`Grid::own_period`); and whether nothing
+    /// has sounded for a while (`Grid::silent`).
     pub beats: f64,
     pub first: usize,
     pub meter: usize,
@@ -150,7 +150,7 @@ impl At {
             first,
             meter,
             lock: grid.lock,
-            period: grid.period(),
+            period: grid.own_period(),
             silent: grid.silent(),
             changes: form.changes,
             told_late: form.told_late,

@@ -982,6 +982,11 @@ impl Grid {
         (self.first % meter, meter)
     }
 
+    /// And how long a beat of that count is, in seconds.
+    pub fn own_period(&self) -> f32 {
+        self.period as f32
+    }
+
     #[cfg(test)]
     pub fn tuned(&self) -> f32 {
         self.tuned
