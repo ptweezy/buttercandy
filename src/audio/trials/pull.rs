@@ -22,7 +22,9 @@
 //! AAM's odd tens), `BUTTERCANDY_SETS=rwc-p` or `aam` only that set,
 //! `BUTTERCANDY_EACH` set prints every recording's own line, and
 //! `BUTTERCANDY_AAM` names AAM's folder (`~/buttercandy-teach/aam` if not
-//! given).
+//! given). `BUTTERCANDY_CHORDS_AFRESH=1` has the harmony net begin again
+//! after a silence (pull.rs), and `BUTTERCANDY_KEYS_BY_SONG=1` shows the
+//! key heard song by song (harmony.rs).
 
 use std::path::PathBuf;
 
@@ -348,20 +350,61 @@ fn median_and_90th(v: &mut [f64]) -> (f64, f64) {
     (v[v.len() / 2], v[(v.len() * 9 / 10).min(v.len() - 1)])
 }
 
+/// How many equal spans of belief (0..1) its calibration is counted in.
+const FIFTHS: usize = 5;
+
 /// What came of hearing one RWC song: the changes of chord told (when each
-/// began, as dated back, and when it was told), the marked ones, how often
-/// the chord told was the marked triad (right, of how many moments), and
-/// how long the song is (minutes).
+/// began, as dated back, and when it was told), and of the chord settled;
+/// the marked ones; how often the chord told and the chord settled were the
+/// marked triad (right, of how many moments); in each fifth of the chord's
+/// belief, how many moments, their belief summed and how many were right;
+/// and how long the song is (minutes).
 struct Told {
     changes: Vec<(f64, f64)>,
+    settled: Vec<(f64, f64)>,
     marked: Vec<f64>,
     right: usize,
+    settled_right: usize,
     all: usize,
+    belief: [(usize, f64, usize); FIFTHS],
     minutes: f64,
 }
 
+/// Each marked change (`marked`, in order) matched with the first change
+/// told near it (`changes`: when each began and when it was told) that no
+/// other has taken: how many were matched, and of each, how long after the
+/// marked change it was told and when it was dated back to.
+fn matched(changes: &mut [(f64, f64)], marked: &[f64]) -> (usize, Vec<f64>, Vec<f64>) {
+    // (A change can be dated back past the one told before it.)
+    changes.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut taken = vec![false; changes.len()];
+    let (mut hits, mut late, mut dated) = (0, Vec::new(), Vec::new());
+    for &m in marked {
+        let from = changes.partition_point(|c| c.0 < m - NEAR);
+        if let Some(i) = (from..changes.len())
+            .take_while(|&i| changes[i].0 <= m + NEAR)
+            .find(|&i| !taken[i])
+        {
+            taken[i] = true;
+            hits += 1;
+            late.push(changes[i].1 - m);
+            dated.push(changes[i].0 - m);
+        }
+    }
+    (hits, late, dated)
+}
+
+/// F (%), and how many were found and right (%), of `found` changes
+/// matched among `told` against `marked`.
+fn f_found_right(found: usize, told: usize, marked: usize) -> (f64, f64, f64) {
+    let (p, r) = (found as f64 / told.max(1) as f64, found as f64 / marked.max(1) as f64);
+    (100.0 * 2.0 * p * r / (p + r).max(1e-9), 100.0 * r, 100.0 * p)
+}
+
 /// The changes of chord, the chord itself, and how soon a change is told,
-/// on the RWC popular songs: what the pull of the harmony stands on.
+/// on the RWC popular songs: what the pull of the harmony stands on. And
+/// after `-- new --`: how far the chord's belief is to be believed (B1),
+/// and the chord settled, a chord once it has held a beat (B2).
 #[test]
 #[ignore = "needs the recordings; prints a table"]
 fn real_pull() {
@@ -374,49 +417,54 @@ fn real_pull() {
         let audio = player::decode(&song.audio, RATE).unwrap_or_else(|e| panic!("{}: {e}", song.name));
         let mut out = Told {
             changes: Vec::new(),
+            settled: Vec::new(),
             marked: marked_changes(&song.chords),
             right: 0,
+            settled_right: 0,
             all: 0,
+            belief: [(0, 0.0, 0); FIFTHS],
             minutes: audio.len() as f64 / (2.0 * RATE as f64 * 60.0),
         };
-        let mut last = None;
+        let (mut last, mut last_settled) = (None, None);
         hear(&audio, |a, t| {
-            let chord = a.chords.chord;
+            let (chord, settled) = (a.chords.chord, a.pull.settled);
             if last.is_some_and(|l| l != chord) {
                 out.changes.push((t - a.chords.held as f64, t));
             }
-            last = Some(chord);
+            if last_settled.is_some_and(|l| l != settled) {
+                out.settled.push((t - (a.time - a.pull.settled_since), t));
+            }
+            (last, last_settled) = (Some(chord), Some(settled));
             // (As real_chords counts: not in a marked chord's first 0.3 s.)
             if let Some((marked, from)) = marked_at(&song.chords, t)
                 && t - from > 0.3
             {
                 out.all += 1;
                 out.right += (chord == marked) as usize;
+                out.settled_right += (settled == marked) as usize;
+                let belief = a.chords.belief.clamp(0.0, 1.0);
+                let fifth = &mut out.belief[((belief * FIFTHS as f32) as usize).min(FIFTHS - 1)];
+                *fifth = (
+                    fifth.0 + 1,
+                    fifth.1 + belief as f64,
+                    fifth.2 + (chord == marked) as usize,
+                );
             }
         });
         out
     });
     // Each marked change of chord matched with the first change told near
-    // it that no other has taken, in order.
+    // it that no other has taken, in order; and so for the chord settled.
     let (mut found, mut late, mut dated) = (0usize, Vec::new(), Vec::new());
+    let (mut settled_found, mut settled_late) = (0usize, Vec::new());
     for (song, t) in songs.iter().zip(&mut told) {
-        // (A change can be dated back past the one told before it.)
-        t.changes.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let mut taken = vec![false; t.changes.len()];
-        let mut hits = 0;
-        for &m in &t.marked {
-            let from = t.changes.partition_point(|c| c.0 < m - NEAR);
-            if let Some(i) = (from..t.changes.len())
-                .take_while(|&i| t.changes[i].0 <= m + NEAR)
-                .find(|&i| !taken[i])
-            {
-                taken[i] = true;
-                hits += 1;
-                late.push(t.changes[i].1 - m);
-                dated.push(t.changes[i].0 - m);
-            }
-        }
+        let (hits, l, d) = matched(&mut t.changes, &t.marked);
         found += hits;
+        late.extend(l);
+        dated.extend(d);
+        let (settled_hits, l, _) = matched(&mut t.settled, &t.marked);
+        settled_found += settled_hits;
+        settled_late.extend(l);
         if std::env::var("BUTTERCANDY_EACH").is_ok() {
             println!(
                 "{:12} chord right {:5.1}%; changes told {:4} marked {:4} matched {:4}",
@@ -431,10 +479,7 @@ fn real_pull() {
     let minutes: f64 = told.iter().map(|t| t.minutes).sum();
     let all_told: usize = told.iter().map(|t| t.changes.len()).sum();
     let all_marked: usize = told.iter().map(|t| t.marked.len()).sum();
-    let (p, r) = (
-        found as f64 / all_told.max(1) as f64,
-        found as f64 / all_marked.max(1) as f64,
-    );
+    let (f, found_share, right_share) = f_found_right(found, all_told, all_marked);
     let right = told.iter().map(|t| t.right as f64 / t.all.max(1) as f64).sum::<f64>() / told.len() as f64;
     let (late, late90) = median_and_90th(&mut late);
     let (dated, _) = median_and_90th(&mut dated);
@@ -450,13 +495,76 @@ fn real_pull() {
         all_marked as f64 / minutes
     );
     println!(
-        "the changes told, dated back to when they began, against the marked, within {NEAR} s: F {:.1}% (found {:.1}%, right {:.1}%)",
-        100.0 * 2.0 * p * r / (p + r).max(1e-9),
-        100.0 * r,
-        100.0 * p
+        "the changes told, dated back to when they began, against the marked, within {NEAR} s: F {f:.1}% (found {found_share:.1}%, right {right_share:.1}%)"
     );
     println!(
         "a change told, after the marked one: median {late:.2} s, 90th percentile {late90:.2} s; dated back to {dated:+.2} s of it (median)"
+    );
+    println!("-- new --");
+    // B1: in each fifth of belief, the share of moments the chord was right,
+    // against the belief itself; the expected calibration error over all.
+    let mut fifths = [(0usize, 0.0f64, 0usize); FIFTHS];
+    for t in &told {
+        for (sum, one) in fifths.iter_mut().zip(&t.belief) {
+            *sum = (sum.0 + one.0, sum.1 + one.1, sum.2 + one.2);
+        }
+    }
+    let moments: usize = fifths.iter().map(|f| f.0).sum();
+    let ece: f64 = fifths
+        .iter()
+        .filter(|f| f.0 > 0)
+        .map(|f| f.0 as f64 / moments.max(1) as f64 * (f.2 as f64 / f.0 as f64 - f.1 / f.0 as f64).abs())
+        .sum();
+    let shares: Vec<Option<f64>> = fifths
+        .iter()
+        .map(|f| (f.0 > 0).then(|| f.2 as f64 / f.0 as f64))
+        .collect();
+    let rises = shares.windows(2).all(|w| match (w[0], w[1]) {
+        (Some(a), Some(b)) => b > a,
+        _ => true,
+    });
+    let cells: Vec<String> = fifths
+        .iter()
+        .enumerate()
+        .map(|(i, f)| {
+            format!(
+                "{:.1}-{:.1}: {:4.1}% of the time, right {}",
+                i as f64 / FIFTHS as f64,
+                (i + 1) as f64 / FIFTHS as f64,
+                100.0 * f.0 as f64 / moments.max(1) as f64,
+                if f.0 > 0 {
+                    format!(
+                        "{:5.1}% (belief {:.2})",
+                        100.0 * f.2 as f64 / f.0 as f64,
+                        f.1 / f.0 as f64
+                    )
+                } else {
+                    "-".to_string()
+                }
+            )
+        })
+        .collect();
+    println!(
+        "B1, the chord's belief over the same moments: {}; expected calibration error {ece:.3}; the share right rises with each fifth: {}",
+        cells.join("; "),
+        if rises { "yes" } else { "no" }
+    );
+    // B2: the chord settled, against the chord told.
+    let all_settled: usize = told.iter().map(|t| t.settled.len()).sum();
+    let (f, found_share, right_share) = f_found_right(settled_found, all_settled, all_marked);
+    let settled_right = told
+        .iter()
+        .map(|t| t.settled_right as f64 / t.all.max(1) as f64)
+        .sum::<f64>()
+        / told.len() as f64;
+    let (settled_late, settled_late90) = median_and_90th(&mut settled_late);
+    println!(
+        "B2, the chord settled (a chord told, once it has held a beat): {:.1} changes a minute (told {:.1}, marked {:.1}); against the marked within {NEAR} s, dated back: F {f:.1}% (found {found_share:.1}%, right {right_share:.1}%); right {:.1}% of the time (told {:.1}%); a settled change known a median {settled_late:.2} s after the marked one (90th percentile {settled_late90:.2} s)",
+        all_settled as f64 / minutes,
+        all_told as f64 / minutes,
+        all_marked as f64 / minutes,
+        100.0 * settled_right,
+        100.0 * right
     );
 }
 
@@ -540,16 +648,38 @@ fn real_keys() {
     }
 }
 
+/// Which key a measure reads: the key shown (followed through all the
+/// music, as the presets are given it), or the key heard song by song.
+#[derive(Clone, Copy)]
+enum Which {
+    Shown,
+    BySong,
+}
+
+const WHICH: [Which; 2] = [Which::Shown, Which::BySong];
+
+impl Which {
+    /// That key, and how sure of it.
+    fn of(self, a: &Analysis) -> (Chord, f32) {
+        match self {
+            Which::Shown => (a.chords.key, a.chords.key_sure),
+            Which::BySong => (a.chords.song_key, a.chords.song_key_sure),
+        }
+    }
+}
+
 /// What came of hearing one RWC song's key: after its first 30 s, the
 /// key's score summed, of how many moments, and how many of those exactly
 /// right, and how many times it changed then; when it was first told, and
 /// how it scored then.
+#[derive(Default)]
 struct KeyHeard {
     score: f64,
     all: usize,
     exact: usize,
     switches: usize,
     first: Option<(f64, f64)>,
+    last: Option<Chord>,
 }
 
 fn rwc_keys() {
@@ -558,32 +688,39 @@ fn rwc_keys() {
         println!("rwc-p: not there (looked in {})", real::root().display());
         return;
     }
-    let heard: Vec<KeyHeard> = each(&songs, |song| {
+    let heard: Vec<[KeyHeard; 2]> = each(&songs, |song| {
         let audio = player::decode(&song.audio, RATE).unwrap_or_else(|e| panic!("{}: {e}", song.name));
         let right = song.key.unwrap_or_default();
-        let (mut score, mut all, mut exact, mut switches, mut first) = (0.0, 0, 0, 0, None);
-        let mut last = None;
+        let mut out: [KeyHeard; 2] = Default::default();
         hear(&audio, |a, t| {
-            let key = a.chords.key;
-            if first.is_none() && a.chords.key_sure >= KEY_TOLD {
-                first = Some((t, key_score(key, right)));
+            for (h, which) in out.iter_mut().zip(WHICH) {
+                let (key, sure) = which.of(a);
+                if h.first.is_none() && sure >= KEY_TOLD {
+                    h.first = Some((t, key_score(key, right)));
+                }
+                if t >= SETTLED {
+                    h.score += key_score(key, right);
+                    h.all += 1;
+                    h.exact += (key == right) as usize;
+                    h.switches += h.last.is_some_and(|l| l != key) as usize;
+                }
+                h.last = Some(key);
             }
-            if t >= SETTLED {
-                score += key_score(key, right);
-                all += 1;
-                exact += (key == right) as usize;
-                switches += last.is_some_and(|l| l != key) as usize;
-            }
-            last = Some(key);
         });
-        KeyHeard {
-            score,
-            all,
-            exact,
-            switches,
-            first,
-        }
+        out
     });
+    for which in WHICH {
+        if let Which::BySong = which {
+            println!("-- new --");
+            println!("the key heard song by song:");
+        }
+        let heard: Vec<&KeyHeard> = heard.iter().map(|h| &h[which as usize]).collect();
+        rwc_key_lines(&songs, &heard);
+    }
+}
+
+/// The lines for the key heard in the RWC songs.
+fn rwc_key_lines(songs: &[Song], heard: &[&KeyHeard]) {
     let n = songs.len() as f64;
     let score = heard.iter().map(|h| h.score / h.all.max(1) as f64).sum::<f64>() / n;
     let exact = heard.iter().map(|h| h.exact as f64 / h.all.max(1) as f64).sum::<f64>() / n;
@@ -595,7 +732,7 @@ fn rwc_keys() {
     let (first, first90) = median_and_90th(&mut firsts);
     let minor = songs.iter().filter(|s| s.key.is_some_and(|k| k.minor)).count();
     if std::env::var("BUTTERCANDY_EACH").is_ok() {
-        for (song, h) in songs.iter().zip(&heard) {
+        for (song, h) in songs.iter().zip(heard) {
             println!(
                 "{:12} key {:9} after 30 s {:5.1}% (exactly {:5.1}%), {:3} switches, first told {}",
                 song.name,
@@ -637,6 +774,7 @@ fn rwc_keys() {
 /// changes of key told there (none should be); its changes of key, and for
 /// each how long until the new key was told, if it was soon enough; and
 /// when the key was first told.
+#[derive(Clone)]
 struct AamHeard {
     right: usize,
     all: usize,
@@ -645,6 +783,7 @@ struct AamHeard {
     changes: Vec<Option<f64>>,
     first: Option<f64>,
     minutes: f64,
+    last: Option<Chord>,
 }
 
 fn aam_keys() {
@@ -653,7 +792,7 @@ fn aam_keys() {
         println!("aam: not there (looked in {})", aam_root().display());
         return;
     }
-    let heard: Vec<AamHeard> = each(&songs, |song| {
+    let heard: Vec<[AamHeard; 2]> = each(&songs, |song| {
         let audio = player::decode(&song.audio, RATE).unwrap_or_else(|e| panic!("{}: {e}", song.number));
         let parts = &song.parts;
         // Each span judged: from a few seconds into a long part to its end,
@@ -673,7 +812,7 @@ fn aam_keys() {
                 _ => None,
             })
             .collect();
-        let mut out = AamHeard {
+        let one = AamHeard {
             right: 0,
             all: 0,
             false_changes: 0,
@@ -681,30 +820,45 @@ fn aam_keys() {
             changes: vec![None; changes.len()],
             first: None,
             minutes: audio.len() as f64 / (2.0 * RATE as f64 * 60.0),
+            last: None,
         };
-        let mut last = None;
+        let mut out = [one.clone(), one];
         hear(&audio, |a, t| {
-            let key = a.chords.key;
-            if out.first.is_none() && a.chords.key_sure >= KEY_TOLD {
-                out.first = Some(t);
-            }
-            let switched = last.is_some_and(|l| l != key);
-            last = Some(key);
-            if let Some(&(_, _, right)) = judged.iter().find(|j| t >= j.0 && t < j.1) {
-                out.all += 1;
-                out.right += (key == right) as usize;
-                out.false_changes += switched as usize;
-            }
-            if switched {
-                for (told, &(at, to)) in out.changes.iter_mut().zip(&changes) {
-                    if told.is_none() && key == to && t > at && t <= at + KEY_WITHIN {
-                        *told = Some(t - at);
+            for (out, which) in out.iter_mut().zip(WHICH) {
+                let (key, sure) = which.of(a);
+                if out.first.is_none() && sure >= KEY_TOLD {
+                    out.first = Some(t);
+                }
+                let switched = out.last.is_some_and(|l| l != key);
+                out.last = Some(key);
+                if let Some(&(_, _, right)) = judged.iter().find(|j| t >= j.0 && t < j.1) {
+                    out.all += 1;
+                    out.right += (key == right) as usize;
+                    out.false_changes += switched as usize;
+                }
+                if switched {
+                    for (told, &(at, to)) in out.changes.iter_mut().zip(&changes) {
+                        if told.is_none() && key == to && t > at && t <= at + KEY_WITHIN {
+                            *told = Some(t - at);
+                        }
                     }
                 }
             }
         });
         out
     });
+    for which in WHICH {
+        if let Which::BySong = which {
+            println!("-- new --");
+            println!("the key heard song by song:");
+        }
+        let heard: Vec<&AamHeard> = heard.iter().map(|h| &h[which as usize]).collect();
+        aam_key_lines(&songs, &heard);
+    }
+}
+
+/// The lines for the key heard in AAM's songs.
+fn aam_key_lines(songs: &[AamSong], heard: &[&AamHeard]) {
     let minutes: f64 = heard.iter().map(|h| h.minutes).sum();
     let (right, all) = (
         heard.iter().map(|h| h.right).sum::<usize>(),
@@ -719,7 +873,7 @@ fn aam_keys() {
     let found = told.len();
     let (soon, _) = median_and_90th(&mut told);
     if std::env::var("BUTTERCANDY_EACH").is_ok() {
-        for (song, h) in songs.iter().zip(&heard) {
+        for (song, h) in songs.iter().zip(heard) {
             println!(
                 "{:04} key right {:5.1}% of {:5.1} min in long parts; {:2} of {:2} changes told; {:2} told where none is",
                 song.number,
@@ -748,19 +902,26 @@ fn aam_keys() {
     println!("the first key told (sure {KEY_TOLD} or more): median {first:.1} s in, 90th percentile {first90:.1} s");
 }
 
-/// What came of one song following another: the key's score summed and
-/// of how many moments, in each span after the change; the chord right,
-/// of how many moments, in the first thirty seconds.
+/// What came of one song following another: of each key (`WHICH`), its
+/// score summed and of how many moments, in each span after the change;
+/// the chord right, of how many moments, in the first thirty seconds.
 struct Across {
-    spans: [(f64, usize); 3],
+    spans: [[(f64, usize); 3]; 2],
     chord: (usize, usize),
 }
+
+/// How long a silence the songs are parted by in the way of following
+/// that has one (seconds).
+const GAP: f64 = 2.0;
 
 /// The key as one song follows another: how often the key told is the new
 /// song's (1 for it, 0.5 for its relative) in the first ten seconds after
 /// the change, from ten to thirty, and from thirty to sixty; and the
 /// chord right in the first thirty. The songs and the ways they follow
 /// are song_changes' (changes.rs), heard on for a minute after the change.
+/// After `-- new --`: the key heard song by song, and the songs parted by a
+/// silence of `GAP` seconds (as an album may play), the one way of following
+/// in which the harmony net may begin again (`BUTTERCANDY_CHORDS_AFRESH`).
 #[test]
 #[ignore = "needs the recordings; prints a table"]
 fn keys_across_songs() {
@@ -770,16 +931,32 @@ fn keys_across_songs() {
         println!("rwc-p: not there (looked in {})", real::root().display());
         return;
     }
-    let ways = [How::PlaysOn, How::Faded, How::Skipped, How::Cut];
-    let jobs: Vec<(How, usize)> = ways.iter().flat_map(|&how| (0..n).map(move |i| (how, i))).collect();
+    // (`None`: the song plays on into the next after a silence.)
+    let ways = [
+        Some(How::PlaysOn),
+        Some(How::Faded),
+        Some(How::Skipped),
+        Some(How::Cut),
+        None,
+    ];
+    let jobs: Vec<(Option<How>, usize)> = ways.iter().flat_map(|&how| (0..n).map(move |i| (how, i))).collect();
     let results: Vec<Option<Across>> = each(&jobs, |&(how, i)| {
         let next = (i + n / 2 + 3) % n;
         let (song, after) = (&songs[i], &songs[next]);
         let right = after.key?;
         let read = |s: &Song| player::decode(&s.audio, RATE).unwrap_or_else(|e| panic!("{}: {e}", s.name));
         let (a, b) = (read(song), read(after));
-        let mut heard = changes::heard(how, &a, &b);
+        let mut heard = changes::heard(how.unwrap_or(How::PlaysOn), &a, &b);
         let (&at, &shift) = (heard.changes.first()?, heard.shift.first()?);
+        let (at, shift) = match how {
+            Some(_) => (at, shift),
+            None => {
+                let from = 2 * (at * RATE as f64).round() as usize;
+                let silence = 2 * (GAP * RATE as f64).round() as usize;
+                heard.audio.splice(from..from, std::iter::repeat_n(0.0, silence));
+                (at + GAP, shift + GAP)
+            }
+        };
         // (Heard on for a minute after the change: more of the next song,
         // from where the stream leaves it.)
         let to = heard.audio.len() / 2;
@@ -789,13 +966,15 @@ fn keys_across_songs() {
         if from < till {
             heard.audio.extend_from_slice(&b[2 * from..2 * till]);
         }
-        let mut spans = [(0.0, 0usize); 3];
+        let mut spans = [[(0.0, 0usize); 3]; 2];
         let mut chord = (0, 0);
         hear(&heard.audio, |a, t| {
             let since = t - at;
             if let Some(span) = (0..3).find(|&s| since >= AFTER[s] && since < AFTER[s + 1]) {
-                spans[span].0 += key_score(a.chords.key, right);
-                spans[span].1 += 1;
+                for (spans, which) in spans.iter_mut().zip(WHICH) {
+                    spans[span].0 += key_score(which.of(a).0, right);
+                    spans[span].1 += 1;
+                }
             }
             if (0.0..AFTER[2]).contains(&since)
                 && let Some((marked, began)) = marked_at(&after.chords, t - shift)
@@ -812,14 +991,16 @@ fn keys_across_songs() {
         n,
         half_name()
     );
-    println!("way         streams |  0-10 s  10-30 s  30-60 s after the change | chord right, first 30 s");
-    let row = |name: &str, of: &[&Across]| {
+    let header = "way         streams |  0-10 s  10-30 s  30-60 s after the change | chord right, first 30 s";
+    println!("{header}");
+    let row = |name: &str, which: Which, of: &[&Across]| {
         // (Each stream counts alike: its own share in each span.)
         let share = |s: usize| {
             let had: Vec<f64> = of
                 .iter()
-                .filter(|r| r.spans[s].1 > 0)
-                .map(|r| r.spans[s].0 / r.spans[s].1 as f64)
+                .map(|r| r.spans[which as usize][s])
+                .filter(|span| span.1 > 0)
+                .map(|span| span.0 / span.1 as f64)
                 .collect();
             100.0 * had.iter().sum::<f64>() / had.len().max(1) as f64
         };
@@ -837,17 +1018,35 @@ fn keys_across_songs() {
             100.0 * chords.iter().sum::<f64>() / chords.len().max(1) as f64
         );
     };
-    for &how in &ways {
-        let of: Vec<_> = jobs
-            .iter()
+    let of = |way: Option<How>| -> Vec<&Across> {
+        jobs.iter()
             .zip(&results)
-            .filter(|(job, _)| job.0 == how)
+            .filter(|(job, _)| job.0 == way)
             .filter_map(|(_, r)| r.as_ref())
-            .collect();
-        row(how.name(), &of);
+            .collect()
+    };
+    let gap = format!("gap {GAP:.0} s");
+    for which in WHICH {
+        if let Which::BySong = which {
+            println!("-- new --");
+            println!("the key heard song by song:");
+            println!("{header}");
+        }
+        // (The base's ways, and all of them; then the songs parted by a
+        // silence.)
+        let mut all = Vec::new();
+        for way in ways.iter().flatten() {
+            let of = of(Some(*way));
+            row(way.name(), which, &of);
+            all.extend(of);
+        }
+        row("all", which, &all);
+        if let Which::BySong = which {
+            row(&gap, Which::Shown, &of(None));
+            println!("(above, the key shown; below, the key heard song by song)");
+            row(&gap, Which::BySong, &of(None));
+        }
     }
-    let all: Vec<_> = results.iter().flatten().collect();
-    row("all", &all);
 }
 
 #[test]

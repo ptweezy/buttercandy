@@ -8,7 +8,9 @@
 //! of A minor; it is the A in the bass that makes it A minor.) The key is the
 //! scale that best accounts for the chroma of the last half minute or so, by
 //! the Krumhansl-Kessler profiles: how strongly listeners hear each note of
-//! a scale as belonging to it.
+//! a scale as belonging to it. It is followed twice: through all the music,
+//! as it always was, and song by song, starting over when another song
+//! begins and standing still while no music plays.
 
 /// A major or minor triad, or a key: its root (0 is C, 1 C#, up to 11, B)
 /// and whether it is minor.
@@ -70,6 +72,19 @@ const ALONE: [f32; 3] = [0.2, 0.02, 0.15];
 const MAJOR: [f32; 12] = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88];
 const MINOR: [f32; 12] = [6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17];
 
+/// Whether the key shown (`key`, `key_sure`: what the presets and the
+/// readout are given) is the key heard song by song (`song_key`), or the
+/// key followed through all the music as it always was. Off until the
+/// presets that read the key have been looked at with the other.
+const KEYS_BY_SONG: bool = false;
+/// How sure of a song's key the app has to be for it to be the key a
+/// change is told from when the next song begins.
+const KNOWN: f32 = 0.3;
+/// After a song that began with no silence before it, how long the harmony
+/// net's word on the key takes to count in full (seconds): it hears the
+/// last 25 seconds, so for a while it still hears the song before.
+const RAMP: f32 = 20.0;
+
 pub struct Harmony {
     /// The chord sounding: the last one heard, while nothing is.
     pub chord: Chord,
@@ -78,16 +93,40 @@ pub struct Harmony {
     /// How sure, 0..1: high while a clear triad sounds, falling away to 0
     /// under drums alone.
     pub sure: f32,
+    /// How much the chord named is to be believed, 0..1: how likely the
+    /// harmony net holds it to be, of all 24 chords and none, while a tune
+    /// sounds. With no net, `sure`.
+    pub belief: f32,
     /// Seconds since the chord last changed: since its notes took over from
     /// the last one's, which is a moment before that could be told.
     pub held: f32,
     /// On the frame a change is told, how many seconds ago it happened.
     pub changed: Option<f32>,
-    /// The key, as a chord on its tonic, and how sure, 0..1.
+    /// The key shown, as a chord on its tonic, and how sure, 0..1: the key
+    /// followed through all the music (see `KEYS_BY_SONG`).
     pub key: Chord,
     pub key_sure: f32,
+    /// The key heard song by song, and how sure, 0..1: it starts over when
+    /// another song begins, and stands still while no music plays.
+    pub song_key: Chord,
+    pub song_key_sure: f32,
+    /// Of the key heard song by song: seconds since it last changed, dated
+    /// back to when the new key began to lead (infinite before a first
+    /// change); the key before (none before a first change); and the step
+    /// from it in semitones, -5..6 (0 where the change came with another
+    /// song).
+    pub key_age: f32,
+    pub key_before: Option<Chord>,
+    pub key_step: i8,
     /// The pitch class of the bass note sounding, if one is.
     pub bass: Option<u8>,
+    /// The harmony net's whole answer to the last look (`hear_net`): how
+    /// likely each chord is and none (the 25th), each key and none, each
+    /// pitch class sounding, and each bass note and none (the 13th).
+    pub chords_heard: [f32; 25],
+    pub keys_heard: [f32; 25],
+    pub notes_heard: [f32; 12],
+    pub bass_heard: [f32; 13],
 
     /// Each chord's fit lately, and a rival chord with how long it has fit
     /// better than the one sounding.
@@ -98,48 +137,132 @@ pub struct Harmony {
     told: [f32; 24],
     told_keys: [f32; 24],
     advised: bool,
+    /// The net's answer last heard whole (`hear_net`), as it gave it.
+    answer: Vec<f32>,
     /// The bass note last made out, and how long ago.
     bass_was: (u8, f32),
     /// The last two seconds: when (by `clock`), the chroma, and the bass
     /// note with how much it counted. To find when a change began.
     clock: f32,
     past: std::collections::VecDeque<(f32, [f32; 12], Option<u8>, f32)>,
-    /// The chroma over the last half minute, each key's fit to it, and a
-    /// rival key.
+    /// The key followed through all the music, and the key heard song by
+    /// song.
+    through: KeyTrack,
+    by_song: KeyTrack,
+    /// Whether the key shown is the one heard song by song.
+    keys_by_song: bool,
+    /// Of the key heard song by song: the key known when the song began;
+    /// how long ago the song began (seconds); and whether the net's word on
+    /// the key builds up from the song's start.
+    song_was: Option<Chord>,
+    since_song: f32,
+    ramp: bool,
+}
+
+/// A key followed through the music: the chroma over the last half minute
+/// or so, each key's fit to it, a rival key with how long it has fit better
+/// than the one told and since when (by the harmony's clock), and the key
+/// told with how sure.
+struct KeyTrack {
+    key: Chord,
+    sure: f32,
     long: [f32; 12],
     keys: [f32; 24],
-    key_rival: (usize, f32),
+    rival: (usize, f32),
+    rival_from: f32,
+}
+
+/// A change of key told: the key before it, when (by the harmony's clock)
+/// the new key began to lead, and whether it is the first key told since
+/// the track began (no key was sure).
+struct KeyChange {
+    before: Chord,
+    began: f32,
+    first: bool,
 }
 
 impl Harmony {
     pub fn new() -> Self {
+        // (A test may show the key heard song by song.)
+        #[cfg(test)]
+        let keys_by_song = std::env::var("BUTTERCANDY_KEYS_BY_SONG").map_or(KEYS_BY_SONG, |v| v != "0");
+        #[cfg(not(test))]
+        let keys_by_song = KEYS_BY_SONG;
         Self {
             chord: Chord::default(),
             before: Chord::default(),
             sure: 0.0,
+            belief: 0.0,
             held: 0.0,
             changed: None,
             key: Chord::default(),
             key_sure: 0.0,
+            song_key: Chord::default(),
+            song_key_sure: 0.0,
+            key_age: f32::INFINITY,
+            key_before: None,
+            key_step: 0,
             bass: None,
+            chords_heard: [0.0; 25],
+            keys_heard: [0.0; 25],
+            notes_heard: [0.0; 12],
+            bass_heard: [0.0; 13],
             fit: [0.0; 24],
             rival: (0, 0.0),
             told: [0.0; 24],
             told_keys: [0.0; 24],
             advised: false,
+            answer: Vec::new(),
             bass_was: (0, 10.0),
             clock: 0.0,
             past: std::collections::VecDeque::with_capacity(512),
-            long: [0.0; 12],
-            keys: [0.0; 24],
-            key_rival: (0, 0.0),
+            through: KeyTrack::new(),
+            by_song: KeyTrack::new(),
+            keys_by_song,
+            song_was: None,
+            since_song: 0.0,
+            ramp: false,
         }
     }
 
-    /// Advance by `dt` seconds. `chroma` is the pitch classes now (with what
-    /// all twelve share taken out), `voiced` how much pitched sound there is
-    /// (0..1), `bass_hz` the pitch of the bass note sounding (0 if none) and
-    /// `bassline` how much held bass there is (0..1).
+    /// The harmony net's whole answer to a look (`chords.bin`, as
+    /// `Analysis::chord_answer` keeps it): the 12 pitch classes sounding,
+    /// the bass note of 12 or none, the chord of 24 or none, and the key of
+    /// 24 or none. Only kept: the chords and keys it weighs come by
+    /// `advise`, as they always did.
+    pub fn hear_net(&mut self, out: &[f32]) {
+        if out.len() < 75 || out == self.answer.as_slice() {
+            return;
+        }
+        self.answer.clear();
+        self.answer.extend_from_slice(out);
+        let likely = |of: &[f32], into: &mut [f32]| {
+            let most = of.iter().cloned().fold(f32::MIN, f32::max);
+            let all: f32 = of.iter().map(|x| (x - most).exp()).sum();
+            for (p, x) in into.iter_mut().zip(of) {
+                *p = (x - most).exp() / all;
+            }
+        };
+        likely(&out[25..50], &mut self.chords_heard);
+        likely(&out[50..75], &mut self.keys_heard);
+        likely(&out[12..25], &mut self.bass_heard);
+        for (p, x) in self.notes_heard.iter_mut().zip(&out[..12]) {
+            *p = 1.0 / (1.0 + (-x).exp());
+        }
+    }
+
+    /// Another song has begun: the key heard song by song starts over, and
+    /// the key it was in, if it was known, is the one its next key is told
+    /// from. Where the song began with no silence before it, the harmony
+    /// net's word on the key builds up over its first `RAMP` seconds
+    /// (`ramp`).
+    pub fn begin_song(&mut self, ramp: bool) {
+        self.song_was = (self.by_song.sure >= KNOWN).then_some(self.by_song.key);
+        self.by_song.begin_again();
+        self.since_song = 0.0;
+        self.ramp = ramp;
+    }
+
     /// Take the harmony net's word (chords.bin: a net taught on pieces
     /// whose notes are known): how likely each chord is just now, and each
     /// key, each 0..1 and in this file's order of chords. It is weighed in
@@ -149,7 +272,13 @@ impl Harmony {
         (self.told, self.told_keys, self.advised) = (*chords, *keys, true);
     }
 
-    pub fn update(&mut self, chroma: &[f32; 12], voiced: f32, bass_hz: f32, bassline: f32, dt: f32) {
+    /// Advance by `dt` seconds. `chroma` is the pitch classes now (with what
+    /// all twelve share taken out), `voiced` how much pitched sound there is
+    /// (0..1), `bass_hz` the pitch of the bass note sounding (0 if none),
+    /// `bassline` how much held bass there is (0..1), and `music` whether
+    /// music is arriving (not nothing, nor a silence): the key heard song
+    /// by song stands still without it.
+    pub fn update(&mut self, chroma: &[f32; 12], voiced: f32, bass_hz: f32, bassline: f32, dt: f32, music: bool) {
         let [settle, margin, hold] = if self.advised { ADVISED } else { ALONE };
         // (A test may try other weights and paces.)
         #[cfg(test)]
@@ -229,8 +358,90 @@ impl Harmony {
         let clear = smoothstep(0.55, 0.85, self.fit[self.chord.index()]) * tuned;
         let rate = if clear > self.sure { 6.0 } else { 1.5 };
         self.sure += (clear - self.sure) * (1.0 - (-dt * rate).exp());
+        // (The belief follows as `sure` does: what the net holds of the
+        // chord named, while a tune sounds.)
+        if self.answer.is_empty() {
+            self.belief = self.sure;
+        } else {
+            let likely = self.chords_heard[self.chord.index()] * tuned;
+            let rate = if likely > self.belief { 6.0 } else { 1.5 };
+            self.belief += (likely - self.belief) * (1.0 - (-dt * rate).exp());
+        }
 
         // ---- the key -------------------------------------------------------------
+        // Followed through all the music, as it always was.
+        self.through
+            .follow(chroma, tuned, key_word, &self.told_keys, dt, self.clock);
+        // And song by song, while music plays: after a song that began with
+        // no silence before it, the net's word builds up over its first
+        // `RAMP` seconds.
+        self.since_song += dt;
+        self.key_age += dt;
+        if music {
+            let ramp = if self.ramp {
+                (self.since_song / RAMP).min(1.0)
+            } else {
+                1.0
+            };
+            let told = self
+                .by_song
+                .follow(chroma, tuned, key_word * ramp, &self.told_keys, dt, self.clock);
+            if let Some(change) = told {
+                self.key_age = self.clock - change.began;
+                // (The song's first key is told from the last song's, with
+                // no step; a change of key within the song, by its step.)
+                (self.key_before, self.key_step) = if change.first {
+                    (self.song_was, 0)
+                } else {
+                    (Some(change.before), step(change.before, self.by_song.key))
+                };
+            }
+        }
+        (self.song_key, self.song_key_sure) = (self.by_song.key, self.by_song.sure);
+        let shown = if self.keys_by_song {
+            &self.by_song
+        } else {
+            &self.through
+        };
+        (self.key, self.key_sure) = (shown.key, shown.sure);
+    }
+}
+
+impl KeyTrack {
+    fn new() -> Self {
+        Self {
+            key: Chord::default(),
+            sure: 0.0,
+            long: [0.0; 12],
+            keys: [0.0; 24],
+            rival: (0, 0.0),
+            rival_from: 0.0,
+        }
+    }
+
+    /// As if no music had been heard: the key told stays, unsure, until
+    /// another is.
+    fn begin_again(&mut self) {
+        self.sure = 0.0;
+        self.long = [0.0; 12];
+        self.keys = [0.0; 24];
+        self.rival = (0, 0.0);
+    }
+
+    /// Follow the key by `dt` seconds more of `chroma` (`tuned`: how much
+    /// of a tune there is, 0..1), with the net's word on each key
+    /// (`told_keys`) weighing `key_word`. At `clock`. A change told is
+    /// returned.
+    fn follow(
+        &mut self,
+        chroma: &[f32; 12],
+        tuned: f32,
+        key_word: f32,
+        told_keys: &[f32; 24],
+        dt: f32,
+        clock: f32,
+    ) -> Option<KeyChange> {
+        let mut change = None;
         let pull = 1.0 - (-dt * tuned / 20.0).exp();
         for (l, &c) in self.long.iter_mut().zip(chroma) {
             *l += (c - *l) * pull;
@@ -240,31 +451,47 @@ impl Harmony {
             for (i, fit) in self.keys.iter_mut().enumerate() {
                 let key = Chord::of(i);
                 let profile = if key.minor { &MINOR } else { &MAJOR };
-                *fit = correlation(&self.long, |pc| profile[(pc + 12 - key.root as usize) % 12])
-                    + key_word * self.told_keys[i];
+                *fit =
+                    correlation(&self.long, |pc| profile[(pc + 12 - key.root as usize) % 12]) + key_word * told_keys[i];
             }
             let now = self.key.index();
             let best = (0..24)
                 .max_by(|&a, &b| self.keys[a].total_cmp(&self.keys[b]))
                 .unwrap_or(now);
             if best != now && self.keys[best] > self.keys[now] + 0.03 {
-                if self.key_rival.0 != best {
-                    self.key_rival = (best, 0.0);
+                if self.rival.0 != best {
+                    self.rival = (best, 0.0);
                 }
-                self.key_rival.1 += dt * tuned;
+                if self.rival.1 == 0.0 {
+                    self.rival_from = clock;
+                }
+                self.rival.1 += dt * tuned;
                 // A new key has to hold for a while: a passing chord is not a
                 // modulation. (Straight away, the first time.)
-                if self.key_rival.1 > 3.0 || self.key_sure < 0.05 {
+                let first = self.sure < 0.05;
+                if self.rival.1 > 3.0 || first {
+                    change = Some(KeyChange {
+                        before: self.key,
+                        began: if first { clock } else { self.rival_from },
+                        first,
+                    });
                     self.key = Chord::of(best);
-                    self.key_rival.1 = 0.0;
+                    self.rival.1 = 0.0;
                 }
             } else {
-                self.key_rival.1 = 0.0;
+                self.rival.1 = 0.0;
             }
             let clear = smoothstep(0.5, 0.85, self.keys[self.key.index()]) * smoothstep(0.02, 0.1, mean);
-            self.key_sure += (clear - self.key_sure) * (1.0 - (-dt / 2.0).exp());
+            self.sure += (clear - self.sure) * (1.0 - (-dt / 2.0).exp());
         }
+        change
     }
+}
+
+/// How far a key steps from `from` to `to`, in semitones: -5..6.
+fn step(from: Chord, to: Chord) -> i8 {
+    let up = (to.root as i8 - from.root as i8).rem_euclid(12);
+    if up > 6 { up - 12 } else { up }
 }
 
 impl Default for Harmony {
@@ -328,7 +555,7 @@ mod tests {
 
     fn hear(h: &mut Harmony, c: &[f32; 12], bass_hz: f32, seconds: f32) {
         for _ in 0..(seconds * 60.0) as usize {
-            h.update(c, 0.8, bass_hz, if bass_hz > 0.0 { 0.8 } else { 0.0 }, 1.0 / 60.0);
+            h.update(c, 0.8, bass_hz, if bass_hz > 0.0 { 0.8 } else { 0.0 }, 1.0 / 60.0, true);
         }
     }
 
@@ -362,7 +589,7 @@ mod tests {
         hear(&mut h, &chroma(&[(7, 1.0), (11, 0.8), (2, 0.9)]), 0.0, 1.0);
         let chord = h.chord;
         for _ in 0..120 {
-            h.update(&chroma(&[(3, 0.1)]), 0.0, 0.0, 0.0, 1.0 / 60.0);
+            h.update(&chroma(&[(3, 0.1)]), 0.0, 0.0, 0.0, 1.0 / 60.0, true);
         }
         assert_eq!(h.chord, chord);
         assert!(h.sure < 0.3, "sure {}", h.sure);
@@ -385,5 +612,105 @@ mod tests {
         }
         assert_eq!(h.key, Chord { root: 7, minor: false }, "{}", h.key.name());
         assert!(h.key_sure > 0.5, "sure {}", h.key_sure);
+    }
+
+    /// I vi IV V on `tonic` (major): two seconds a chord, `rounds` times.
+    fn progression(h: &mut Harmony, tonic: u8, rounds: usize) {
+        let triad = |root: u8, minor: bool| {
+            let third = if minor { 3 } else { 4 };
+            chroma(&[(root % 12, 1.0), ((root + third) % 12, 0.8), ((root + 7) % 12, 0.9)])
+        };
+        let chords = [
+            triad(tonic, false),
+            triad(tonic + 9, true),
+            triad(tonic + 5, false),
+            triad(tonic + 7, false),
+        ];
+        for _ in 0..rounds {
+            for c in &chords {
+                hear(h, c, 0.0, 2.0);
+            }
+        }
+    }
+
+    #[test]
+    fn a_lift_is_told_as_a_key_change() {
+        let (c, d) = (Chord { root: 0, minor: false }, Chord { root: 2, minor: false });
+        let mut h = Harmony::new();
+        progression(&mut h, 0, 8);
+        assert_eq!(h.song_key, c, "{}", h.song_key.name());
+        assert_eq!(h.key_step, 0);
+        // The same, a whole step up.
+        progression(&mut h, 2, 8);
+        assert_eq!(h.song_key, d, "{}", h.song_key.name());
+        assert_eq!(h.key_before, Some(c));
+        assert_eq!(h.key_step, 2);
+        // (Told after the new key had led a while, and dated back to then.)
+        assert!(h.key_age > 3.0 && h.key_age < 64.0, "age {}", h.key_age);
+    }
+
+    #[test]
+    fn a_new_song_starts_the_key_again() {
+        let (c, e_flat) = (Chord { root: 0, minor: false }, Chord { root: 3, minor: false });
+        let mut h = Harmony::new();
+        progression(&mut h, 0, 8);
+        assert!(h.song_key_sure > KNOWN, "sure {}", h.song_key_sure);
+        h.begin_song(false);
+        // I IV V I in E flat, a second a chord.
+        for root in [3, 8, 10, 3] {
+            hear(
+                &mut h,
+                &chroma(&[(root, 1.0), ((root + 4) % 12, 0.8), ((root + 7) % 12, 0.9)]),
+                0.0,
+                1.0,
+            );
+        }
+        assert_eq!(h.song_key, e_flat, "{}", h.song_key.name());
+        assert_eq!((h.key_before, h.key_step), (Some(c), 0));
+        // The key followed through all the music has not moved yet.
+        assert_eq!(h.key, c, "{}", h.key.name());
+    }
+
+    #[test]
+    fn the_key_stands_still_without_music() {
+        let g = Chord { root: 7, minor: false };
+        let mut h = Harmony::new();
+        progression(&mut h, 7, 8);
+        let sure = h.song_key_sure;
+        for _ in 0..30 * 60 {
+            h.update(
+                &chroma(&[(1, 0.6), (5, 0.5), (8, 0.6)]),
+                0.8,
+                0.0,
+                0.0,
+                1.0 / 60.0,
+                false,
+            );
+        }
+        assert_eq!((h.song_key, h.song_key_sure), (g, sure));
+    }
+
+    #[test]
+    fn the_belief_is_the_nets_word_on_the_chord() {
+        let e_minor = chroma(&[(4, 1.0), (7, 0.8), (11, 0.9)]);
+        // With no net, it is how sure the fit is.
+        let mut h = Harmony::new();
+        hear(&mut h, &e_minor, 0.0, 1.0);
+        assert_eq!(h.belief, h.sure);
+        // With one, how likely it holds the chord to be, of all and none.
+        let mut answer = vec![0.0; 75];
+        answer[25 + 16] = 4.0;
+        let likely = 4f32.exp() / (4f32.exp() + 24.0);
+        let mut h = Harmony::new();
+        for _ in 0..60 {
+            h.hear_net(&answer);
+            let chords: [f32; 24] = std::array::from_fn(|i| h.chords_heard[i]);
+            let keys: [f32; 24] = std::array::from_fn(|i| h.keys_heard[i]);
+            h.advise(&chords, &keys);
+            h.update(&e_minor, 0.8, 0.0, 0.0, 1.0 / 60.0, true);
+        }
+        assert_eq!(h.chord, Chord { root: 4, minor: true }, "{}", h.chord.name());
+        assert!((h.belief - likely).abs() < 0.01, "belief {} for {likely}", h.belief);
+        assert!((h.chords_heard[24] - 1.0 / (4f32.exp() + 24.0)).abs() < 1e-6);
     }
 }

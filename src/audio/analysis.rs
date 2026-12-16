@@ -2201,7 +2201,7 @@ impl Analysis {
         self.stereo_image(idle, dt);
         let music = self.flowing && idle < 0.5;
         self.chords
-            .update(&self.chroma, self.voiced, self.ladder.f0, self.bassline, dt);
+            .update(&self.chroma, self.voiced, self.ladder.f0, self.bassline, dt, music);
         let voices = [&self.onsets[0], &self.onsets[1], &self.onsets[2], &self.note];
         #[cfg(test)]
         if let Some(told) = &mut self.told {
