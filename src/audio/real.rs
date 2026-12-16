@@ -407,20 +407,23 @@ pub(super) fn replay(told: &[Told]) -> (Vec<judge::Frame>, Grid) {
         .iter()
         .enumerate()
         .map(|(i, hop)| {
-            grid.tell(hop, PACE as f32);
-            let hits = [hop.kick, hop.snare, hop.hat, hop.note].map(|h| h.is_some());
-            if let Some(said) = &hop.form {
-                form.advise(said, hop.live);
+            // (Where nobody heard one, all stands as it did.)
+            if !hop.missed {
+                grid.tell(hop, PACE as f32);
+                let hits = [hop.kick, hop.snare, hop.hat, hop.note].map(|h| h.is_some());
+                if let Some(said) = &hop.form {
+                    form.advise(said, hop.live);
+                }
+                form.update(
+                    &hop.level,
+                    &hop.flux,
+                    &hop.classes,
+                    hits,
+                    hop.live,
+                    grid.beats(),
+                    PACE as f32,
+                );
             }
-            form.update(
-                &hop.level,
-                &hop.flux,
-                &hop.classes,
-                hits,
-                hop.live,
-                grid.beats(),
-                PACE as f32,
-            );
             judge::Frame {
                 t: (i + 1) as f64 * PACE,
                 tempo: grid.tempo,
@@ -485,6 +488,8 @@ pub(super) fn all_told<T: Sync>(name: &str, pieces: &[T], audio: impl Fn(&T) -> 
 /// with `BUTTERCANDY_CAPTURE_CACHE=1`.
 pub(super) struct Cache {
     path: PathBuf,
+    /// The condition it was heard through (none: as it is).
+    condition: Option<String>,
     stamp: Vec<u8>,
     writes: bool,
 }
@@ -501,11 +506,13 @@ impl Cache {
         match kept_as {
             None => Self {
                 path: dir.join(name),
+                condition: None,
                 stamp: Vec::new(),
                 writes: true,
             },
             Some((condition, stamp)) => Self {
                 path: dir.join(format!("{name}@{condition}")),
+                condition: Some(condition),
                 stamp,
                 writes,
             },
@@ -521,6 +528,9 @@ impl Cache {
             self.path.display()
         );
         bytes.drain(..self.stamp.len());
+        if let Some(condition) = &self.condition {
+            capture::heard_through(condition);
+        }
         Some(bytes)
     }
 
