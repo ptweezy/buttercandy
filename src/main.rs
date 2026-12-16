@@ -112,16 +112,17 @@ Headless rendering (no window, no audio device):
                        the form, and the driver's own numbers where the
                        preset has one; with several takes, one file each
   --trace-every <secs> time between the rows of --trace (default 0.05; 0 for
-                       every frame)
+                       every frame, as --sense wants a trace to play back)
   --unknowing          sense nothing of the music beyond its beat, its notes
                        and its form (to see what a preset shows without)
   --sense <file.tsv>   take what is sensed beyond the beat, the notes and
                        the form from a --trace written before, row by row as
                        the music's time comes to each, instead of sensing
                        it; or from a table made up like one: a column t, in
-                       seconds, and one for each value it gives (the rest
-                       stay unknown); what the ear would never give is
-                       refused
+                       seconds, one for each value it gives (the rest stay
+                       unknown), and knows, the bits of those that are known,
+                       for the drivers that ask; what the ear would never
+                       give is refused
   --preset-file <wgsl> render this preset file instead of the built-in preset
                        of the same name (or the one given with --preset);
                        a compile error is printed and exits non-zero

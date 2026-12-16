@@ -329,7 +329,10 @@ readout. `--hear` has it heard as the app hears it from one of its sources:
   every silence comes.
 
 Every frame is given its music at once, never in the larger pieces a sound
-device can give.
+device can give. And a shot starts with its music, as an app that was only
+just opened does. One that is open already has turned its ear up in the quiet
+before a song, and hears the song's first three seconds as louder: to see a
+song begin there, put eight seconds of silence before it.
 
 `--warm` lets the presets that have a driver hear the skipped music too;
 Marcus's Duel and Refrain hear all of it in the app, so shots of them want it
@@ -341,9 +344,12 @@ seconds of the music, skipped or not: the readout's values, what it sensed
 beyond the beat, the notes and the form, and the driver's own numbers.
 `--unknowing` senses nothing beyond the beat, the notes and the form, to show
 what a preset draws without it, and `--sense ear.tsv` takes that from a trace
-written before instead, row by row as the music's time comes to each, or from
-a table made up like one: a column `t`, in seconds, and one for each value it
-gives.
+written before instead. Each row holds until the music's time comes to the
+next, so a trace to be played back wants `--trace-every 0`, a row for every
+frame. `--sense` also takes a table made up like a trace: a column `t`, in
+seconds, one for each value it gives, and `knows`, which tells the drivers
+that ask which of them are known (the bits in
+[sense.rs](src/audio/sense.rs), in hexadecimal).
 
 ## How it works
 
