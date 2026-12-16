@@ -14,14 +14,15 @@ src/audio/pull_tables.rs:
 
   python teach/pull_tables.py --teach ~/buttercandy-teach --out src/audio/pull_tables.rs
 
-The chords are BTC's (mark_chords.py: one of 24 chords or none, ten
-frames to 1.08 seconds), the beats and bars Beat This!'s (mark_beats.py).
+The chords are BTC's (mark_chords.py: one of 24 chords or none, 108
+frames to ten seconds), the beats and bars Beat This!'s (mark_beats.py).
 The songs are the Free Music Archive's that teach the other nets
 (taught-fma.txt, less its seven interviews, which are talk) and the private
-collection's, less those the mind is checked on (held.txt). Every tenth of
-each, in order of name, is kept back as lessons.halves keeps songs back,
-and not counted: ALPHA is chosen on the Free Music Archive's tenth, and both
-tables are checked on it. The old 78s, the marches and Musopen's recordings
+collection's, less those the mind is checked on (held.txt), and less any
+song that a list given with `--leave-out` names. Every tenth of each, in
+order of name, is kept back as lessons.halves keeps songs back, and not
+counted: ALPHA is chosen on the Free Music Archive's tenth, and both tables
+are checked on it. The old 78s, the marches and Musopen's recordings
 are left out: their harmony is not the app's usual music.
 
 A chord counts as the app will count it (pull.rs). Where no chord is heard,
@@ -34,9 +35,11 @@ scale best fits the notes of its chords (as marks.py fits it).
 
 For each beat the table says what to expect of the beat after it, knowing
 the changes up to the beat before it: a chord is only known to have
-changed once it has held a beat. "Since" counts the beats from the last
-change known (0: on the beat before this one) up to eight or more; "back"
-is no, yes, or not heard (before the song's first beat).
+changed once it has held a beat. So as beat j begins and the table is asked
+about beat j + 1, "since" counts the beats from the last change known to
+beat j - 1 (0: the chord changed on beat j - 1), up to eight, which is eight
+or more, or no change yet; "back" is no, yes, or not heard (before the song's
+first beat), four and eight bars before beat j + 1.
 """
 
 from __future__ import annotations
@@ -219,9 +222,26 @@ def song(job: tuple[str, str, str]) -> dict | None:
     }
 
 
-def jobs_of(marks: str, teach: str) -> tuple[list, list, list]:
+def named_in(lists: list[str]) -> tuple[set[str], set[str]]:
+    """The songs that lists name to be left out, in each line's first column:
+    the Free Music Archive's by number, and others as held.txt names them."""
+    numbers, names = set(), set()
+    for path in lists:
+        with open(os.path.expanduser(path)) as f:
+            for line in f:
+                name = line.split("\t")[0].strip()
+                if name.isdigit():
+                    numbers.add(f"{int(name):06d}")
+                elif name and name != "id":
+                    names.add(name)
+    return numbers, names
+
+
+def jobs_of(marks: str, teach: str, lists: list[str]) -> tuple[list, list, list]:
     """The songs counted, the Free Music Archive's tenth kept back, and the
-    private collection's tenth kept back: (name, chords, beats) each."""
+    private collection's tenth kept back: (name, chords, beats) each. The
+    songs `lists` name are in none of them."""
+    numbers, names = named_in(lists)
     chords_root, beats_root = os.path.join(marks, "chords"), os.path.join(marks, "beats")
 
     def job(rel: str) -> tuple[str, str, str] | None:
@@ -233,12 +253,17 @@ def jobs_of(marks: str, teach: str) -> tuple[list, list, list]:
     with open(os.path.join(teach, "taught-fma.txt")) as f:
         for line in f:
             base = os.path.basename(line.strip())
-            if base.endswith(".mp3.flac") and base[:6] not in TALK:
+            if base.endswith(".mp3.flac") and base[:6] not in TALK and base[:6] not in numbers:
                 ids.add(base[:6])
     fma = [j for j in (job(f"fma/{i[:3]}/{i}.mp3") for i in sorted(ids)) if j]
     # The private collection, less the songs the mind is checked on.
     with open(os.path.join(teach, "held.txt")) as f:
         held = {line.strip() for line in f if line.strip()}
+    for name in names:
+        # (A name that is no song's would leave that song in.)
+        if not os.path.exists(os.path.join(chords_root, name + ".npy")):
+            raise SystemExit(f"not a song with chords marked: {name}")
+    held |= names
     private = []
     for folder, dirs, files in os.walk(chords_root):
         rel_dir = os.path.relpath(folder, chords_root)
@@ -356,11 +381,14 @@ def main() -> None:
     ap.add_argument("--teach", default="~/buttercandy-teach")
     here = os.path.dirname(os.path.abspath(__file__))
     ap.add_argument("--out", default=os.path.join(here, "..", "src", "audio", "pull_tables.rs"))
+    ap.add_argument(
+        "--leave-out", action="append", default=[], help="a list of songs not to count (named in the first column)"
+    )
     ap.add_argument("--limit", type=int, default=None, help="only the first so many songs of each list (to try it)")
     ap.add_argument("--workers", type=int, default=8)
     args = ap.parse_args()
     teach = os.path.expanduser(args.teach)
-    counted_jobs, kept_jobs, private_kept = jobs_of(os.path.join(teach, "marks"), teach)
+    counted_jobs, kept_jobs, private_kept = jobs_of(os.path.join(teach, "marks"), teach, args.leave_out)
     if args.limit:
         counted_jobs, kept_jobs = counted_jobs[: args.limit], kept_jobs[: args.limit]
     with ProcessPoolExecutor(args.workers) as pool:
@@ -386,7 +414,10 @@ def main() -> None:
     print("checked on the kept-back tenth:", checked(kept, place, any_, rate))
 
     table = bigram([(s["mode"], s["moves"]) for s in keyed])
-    heard = np.zeros((2, 25))
+    # (As often as each is heard: smoothed as the table is, so that a chord
+    # the counted songs never play has some chance.)
+    heard = np.full((2, 25), SMOOTH)
+    heard[:, NONE] = 0.0
     for s in keyed:
         for _, after in s["moves"]:
             heard[s["mode"], after] += 1
@@ -414,10 +445,15 @@ def main() -> None:
             "//! collection, on the beats and bars Beat This! heard in them:\n"
             f"//! {minutes:.0f} minutes, {changes} changes of chord, a change on {100.0 * rate:.1f}% of the beats.\n"
             "\n"
-            "/// The chance that the chord changes on the coming beat, in a bar of four:\n"
-            "/// by [the coming beat's place 0..3][beats since the last change known,\n"
-            "/// 0..8][a change four bars back][eight bars back]. Back: 0 none, 1 a\n"
-            "/// change, 2 not heard.\n"
+            "/// The chance that the chord changes on the coming beat, in a bar of four,\n"
+            "/// asked as the beat before it begins: by [the coming beat's place, 0 the\n"
+            "/// bar's first][beats since the last change known, 0..8][a change four bars\n"
+            "/// before the coming beat][eight bars before it].\n"
+            "///\n"
+            "/// A change is known once its chord has held a beat, so \"since\" counts from\n"
+            "/// the last change known to the beat before the one now beginning: 0 is a\n"
+            "/// change on that beat (two beats before the coming one), 8 is eight or\n"
+            "/// more, or no change yet. Back: 0 none, 1 a change, 2 not heard.\n"
             "#[rustfmt::skip]\n"
             f"pub const HAZARD: [[[[f32; 3]; 3]; {SINCE}]; 4] = {nested(place, 0)};\n"
             "\n"
