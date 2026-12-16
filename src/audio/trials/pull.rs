@@ -31,10 +31,10 @@
 use std::path::PathBuf;
 
 use crate::audio::analysis::Analysis;
-use crate::audio::band::{RATE, Track};
+use crate::audio::band::{self, RATE, Track};
 use crate::audio::changes::{self, How};
 use crate::audio::harmony::Chord;
-use crate::audio::judge::Score;
+use crate::audio::judge::{self, Score};
 use crate::audio::player;
 use crate::audio::pull::{self, Followed, Sounding, Tension};
 use crate::audio::real::{self, each};
@@ -2083,4 +2083,32 @@ fn numbers_are_set_in_order_and_told_apart() {
     let given = [(0.9, true), (0.5, true), (0.5, false), (0.1, false)];
     assert!((told_apart(&given) - 3.5 / 4.0).abs() < 1e-9);
     assert_eq!(pairs(&[1.0, 1.2, 5.0], &[1.1, 1.3, 9.0]), vec![(0, 0), (1, 1)]);
+}
+
+/// The pull is the same however often the picture is drawn: the band's pop
+/// song, its first half minute, comes home as often (give or take once) and
+/// is as tense at 60, 144 and 240 frames a second.
+#[test]
+fn the_pull_is_the_same_at_any_frame_rate() {
+    let mut track = band::song("pop");
+    track.audio.truncate(2 * 32 * RATE as usize);
+    let heard = std::thread::scope(|scope| {
+        let track = &track;
+        let runs = [60.0, 144.0, 240.0].map(|fps| {
+            scope.spawn(move || {
+                let (mut homes, mut tension) = (0, 0.0);
+                judge::play(track, fps, false, |_, a| {
+                    homes = a.pull.homes;
+                    tension += a.pull.tension / (32.0 * fps);
+                });
+                (homes as i32, tension)
+            })
+        });
+        runs.map(|run| run.join().expect("the song heard"))
+    });
+    let (homes, tension) = heard[0];
+    assert!(homes > 0 && tension > 0.05, "{heard:?}");
+    for (h, t) in &heard[1..] {
+        assert!((h - homes).abs() <= 1 && (t - tension).abs() <= 0.02, "{heard:?}");
+    }
 }
