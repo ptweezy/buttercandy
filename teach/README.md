@@ -287,6 +287,17 @@ it does not run.
 python teach/pull_tables.py --teach ~/buttercandy-teach --hold-out hold-out.tsv
 ```
 
+The key is followed by two more: how much of the time each chord sounds in a
+key, in songs as they are, which borrow a chord from outside it now and then,
+and in songs that keep to the scale. `key_tables.py` counts them from the same
+chords, and from the chords and keys AAM's makers wrote down (their songs whose
+number ends in 0 are kept back, to measure by), and writes
+`src/audio/key_tables.rs`.
+
+```bash
+python teach/key_tables.py --teach ~/buttercandy-teach --hold-out hold-out.tsv
+```
+
 ## How the drum net is taught
 
 1. **The made-up kits are written out with their marks.** The project

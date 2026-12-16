@@ -356,7 +356,8 @@ the music it was taught on is.
   Creative Commons Attribution 4.0 International License
   (<https://creativecommons.org/licenses/by/4.0/>): 3,000 pieces that a
   program wrote and played, of which the mixes were heard, with the beats
-  and bars their makers wrote down beside them.
+  and bars their makers wrote down beside them; and how long each chord
+  sounds in each key was counted from the chords and keys they wrote down.
 
 ## Recordings the analyzer is measured against
 

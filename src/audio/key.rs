@@ -5,8 +5,10 @@
 //!
 //! What a chord from outside the key means depends on the song. In one that
 //! keeps to its scale the key has changed; in one that borrows chords, as most
-//! songs now and then do, it has not. So the belief is over both kinds of song
-//! side by side, and which kind it is comes out as the song goes on.
+//! songs now and then do, it has not. And some songs take up a new key with
+//! most of their parts, where others stay in one to the end. So the belief is
+//! over three kinds of song side by side (`KINDS`), and which kind it is comes
+//! out as the song goes on.
 //!
 //! A key changes where a part begins more than anywhere else, and the form
 //! net knows that one began better some seconds after it did. So the last
@@ -30,9 +32,8 @@ use super::key_tables::{BORROWS, KEEPS};
 
 /// How many keys, in harmony.rs's order: the major ones and then the minor.
 const KEYS: usize = 24;
-/// How likely each key is, in a song that keeps to its scale and in one that
-/// borrows.
-type Belief = [[f32; KEYS]; 2];
+/// How likely each key is, in each kind of song.
+type Belief = [[f32; KEYS]; KINDS.len()];
 
 /// A step of the belief: so many looks of the nets, which is so long (seconds).
 const LOOKS: usize = 5;
@@ -43,8 +44,12 @@ const AGAIN: usize = 2 * SINCE;
 /// How many steps are kept, for a song told some time after it began.
 const KEPT: usize = 80;
 
-/// What a kind of song makes of what is heard.
+/// A kind of song, and what it makes of what is heard.
 struct Kind {
+    /// How likely a song is to be of this kind, before any of it is heard.
+    usual: f32,
+    /// How much of the time each chord sounds in a key (key_tables.rs).
+    shares: &'static [[f32; KEYS]; 2],
     /// How much a chord counts for each second it sounds, and the harmony
     /// net's word on the key; and what each second counts against the kind
     /// itself.
@@ -64,11 +69,15 @@ struct Kind {
     left: f32,
 }
 
-/// A song that keeps to its scale, and one that borrows.
-const KINDS: [Kind; 2] = [
+/// A song that keeps to its scale and takes up a new key with most of its
+/// parts; one that keeps to its scale and, but for once in a while, to its
+/// key; and one that borrows.
+const KINDS: [Kind; 3] = [
     Kind {
+        usual: 0.25,
+        shares: &KEEPS,
         chord: 0.35,
-        word: 0.35,
+        word: 0.25,
         against: 0.0,
         at_part: 0.8,
         relative: 0.02,
@@ -78,17 +87,38 @@ const KINDS: [Kind; 2] = [
         left: 0.2,
     },
     Kind {
+        usual: 0.25,
+        shares: &KEEPS,
+        chord: 0.35,
+        word: 0.35,
+        against: 0.0,
+        ..STAYS
+    },
+    Kind {
+        usual: 0.5,
+        shares: &BORROWS,
         chord: 0.25,
         word: 0.25,
         against: 0.15,
-        at_part: 0.01,
-        relative: 0.2,
-        parallel: 0.1,
-        far: 0.1,
-        told: 0.8,
-        left: 0.05,
+        ..STAYS
     },
 ];
+/// What the songs that stay in their key have in common.
+const STAYS: Kind = Kind {
+    usual: 0.0,
+    shares: &BORROWS,
+    chord: 0.0,
+    word: 0.0,
+    against: 0.0,
+    at_part: 0.01,
+    relative: 0.2,
+    parallel: 0.1,
+    far: 0.1,
+    told: 0.8,
+    left: 0.05,
+};
+/// The most a chord counts, in any of them.
+const FULL: f32 = KINDS[0].chord;
 /// How much a chord counts for having come at all: as much as so many seconds
 /// of its sound.
 const ARRIVAL: f32 = 1.15;
@@ -151,29 +181,27 @@ pub(super) struct Change {
 }
 
 /// The tables, as they are weighed by: what each chord says of each key
-/// (nats) in each kind of song; how surprising a song's chords are to a song
-/// that borrows, in a major key and a minor one; and where a key goes when it
-/// changes.
+/// (nats) in each kind of song; how surprising such a song's chords are as a
+/// rule, in a major key and a minor one; and where a key goes when it changes.
 struct Weighed {
-    says: [[[f32; KEYS]; KEYS]; 2],
-    usual: [f32; 2],
-    moves: [[[f32; KEYS]; KEYS]; 2],
+    says: [[[f32; KEYS]; KEYS]; KINDS.len()],
+    surprise: [[f32; 2]; KINDS.len()],
+    moves: [[[f32; KEYS]; KEYS]; KINDS.len()],
 }
 
 impl Weighed {
     fn new() -> Self {
-        let says = [&KEEPS, &BORROWS].map(|shares| {
-            std::array::from_fn(|key| {
-                std::array::from_fn(|chord| {
-                    let above = (chord % 12 + 12 - key % 12) % 12 + chord / 12 * 12;
-                    shares[key / 12][above].ln()
-                })
-            })
-        });
         Self {
-            says,
-            usual: BORROWS.map(|shares| -shares.iter().map(|p| p * p.ln()).sum::<f32>()),
-            moves: std::array::from_fn(|kind| std::array::from_fn(|key| moves(&KINDS[kind], key))),
+            says: KINDS.map(|kind| {
+                std::array::from_fn(|key| {
+                    std::array::from_fn(|chord| {
+                        let above = (chord % 12 + 12 - key % 12) % 12 + chord / 12 * 12;
+                        kind.shares[key / 12][above].ln()
+                    })
+                })
+            }),
+            surprise: KINDS.map(|kind| kind.shares.map(|of| -of.iter().map(|p| p * p.ln()).sum::<f32>())),
+            moves: KINDS.map(|kind| std::array::from_fn(|key| moves(&kind, key))),
         }
     }
 }
@@ -199,8 +227,10 @@ fn moves(kind: &Kind, key: usize) -> [f32; KEYS] {
     weights.map(|w| w / all)
 }
 
-/// Nothing known: every key as likely, in either kind of song.
-const OPEN: Belief = [[0.5 / KEYS as f32; KEYS]; 2];
+/// Nothing known: every key as likely.
+fn open() -> Belief {
+    KINDS.map(|kind| [kind.usual / KEYS as f32; KEYS])
+}
 
 impl KeyBelief {
     pub fn new() -> Self {
@@ -210,8 +240,8 @@ impl KeyBelief {
             key: 0,
             known: false,
             heard: false,
-            belief: OPEN,
-            base: OPEN,
+            belief: open(),
+            base: open(),
             steps: VecDeque::with_capacity(KEPT + 1),
             looks: 0,
             chords: [0.0; KEYS],
@@ -229,7 +259,7 @@ impl KeyBelief {
     }
 
     fn likely(&self, key: usize) -> f32 {
-        self.belief[0][key] + self.belief[1][key]
+        self.belief.iter().map(|of| of[key]).sum()
     }
 
     /// A look of the nets: how likely each chord is and each key (the first
@@ -292,7 +322,7 @@ impl KeyBelief {
         }
         self.song = of_it as f32 * STEP;
         self.age = self.song;
-        self.base = OPEN;
+        self.base = open();
         for i in 0..of_it.saturating_sub(AGAIN) {
             self.weighed.turn(&mut self.base, &self.steps[i]);
         }
@@ -323,9 +353,9 @@ impl KeyBelief {
 
     /// Tells another key, if it is time to.
     fn tell(&mut self) -> Option<Change> {
-        let keeps: f32 = self.belief[0].iter().sum();
-        let between = |of: fn(&Kind) -> f32| keeps * of(&KINDS[0]) + (1.0 - keeps) * of(&KINDS[1]);
-        let (told, left) = (between(|k| k.told), between(|k| k.left));
+        let kinds = self.belief.map(|of| of.iter().sum::<f32>());
+        let told: f32 = kinds.iter().zip(&KINDS).map(|(p, kind)| p * kind.told).sum();
+        let left: f32 = kinds.iter().zip(&KINDS).map(|(p, kind)| p * kind.left).sum();
         let (before, best) = (self.key, self.likeliest());
         if self.known {
             if best == before || self.likely(best) <= told || self.likely(before) >= left {
@@ -349,8 +379,12 @@ impl KeyBelief {
         // When it began: where what has been heard since speaks for it most.
         let (mut lead, mut most, mut began) = (0.0f32, 0.0f32, 1);
         for (i, step) in self.steps.iter().rev().enumerate() {
-            let better = |kind: usize| (step.fits[kind][best].max(1e-9) / step.fits[kind][before].max(1e-9)).ln();
-            lead += keeps * better(0) + (1.0 - keeps) * better(1);
+            let better = |fits: &[f32; KEYS]| (fits[best].max(1e-9) / fits[before].max(1e-9)).ln();
+            lead += kinds
+                .iter()
+                .zip(&step.fits)
+                .map(|(p, fits)| p * better(fits))
+                .sum::<f32>();
             if lead > most {
                 (most, began) = (lead, i + 1);
             }
@@ -380,12 +414,12 @@ impl Weighed {
                 against,
                 ..
             } = KINDS[kind];
-            // (A song that borrows weighs its chords less, and by as much as
-            // that is less than they would usually count for.)
-            let lighter = KINDS[0].chord - chord;
+            // (Where a chord counts less, it is by as much as it would
+            // usually count for: the kind itself is no likelier for it.)
+            let (says, surprise) = (&self.says[kind], &self.surprise[kind]);
             std::array::from_fn(|key| {
-                let says: f32 = chords.iter().zip(&self.says[kind][key]).map(|(p, s)| p * s).sum();
-                seconds * (chord * says - lighter * self.usual[key / 12] * sounding)
+                let says: f32 = chords.iter().zip(&says[key]).map(|(p, s)| p * s).sum();
+                seconds * (chord * says - (FULL - chord) * surprise[key / 12] * sounding)
                     + STEP * (w * ramp * (word[key] - most) - against)
             })
         });
@@ -395,25 +429,27 @@ impl Weighed {
 
     /// What is believed a step later.
     fn turn(&self, belief: &mut Belief, step: &Step) {
-        let mut next = [[0.0f32; KEYS]; 2];
-        for kind in 0..2 {
+        let mut next = [[0.0f32; KEYS]; KINDS.len()];
+        for (kind, next) in next.iter_mut().enumerate() {
             let changes = ANYWHERE + KINDS[kind].at_part * step.begins;
             for (&p, to) in belief[kind].iter().zip(&self.moves[kind]) {
                 let p = p * changes;
-                for (n, m) in next[kind].iter_mut().zip(to) {
+                for (n, m) in next.iter_mut().zip(to) {
                     *n += p * m;
                 }
             }
-            for (n, p) in next[kind].iter_mut().zip(&belief[kind]) {
+            for (n, p) in next.iter_mut().zip(&belief[kind]) {
                 *n += p * (1.0 - changes);
             }
         }
         let mut all = 0.0;
         for key in 0..KEYS {
-            let (keeps, borrows) = (next[0][key], next[1][key]);
-            belief[0][key] = (keeps + (borrows - keeps) * OTHER_KIND) * step.fits[0][key];
-            belief[1][key] = (borrows + (keeps - borrows) * OTHER_KIND) * step.fits[1][key];
-            all += belief[0][key] + belief[1][key];
+            let any: f32 = next.iter().map(|of| of[key]).sum();
+            for (kind, next) in next.iter().enumerate() {
+                let others = (any - next[key]) / (KINDS.len() - 1) as f32;
+                belief[kind][key] = (next[key] + (others - next[key]) * OTHER_KIND) * step.fits[kind][key];
+                all += belief[kind][key];
+            }
         }
         for p in belief.iter_mut().flatten() {
             *p /= all.max(1e-30);
@@ -502,11 +538,8 @@ mod tests {
         }
         assert_eq!(belief.key, 0);
         assert!(belief.sure() > 0.8, "sure {}", belief.sure());
-        let keeps: f32 = belief.belief[0].iter().sum();
-        assert!(
-            keeps < 0.1,
-            "a song that borrows, not one that keeps to its scale: {keeps}"
-        );
+        let borrows: f32 = belief.belief[2].iter().sum();
+        assert!(borrows > 0.9, "a song that borrows, and no other kind: {borrows}");
     }
 
     #[test]
