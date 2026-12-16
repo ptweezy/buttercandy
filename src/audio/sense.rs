@@ -39,8 +39,8 @@
 //!   hear it each time, but for what is told only where there is a mind.
 //! - `follow_<part>` is told of each frame of the picture, by the analyzer
 //!   the picture is drawn to alone; its `dt` is a tenth of a second at
-//!   most, however long the frame was. (And of what came in a frame longer
-//!   than a fifth of a second, only the newest fifth is heard.)
+//!   most, however long the frame was. (What sounded in a long frame is
+//!   heard all the same, over the next few where it is much.)
 
 use super::analysis::Analysis;
 

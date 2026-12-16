@@ -53,6 +53,15 @@ const PLAYING: f32 = 0.033;
 /// How often the music is listened to, in seconds: its own pace, whatever
 /// the picture's frame rate. (A whole number of samples, so near this.)
 pub const PACE: f64 = 0.005;
+/// The most music listened to in one frame of the picture, in seconds.
+/// Where the picture stood still and more has arrived, the rest waits for
+/// the next frames: a second of it is caught up with in three, and none of
+/// them is held up for long (hearing a second of music takes a laptop some
+/// 60 ms).
+const CATCH_UP: f64 = 0.4;
+/// How much may wait, in seconds: where the picture stood still for longer
+/// (a window that was hidden), it goes on from the newest of it.
+const BEHIND: f64 = 1.5;
 /// The loudest any part of the spectrum may be for the sound to count as
 /// silence: 68 dB under full scale, about where the picture's spectrum
 /// begins to show anything.
@@ -1102,8 +1111,18 @@ pub struct Analysis {
     pub(super) heard: u64,
     pub(super) hop: usize,
     pub(super) pace: f32,
-    /// The most samples taken from the tap at once.
+    /// The most samples taken from the tap at once: as many as the rings
+    /// have room for beside a window.
     pub(super) reach: usize,
+    /// How far into the tap its frames have been read, or passed over.
+    /// (Up to `last_written`, but for what waits to be caught up with.)
+    pub(super) read_to: u64,
+    /// Whether the last update had a tap: what has arrived in it since is
+    /// what sounded since.
+    pub(super) tapped: bool,
+    /// Whether all that arrives is heard, however long the picture stood
+    /// still (a test may say otherwise).
+    pub(super) all_heard: bool,
     /// Where the picture's clock stands, in samples fed: it runs on between
     /// one arrival of sound and the next.
     pub(super) est: f64,
@@ -1280,6 +1299,18 @@ pub struct Analysis {
     pub(super) hist_row: usize,
 }
 
+/// Whether all that arrives is heard, however long the picture stood still
+/// (a test may do without: after a frame that took longer than a fifth of a
+/// second, what came before the newest fifth is then lost).
+fn all_heard() -> bool {
+    #[cfg(test)]
+    {
+        std::env::var("BUTTERCANDY_BACKLOG").ok().is_none_or(|v| v != "0")
+    }
+    #[cfg(not(test))]
+    true
+}
+
 /// How far the pulse net's tempo may be from the grid's for its word on
 /// the bar to count: in doublings (this is one part in ten).
 const PULSE_AGREES: f32 = 0.14;
@@ -1391,6 +1422,9 @@ impl Analysis {
             hop: 1,
             pace: PACE as f32,
             reach: 0,
+            read_to: 0,
+            tapped: false,
+            all_heard: all_heard(),
             est: 0.0,
             owed: 0.0,
             flowing: false,
@@ -1584,7 +1618,7 @@ impl Analysis {
     /// frames the tap had been given when sound last arrived, and as many
     /// more as the clock has run on since.
     pub fn heard_to(&self) -> u64 {
-        self.last_written + (self.est - self.fed as f64).max(0.0) as u64
+        self.read_to + (self.est - self.fed as f64).max(0.0) as u64
     }
 
     /// Advance by `dt` seconds of the picture's time. Pass `None` when
@@ -1597,7 +1631,9 @@ impl Analysis {
     /// whether the picture is drawn 30 times a second or 240, and whether
     /// the sound arrives a few samples at a time or in bursts. What the
     /// picture is then shown (`show`) is what has been heard, as old as it
-    /// is by the picture's own clock.
+    /// is by the picture's own clock. And where the picture stood still for
+    /// a while, all that sounded meanwhile is heard in its next few frames
+    /// (`CATCH_UP`).
     pub fn update(&mut self, tap: Option<&Tap>, dt: f32) {
         let dt = dt.clamp(0.0005, 0.1);
         self.clock += dt;
@@ -1605,32 +1641,49 @@ impl Analysis {
 
         // ---- acquire --------------------------------------------------------
         let mut flowing = false;
+        // How many of the frames that have arrived are heard now, and by
+        // how many the picture is ahead of them.
+        let (mut take, mut ahead) = (0u64, 0u64);
         if let Some(tap) = tap {
+            let mut followed = self.tapped && self.all_heard;
             if tap.rate() != self.rate {
                 self.configure(tap.rate());
+                followed = false;
             }
             let written = tap.written();
-            let new = written.wrapping_sub(self.last_written);
             // Loopback capture delivers nothing at all while the system is
             // silent, so a stalled counter means silence, not a frozen frame.
-            if new == 0 {
+            if written == self.last_written {
                 self.stale_for += dt;
             } else {
                 self.stale_for = 0.0;
                 self.last_written = written;
-                // (After a hitch of the picture's, or from a tap not heard
-                // before, only the newest fifth of a second.)
-                let take = new.min(self.reach as u64);
-                let mask = self.past.len() - 1;
-                let (past, side, fed) = (&mut self.past, &mut self.past_side, &mut self.fed);
-                tap.each(written.wrapping_sub(take), written, |m, s| {
-                    let at = *fed as usize & mask;
-                    (past[at], side[at]) = (m, s);
-                    *fed += 1;
-                });
             }
-            flowing = self.stale_for < 0.12;
+            let behind = written.wrapping_sub(self.read_to);
+            if followed && written >= self.read_to {
+                // All that has arrived, but for what is too long ago.
+                let lost = behind.saturating_sub(Tap::HOLDS.min((BEHIND * self.rate as f64) as u64));
+                if lost > 0 {
+                    log::info!(
+                        "the picture stood still for long: {:.1} s of sound went unheard",
+                        lost as f64 / self.rate as f64
+                    );
+                    self.read_to += lost;
+                }
+                take = (behind - lost).min((CATCH_UP * self.rate as f64) as u64);
+            } else {
+                // (From a tap not heard before, only the newest fifth of a
+                // second.)
+                take = behind.min(self.reach as u64);
+                self.read_to = written.wrapping_sub(take);
+            }
+            ahead = written.wrapping_sub(self.read_to);
+            flowing = self.stale_for < 0.12 || take > 0;
+        } else {
+            // (Nothing plays: what was still to be heard is heard no more.)
+            self.read_to = self.last_written;
         }
+        self.tapped = tap.is_some();
         if !flowing {
             // Silence, at the clock's pace.
             self.owed += dt as f64 * self.rate as f64;
@@ -1646,24 +1699,47 @@ impl Analysis {
 
         // ---- hear -----------------------------------------------------------
         let hop = self.hop as u64;
-        if self.fed - self.heard >= hop {
+        // (What sounded a while ago does not put back the count shown.)
+        let now = (ahead > self.reach as u64).then_some(self.fed + ahead);
+        if self.fed + take - self.heard >= hop {
             for onset in self.onsets.iter_mut().chain([&mut self.beat, &mut self.note]) {
                 onset.fresh = true;
             }
         }
-        while self.fed - self.heard >= hop {
-            self.heard += hop;
-            self.step();
+        loop {
+            // (No more at once than the rings have room for, each piece heard
+            // before the next is taken in.)
+            let piece = take.min(self.reach as u64);
+            if let Some(tap) = tap.filter(|_| piece > 0) {
+                let mask = self.past.len() - 1;
+                let (past, side, fed) = (&mut self.past, &mut self.past_side, &mut self.fed);
+                tap.each(self.read_to, self.read_to.wrapping_add(piece), |m, s| {
+                    let at = *fed as usize & mask;
+                    (past[at], side[at]) = (m, s);
+                    *fed += 1;
+                });
+                self.read_to = self.read_to.wrapping_add(piece);
+                take -= piece;
+            }
+            while self.fed - self.heard >= hop {
+                self.heard += hop;
+                self.grid.ahead = now.map_or(0.0, |now| (now - self.heard) as f32 / self.rate as f32);
+                self.step();
+            }
+            if take == 0 {
+                break;
+            }
         }
 
         // ---- show -----------------------------------------------------------
         // The picture's clock runs on between one arrival of sound and the
         // next (a little slow, so that it never runs away from the sound),
         // and is put right by each arrival. What has been heard is as old
-        // as that clock makes it.
+        // as that clock makes it. (What has arrived and waits to be heard
+        // has sounded too.)
         let rate = self.rate as f64;
-        let fed = self.fed as f64;
-        self.est = (self.est + dt as f64 * rate * 0.98).clamp(fed, fed + 0.5 * rate);
+        let now = (self.fed + self.last_written.wrapping_sub(self.read_to)) as f64;
+        self.est = (self.est + dt as f64 * rate * 0.98).clamp(now, now + 0.5 * rate);
         let lead = ((self.est - self.heard as f64) / rate) as f32;
         self.lead = lead;
         self.show(dt, lead);
@@ -3386,6 +3462,156 @@ pub(crate) mod tests {
                 );
             }
         }
+    }
+
+    /// The demo track heard by a picture that stands still now and then:
+    /// 60 frames a second, but for those of `stops` (each the sixtieth it
+    /// begins at and how many it lasts). `each` sees the analyzer after
+    /// every frame, with how many sixtieths have gone by and whether
+    /// something still waits to be heard.
+    fn demo_with_stops(
+        mut a: Analysis,
+        seconds: usize,
+        stops: &[(usize, usize)],
+        mut each: impl FnMut(usize, &Analysis, bool),
+    ) -> Analysis {
+        let audio = crate::audio::ahead::tests::demo_audio(None, seconds as f64);
+        let tap = Tap::new();
+        let mut gone = 0;
+        while gone < seconds * 60 {
+            let long = stops.iter().find(|s| s.0 == gone).map_or(1, |s| s.1);
+            tap.push_interleaved(&audio[gone * 1600..(gone + long) * 1600], 2);
+            gone += long;
+            a.update(Some(&tap), long as f32 / 60.0);
+            // (The picture's clock stands where the sound does, whatever
+            // of it is still to be heard.)
+            let ahead = a.heard_to() as i64 - tap.written() as i64;
+            assert!((0..=480).contains(&ahead), "{ahead} frames past what has sounded");
+            each(gone, &a, a.read_to != a.last_written);
+        }
+        a
+    }
+
+    /// Everything that is found out about the music, as far as a stop of
+    /// the picture's could change it: how much was heard, every hit, and
+    /// the grid's clock.
+    fn found_out(a: &Analysis) -> (u64, Vec<u32>, u64) {
+        let hits = a.onsets.iter().chain([&a.beat, &a.note]);
+        (
+            a.heard,
+            hits.flat_map(|o| [o.count].into_iter().chain(o.heard).chain(o.hits))
+                .map(f32::to_bits)
+                .collect(),
+            a.grid.beats().to_bits(),
+        )
+    }
+
+    /// What sounds while the picture stands still is heard all the same, in
+    /// its next few frames: nothing that is found out about the music
+    /// differs for it.
+    #[test]
+    fn what_sounds_while_the_picture_stands_still_is_heard_too() {
+        let mut beats = vec![0.0; 24 * 60 + 1];
+        let steady = demo_with_stops(Analysis::new(), 24, &[], |t, a, _| beats[t] = a.grid.beats());
+        // (A second, from six seconds in; a third of one, from twelve in;
+        // and two more just after one another.)
+        let stops = [(360, 60), (720, 20), (900, 30), (934, 30)];
+        let mut waited = Vec::new();
+        let mut off = 0.0f64;
+        let a = demo_with_stops(Analysis::new(), 24, &stops, |t, a, waits| {
+            if waits {
+                waited.push(t);
+            }
+            off = off.max((a.grid.beats() - beats[t]).abs());
+        });
+        assert_eq!(found_out(&a), found_out(&steady));
+        // A second is caught up with in three frames, half of one in two,
+        // and what a frame may hear at once is heard in that frame.
+        assert_eq!(waited, [420, 421, 930, 964]);
+        // And the count of the beat is shown where the music is meanwhile.
+        assert!(off < 0.05, "the count was {off} beats off");
+        // (Without, what came before the newest fifth of a second was lost.)
+        let mut deaf = Analysis::new();
+        deaf.all_heard = false;
+        let deaf = demo_with_stops(deaf, 24, &stops[..1], |_, _, waits| assert!(!waits));
+        assert_eq!(steady.heard - deaf.heard, 38_400);
+    }
+
+    /// How long this machine takes to catch up with a second that the
+    /// picture stood still for, hearing as the app does (with the mind), at
+    /// two frame rates: in how many frames, and how long each took beside
+    /// the usual one.
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn the_cost_of_catching_up() {
+        use crate::audio::scores;
+        let audio = crate::audio::ahead::tests::demo_audio(None, 40.0);
+        for fps in [60, 240] {
+            let frame = 2 * 48_000 / fps;
+            let mut a = Analysis::new().mindful();
+            let tap = Tap::new();
+            // The usual frames, and those that each stop cost (the first of
+            // them the late one), in milliseconds.
+            let (mut usual, mut caught) = (Vec::new(), Vec::<Vec<f64>>::new());
+            let mut gone = 0;
+            while gone < audio.len() / frame {
+                let stopped = gone >= 8 * fps && gone % (2 * fps) == 0;
+                let long = if stopped { fps } else { 1 };
+                let sounded = gone * frame..((gone + long) * frame).min(audio.len());
+                tap.push_interleaved(&audio[sounded], 2);
+                gone += long;
+                let behind = a.read_to != a.last_written;
+                let start = std::time::Instant::now();
+                a.update(Some(&tap), long as f32 / fps as f32);
+                a.follow(None);
+                let took = 1000.0 * start.elapsed().as_secs_f64();
+                if stopped {
+                    caught.push(vec![took]);
+                } else if behind {
+                    caught.last_mut().expect("a stop").push(took);
+                } else if gone > 4 * fps {
+                    usual.push(took);
+                }
+            }
+            usual.sort_by(f64::total_cmp);
+            let middle = usual[usual.len() / 2];
+            let most = usual[usual.len() * 99 / 100];
+            let frames = caught.iter().map(Vec::len).max().unwrap_or(0);
+            let over = caught.iter().flatten().fold(0.0f64, |m, ms| m.max(ms - middle));
+            println!(
+                "{fps} frames a second: a frame takes {middle:.1} ms ({most:.1} at most, of 99 in 100); \
+                 after a second's stop {frames} frames take up to {over:.1} ms longer: the first stops' {:.1?}",
+                &caught[..3]
+            );
+            let set = format!("{fps} fps");
+            scores::row("the_cost_of_catching_up", &set, "frames", frames as f64);
+            scores::row("the_cost_of_catching_up", &set, "most ms over", over);
+        }
+    }
+
+    /// From a tap that was not heard until now, only what is newest; and
+    /// where the picture stood still for long, only the end of what sounded.
+    #[test]
+    fn what_sounded_long_ago_is_let_go() {
+        let tap = Tap::new();
+        let mut a = Analysis::new();
+        let play = |seconds: f32| tap.push_interleaved(&vec![0.1; (seconds * 48_000.0) as usize], 1);
+        let fifth = a.reach as u64;
+        play(2.0);
+        a.update(Some(&tap), 0.1);
+        assert_eq!((a.fed, a.read_to), (fifth, tap.written()));
+        // (Nothing plays for a frame, and then it goes on.)
+        a.update(None, 0.0005);
+        let fed = a.fed;
+        play(2.0);
+        a.update(Some(&tap), 0.1);
+        assert_eq!((a.fed - fed, a.read_to), (fifth, tap.written()));
+        let fed = a.fed;
+        play(10.0);
+        for _ in 0..10 {
+            a.update(Some(&tap), 0.0005);
+        }
+        assert_eq!((a.fed - fed, a.read_to), (72_000, tap.written()));
     }
 
     /// The built-in demo track as a display of `fps` frames a second hears

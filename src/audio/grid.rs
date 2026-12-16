@@ -704,8 +704,11 @@ pub struct Grid {
     clock: f64,
     nudge: f64,
     /// The count as the picture is shown it: a moment on from the last of
-    /// the music that was listened to (see `show`).
+    /// the music that was listened to (see `show`). And how far the picture
+    /// is ahead of the sound being heard, in seconds, where it was not
+    /// heard as it came (`Analysis::update` says).
     shown: f64,
+    pub ahead: f32,
     /// How far off the beats the clock has been found lately, in beats: a
     /// clock that has hold of the music is found where it should be, look
     /// after look.
@@ -941,6 +944,7 @@ impl Grid {
             clock: 0.0,
             nudge: 0.0,
             shown: 0.0,
+            ahead: 0.0,
             wander: 0.25,
             elsewhere: 0.0,
             heavy: [0.0; ROUND],
@@ -1193,7 +1197,7 @@ impl Grid {
             self.sure *= (-dt / 1.2).exp();
         }
 
-        self.show(0.0);
+        self.show(self.ahead);
     }
 
     /// Tell the picture where in the music it is: `lead` seconds on from
