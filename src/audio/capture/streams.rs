@@ -888,8 +888,13 @@ pub fn lived_through(name: &str, seed: u64) -> Option<Condition> {
 
 // ---- people talking -----------------------------------------------------------------------------
 
-/// A recording: what it is called, and where it is.
-pub type Take = (String, PathBuf);
+/// A recording of people talking: what it is called, where it is, and how
+/// far into it they talk, seconds (the music of the show comes after).
+pub struct Take {
+    pub name: String,
+    pub path: PathBuf,
+    pub until: f64,
+}
 
 /// Where the sets that may teach are (`BUTTERCANDY_TEACH`, or
 /// `~/buttercandy-teach`).
@@ -902,11 +907,11 @@ pub fn teaching_sets() -> PathBuf {
 
 /// VocalSet's singers saying their words instead of singing them (Wilkins,
 /// Seetharaman, Wahl and Pardo, 2018), and interviews from the Free Music
-/// Archive (by their numbers there): those of them that are on this
+/// Archive (by their numbers there), apart: those of them that are on this
 /// machine.
-fn takes(singers: &[&str], interviews: &[u32]) -> Vec<Take> {
+fn takes(singers: &[&str], interviews: &[(u32, f64)]) -> [Vec<Take>; 2] {
     let root = teaching_sets();
-    let mut found = Vec::new();
+    let [mut found, mut talks] = [const { Vec::new() }; 2];
     for singer in singers {
         let dir = root.join("vocalset/audio/FULL").join(singer).join("excerpts/spoken");
         let mut said: Vec<PathBuf> = std::fs::read_dir(dir)
@@ -916,24 +921,39 @@ fn takes(singers: &[&str], interviews: &[u32]) -> Vec<Take> {
             .filter(|path| path.extension().is_some_and(|e| e == "wav"))
             .collect();
         said.sort();
-        found.extend(said.into_iter().map(|path| (format!("VocalSet {singer}"), path)));
+        found.extend(said.into_iter().map(|path| Take {
+            name: format!("VocalSet {singer}"),
+            path,
+            until: f64::INFINITY,
+        }));
     }
-    for id in interviews {
+    for &(id, until) in interviews {
         let path = root.join(format!("fma/audio/{:03}/{id:06}.mp3", id / 1000));
         if path.exists() {
-            found.push((format!("FMA {id}"), path));
+            talks.push(Take {
+                name: format!("FMA {id}"),
+                path,
+                until,
+            });
         }
     }
-    found
+    [found, talks]
 }
 
-/// Who of them is heard where: VocalSet's five test singers and the two
-/// interviews measure and never teach, and half of those are held back; its
+/// Who of them is heard where: VocalSet's five test singers and the six
+/// interviews measure and never teach, and some of each are held back; its
 /// fifteen other singers may teach. No interview may: the recordings name a
-/// stricter licence than the archive lists them under.
-type People = (&'static [&'static str], &'static [u32]);
-const CHOSEN_PEOPLE: People = (&["female2", "male3", "male10"], &[3983]);
-const HELD_PEOPLE: People = (&["female8", "male5"], &[3990]);
+/// stricter licence than the archive lists them under. (The nets there were
+/// before that was seen, by 2026-12-15, were taught on the interviews all
+/// the same, among thousands of songs: what one of those makes of them may
+/// flatter it.) With each interview, how far into it people talk.
+type People = (&'static [&'static str], &'static [(u32, f64)]);
+const ALL: f64 = f64::INFINITY;
+const CHOSEN_PEOPLE: People = (
+    &["female2", "male3", "male10"],
+    &[(3350, ALL), (3940, ALL), (4154, ALL)],
+);
+const HELD_PEOPLE: People = (&["female8", "male5"], &[(3865, ALL), (3960, ALL), (3990, 690.0)]);
 const PEOPLE_TO_TEACH: People = (
     &[
         "female1", "female3", "female4", "female5", "female6", "female7", "female9", "male1", "male2", "male4",
@@ -943,8 +963,8 @@ const PEOPLE_TO_TEACH: People = (
 );
 
 /// Real people talking, to measure with (or to teach on), as many of their
-/// recordings as are on this machine.
-pub fn real_talk(who: Who) -> Vec<Take> {
+/// recordings as are on this machine: singers, and interviews.
+pub fn real_talk(who: Who) -> [Vec<Take>; 2] {
     let (singers, interviews) = match who {
         Who::Chosen => CHOSEN_PEOPLE,
         Who::Held => HELD_PEOPLE,
@@ -956,7 +976,10 @@ pub fn real_talk(who: Who) -> Vec<Take> {
 /// What is said in a recording: one channel, at `RATE`, from its first
 /// sound to its last.
 pub fn said_in(take: &Take) -> Vec<f32> {
-    let audio = player::decode(&take.1, RATE).unwrap_or_else(|e| panic!("{}: {e}", take.1.display()));
+    let mut audio = player::decode(&take.path, RATE).unwrap_or_else(|e| panic!("{}: {e}", take.path.display()));
+    if take.until < seconds(audio.len() / 2) {
+        audio.truncate(2 * frames(take.until));
+    }
     let (first, last) = sounds(&audio);
     audio.as_chunks::<2>().0[first..last]
         .iter()
@@ -1333,9 +1356,10 @@ mod tests {
         // No person is in two of the lists.
         let all = [CHOSEN_PEOPLE, HELD_PEOPLE, PEOPLE_TO_TEACH];
         let mut singers: Vec<&str> = all.iter().flat_map(|(s, _)| s.iter().copied()).collect();
-        let mut interviews: Vec<u32> = all.iter().flat_map(|(_, i)| i.iter().copied()).collect();
+        let mut interviews: Vec<u32> = all.iter().flat_map(|(_, i)| i.iter().map(|i| i.0)).collect();
         let counts = (singers.len(), interviews.len());
-        assert_eq!(counts, (20, 2));
+        assert_eq!(counts, (20, 6));
+        assert!(PEOPLE_TO_TEACH.1.is_empty(), "no interview may teach");
         singers.sort_unstable();
         singers.dedup();
         interviews.sort_unstable();

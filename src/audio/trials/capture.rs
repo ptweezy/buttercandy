@@ -23,8 +23,10 @@
 //! The music is real.rs's (the RWC Music Database's popular songs with the
 //! AIST Annotation, the Ballroom set), songs of the Free Music Archive that
 //! taught nothing, and people talking (`capture::real_talk`), where they
-//! are on this machine: nothing is taught on any of it. `BUTTERCANDY_HELD`
-//! hears the other half of each, as in real.rs, and the held voices.
+//! are on this machine: nothing is taught on any of it. Each set of streams
+//! is named for whose voices talk in it: voices made in code, singers
+//! saying their words, or interviews. `BUTTERCANDY_HELD` hears the other
+//! half of each, as in real.rs, and the held voices.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -202,16 +204,17 @@ struct Streams<'a> {
     most: usize,
 }
 
-/// The sets heard: whole songs as they are lived with; the same songs, and
-/// half-minutes, with far more happening, so that each thing that can
-/// happen does often enough to count; and half-minutes between real people
-/// talking (if there are any).
-fn sets(people: &[Vec<f32>]) -> Vec<Streams<'_>> {
+/// The sets heard, each named for whose voices talk in it: whole songs as
+/// they are lived with; the same songs, and half-minutes, with far more
+/// happening, so that each thing that can happen does often enough to
+/// count; and half-minutes between real people talking (if there are any):
+/// singers, and then interviews.
+fn sets(people: &[Vec<Vec<f32>>; 2]) -> Vec<Streams<'_>> {
     let who = who();
     let often = Life { who, ..Life::OFTEN };
     let mut sets = vec![
         Streams {
-            name: "rwc-p as lived",
+            name: "rwc-p as lived, made voices",
             music: "rwc-p",
             life: Life { who, ..Life::LIVED },
             to_a_stream: 3,
@@ -219,7 +222,7 @@ fn sets(people: &[Vec<f32>]) -> Vec<Streams<'_>> {
             most: usize::MAX,
         },
         Streams {
-            name: "rwc-p often",
+            name: "rwc-p often, made voices",
             music: "rwc-p",
             life: often,
             to_a_stream: 3,
@@ -227,7 +230,7 @@ fn sets(people: &[Vec<f32>]) -> Vec<Streams<'_>> {
             most: usize::MAX,
         },
         Streams {
-            name: "ballroom often",
+            name: "ballroom often, made voices",
             music: "ballroom",
             life: often,
             to_a_stream: 16,
@@ -235,35 +238,42 @@ fn sets(people: &[Vec<f32>]) -> Vec<Streams<'_>> {
             most: usize::MAX,
         },
     ];
-    if !people.is_empty() {
-        sets.push(Streams {
-            name: "ballroom with people",
-            music: "ballroom",
-            life: Life {
-                ways: [0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
-                people,
-                ..often
-            },
-            to_a_stream: 16,
-            times: 1,
-            most: 112,
-        });
+    let real = [("ballroom, singers talking", 48), ("ballroom, interviews", 112)];
+    for ((name, most), people) in real.into_iter().zip(people) {
+        if !people.is_empty() {
+            sets.push(Streams {
+                name,
+                music: "ballroom",
+                life: Life {
+                    ways: [0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+                    people,
+                    ..often
+                },
+                to_a_stream: 16,
+                times: 1,
+                most,
+            });
+        }
     }
     sets
 }
 
 /// The recordings of real people talking that are on this machine, as they
-/// are laid into streams.
-fn people() -> Vec<Vec<f32>> {
-    let takes = capture::real_talk(who());
-    let said = each(&takes, capture::said_in);
-    if said.is_empty() {
-        println!(
-            "real people talking: not there (looked in {})",
-            capture::teaching_sets().display()
-        );
-    }
-    said
+/// are laid into streams: singers saying their words, and interviews.
+fn people() -> [Vec<Vec<f32>>; 2] {
+    capture::real_talk(who()).map(|takes| {
+        let said = each(&takes, capture::said_in);
+        if said.is_empty() {
+            println!(
+                "real people talking: not there (looked in {})",
+                capture::teaching_sets().display()
+            );
+        }
+        for (take, said) in takes.iter().zip(&said) {
+            println!("{}: {:.0} s of talk", take.name, said.len() as f64 / RATE as f64);
+        }
+        said
+    })
 }
 
 /// The streams of a set laid from `n` pieces: the seed of each, and which
@@ -874,17 +884,19 @@ fn state_of_songs() {
         songs
             .iter()
             .zip(&of)
-            .filter(|(song, _)| song.0 || !rap)
+            .filter(|(song, _)| song.0 == rap)
             .filter_map(|(_, result)| *result)
             .collect()
     };
-    line("fma kept out", &read(false));
+    line("fma kept out, no rap", &read(false));
     line("fma hip-hop and rap", &read(true));
 }
 
 /// The songs of the Free Music Archive that taught nothing (those fetched,
 /// `fma/chosen.tsv`, less those in `taught-fma.txt`), every other one:
-/// whether each is hip-hop or rap, and where it is.
+/// whether each is hip-hop or rap, and where it is. All of those that are,
+/// since they come closest to talk, and one in four of the rest, which are
+/// some forty hours of music (`BUTTERCANDY_ALL` hears them all).
 fn kept_out() -> Vec<(bool, PathBuf)> {
     let root = capture::teaching_sets();
     let table = |name: &str| std::fs::read_to_string(root.join(name)).unwrap_or_default();
@@ -907,10 +919,11 @@ fn kept_out() -> Vec<(bool, PathBuf)> {
         .filter(|(id, _)| !taught.contains(id))
         .collect();
     songs.sort_unstable();
+    let all = std::env::var_os("BUTTERCANDY_ALL").is_some();
     songs
         .into_iter()
         .enumerate()
-        .filter(|(i, _)| i % 2 == held() as usize)
+        .filter(|&(i, (_, rap))| i % 2 == held() as usize && (rap || all || i / 2 % 4 == 0))
         .map(|(_, (id, rap))| (rap, root.join(format!("fma/audio/{:03}/{id:06}.mp3", id / 1000))))
         .filter(|(_, path)| path.exists())
         .collect()
@@ -1045,17 +1058,25 @@ const PLAYED: [f32; 3] = [0.0, 150.0, 250.0];
 /// How late the beat and the hits are shown against what the listener
 /// hears (see the top of this file): the band's songs, handed over in
 /// uneven blocks with frames of the picture missed (the condition
-/// `blocks`), at three frame rates.
+/// `blocks`; `blocks-smooth` misses none), at three frame rates.
 #[test]
 #[ignore = "prints a table"]
 fn capture_late() {
     let test = "capture_late";
+    let through = condition();
+    assert!(
+        through.deliver.blocks != capture::Blocks::Ideal && through.mic.is_none(),
+        "capture_late hears a sound card: BUTTERCANDY_CAPTURE=blocks, or blocks-smooth"
+    );
     let songs = each(&band::SONGS, |name| band::song(name));
-    println!("the band, through blocks         | beats shown late |   F | hits placed late | shown after");
+    println!(
+        "the band, through {:14} | beats shown late |   F | hits placed late | shown after",
+        through.name
+    );
     for fps in [60.0f32, 144.0, 240.0] {
         for captured in CAPTURED {
             for played in PLAYED {
-                let mut c = capture::named("blocks").expect("a condition");
+                let mut c = through.clone();
                 c.deliver.delay = (captured / 1000.0, captured / 1000.0);
                 let results = each(&songs, |track| late(&c, track, fps, played as f64 / 1000.0));
                 let of = |k: usize| -> Vec<f64> { results.iter().filter_map(|r| r[k]).collect() };
@@ -1602,7 +1623,8 @@ mod tests {
 
     #[test]
     fn every_piece_is_heard_as_often_and_in_a_stream() {
-        let set = &sets(&[])[0];
+        let nobody = [const { Vec::new() }; 2];
+        let set = &sets(&nobody)[0];
         let all = orders(set, 50);
         let mut count = [0; 50];
         for (_, order) in &all {
