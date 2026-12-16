@@ -8,19 +8,28 @@ again at each part. So within a part of eight bars the place of four runs
 through the third bar is at 2.5. The place is known only where it can be
 counted:
 
-- the part begins on a bar's first beat (within a quarter of the bar), and
-  so does the next part (or the song's last bar ends there);
+- the part begins on a bar's first beat (within a quarter of its own first
+  bar), and ends on one (within a quarter of its own last bar): where the
+  next part begins, or where the song's last bar ends;
 - its length in bars is a whole number of fours (for the place of four),
   of eights or of sixteens: a part of six bars, or of eight and a one-bar
   link, has no place of four;
 - the marks kept the beat and the bar all through it: each of its bars has
   two to seven beats, and no beat is lost for longer than `LONGEST`
   (marks.py's own rules);
-- its bars are bars as the app's grid counts them, of three or four beats
-  (`METERS`): most of them have one of those, and none is more than a beat
-  longer or shorter than most. A beat lost or added leaves a bar a bar; but
-  where the marks count bars of two beats, or of six, they count at another
-  level than the app, and a place counted in them would be in other bars.
+- its bars have three or four marked beats (`METERS`), as the grid's bars
+  do: at least half of them have one such count and no other count is as
+  common, none is more than a beat longer or shorter than that, and all of
+  them together have within a beat of as many beats as that many bars of
+  it would. A beat lost or added, or one bar 1 marked a beat late, leaves
+  the count of bars right; but where the marks count bars of two beats, or
+  of six, or lose or gain beats that do not even out, a place counted in
+  their bars would be in other bars than the grid's.
+
+The bars are the marks' bars, at the marks' beat. Nothing here checks that
+the grid hears the beat at the same level, not at half or twice its pace;
+whatever holds the grid's bars against these places must check that
+(`bar_lengths` gives the marked bar's length at any moment).
 
 Each part as marked is a part here, so two choruses in a row are two
 phrases counted apart, as the form net is taught that the song went over
@@ -98,14 +107,17 @@ class Bars:
     sound: np.ndarray
     """Whether each bar can be counted: two to seven beats, none lost."""
 
-    def at(self, x: float) -> int | None:
-        """The line `x` is on, within a quarter of the bar it lies in; None
-        if it is on none."""
+    def at(self, x: float, after: bool) -> int | None:
+        """The line a part's edge `x` is on, within a quarter of the part's
+        own bar there (the bar after the line for a start, `after`; the bar
+        before it for an end), so that a long gap in the beats on the far
+        side of the line lends no room; None if it is on none."""
         if len(self.lines) < 2:
             return None
         i = int(np.argmin(np.abs(self.lines - x)))
-        # (The bar `x` lies in: the one before the line if it is early.)
-        bar = i - 1 if x < self.lines[i] and i > 0 else min(i, len(self.lines) - 2)
+        bar = i if after else i - 1
+        if not 0 <= bar < len(self.lines) - 1:
+            return None
         return i if abs(self.lines[i] - x) <= NEAR * (self.lines[bar + 1] - self.lines[bar]) else None
 
 
@@ -165,15 +177,31 @@ def bars_of(when: np.ndarray, first: np.ndarray) -> Bars:
 def laid(bars: Bars, parts: list[Part]) -> list[Part]:
     """The parts, each with the lines it begins and ends on."""
     for part in parts:
-        a, b = bars.at(part.start), bars.at(part.end)
+        a, b = bars.at(part.start, after=True), bars.at(part.end, after=False)
         part.first, part.bars, part.sound, part.steady = a, None, False, False
         if a is not None and b is not None and b > a:
             part.bars = b - a
             part.sound = bool(bars.sound[a:b].all())
-            beats = bars.beats[a:b]
-            usual = collections.Counter(beats.tolist()).most_common(1)[0][0]
-            part.steady = usual in METERS and bool(np.all(np.abs(beats - usual) <= 1))
+            part.steady = steady(bars.beats[a:b])
     return parts
+
+
+def steady(beats: np.ndarray) -> bool:
+    """Whether bars of these many beats are bars of the grid's size: at
+    least half of them have one count of `METERS` and no other count is as
+    common (so which count it is does not hang on the order of the bars),
+    none is more than a beat off it, and together they are within a beat of
+    as many beats as that many bars of it would have, so that the count of
+    bars comes out right."""
+    ranked = collections.Counter(beats.tolist()).most_common(2)
+    usual, most = ranked[0]
+    return (
+        usual in METERS
+        and (len(ranked) == 1 or most > ranked[1][1])
+        and 2 * most >= len(beats)
+        and bool(np.all(np.abs(beats - usual) <= 1))
+        and abs(int(beats.sum()) - usual * len(beats)) <= 1
+    )
 
 
 def in_order(rows: list[tuple[float, int, int]]) -> list[tuple[float, int, int]]:
@@ -252,7 +280,27 @@ def places(song: Song, t: np.ndarray) -> np.ndarray:
             if part.counted(line):
                 begun[part.first : part.first + part.bars] = part.first
         known = inside & (begun[bar] >= 0)
-        out[known, j] = np.mod(bar[known] - begun[bar[known]] + gone[known], line)
+        place = np.mod(bar[known] - begun[bar[known]] + gone[known], line).astype(np.float32)
+        # (A moment a hair before a line rounds up to it in float32: it
+        # stays in the bar it is in, below the line.)
+        out[known, j] = np.minimum(place, np.nextafter(np.float32(line), np.float32(0)))
+    return out
+
+
+def bar_lengths(song: Song, t: np.ndarray) -> np.ndarray:
+    """The length in seconds of the marked bar each moment `t` lies in (-1
+    outside the bars). A fit or a measure that holds the grid's own bars
+    against `places` leaves out the bars where the grid's bar is not about
+    as long as this one: there the grid hears the beat at half or twice the
+    marks' pace, or the bar in other beats, and counts other bars."""
+    t = np.asarray(t, np.float64)
+    out = np.full(len(t), UNKNOWN, np.float32)
+    lines = song.bars.lines
+    if len(lines) < 2:
+        return out
+    bar = np.searchsorted(lines, t, side="right") - 1
+    inside = (bar >= 0) & (bar < len(lines) - 1)
+    out[inside] = (lines[bar[inside] + 1] - lines[bar[inside]]).astype(np.float32)
     return out
 
 
@@ -284,9 +332,20 @@ def looks_in(path: str) -> int:
         return 0
 
 
+def with_masks(found: np.ndarray) -> np.ndarray:
+    """Places as a lesson keeps them: the places of four, eight and sixteen
+    (-1 where not known), then 1 where each is known and 0 where it is not.
+    lessons.cut and lessons.begun fill 0 past a piece's end and in the hush
+    before it, and a teaching script's own lead of silence is best laid as
+    0 too; 0 is a real place (a line's first bar), but in the masks it is
+    "not known". So a lesson weighs by the masks, never by place >= 0."""
+    return np.concatenate([found, (found >= 0).astype(np.float32)], axis=1)
+
+
 def known(teach: str, looks_path: str) -> np.ndarray | None:
     """The places of every look of a song written under `<teach>/looks`
-    (`phrase_of`), from its marks; None if it has no marks."""
+    (`phrase_of`), from its marks, with their masks (`with_masks`): a row
+    of six a look. None if it has no marks."""
     rel = os.path.relpath(looks_path, os.path.join(teach, "looks"))
     m = re.fullmatch(r"aam/([^/]+)/(\d{4})_mix\.flac\.looks", rel)
     if m:
@@ -303,7 +362,25 @@ def known(teach: str, looks_path: str) -> np.ndarray | None:
         parts = os.path.join(teach, "marks", "parts", name + ".parts")
     if not (os.path.exists(beats) and os.path.exists(parts)):
         return None
-    return phrase_of(song_of(name, beats, parts), looks_in(looks_path))
+    return with_masks(phrase_of(song_of(name, beats, parts), looks_in(looks_path)))
+
+
+def held(teach: str) -> set[str]:
+    """Parker's songs that the round measures by (`held.txt`, named as
+    under `marks`): no lesson or fit of the phrase follower uses them."""
+    with open(os.path.join(teach, "held.txt")) as f:
+        return {line.strip() for line in f if line.strip() and not line.startswith("#")}
+
+
+def teaching(teach: str, songs: list[tuple[str, str]]) -> set[str]:
+    """Of Parker's songs, (name, looks path), those a lesson would teach on:
+    not held.txt's, and not the tenth that lessons.halves keeps back of the
+    rest (in order of their looks). A lesson that splits its pieces itself
+    passes its own taught songs instead."""
+    out = held(teach)
+    rest = sorted((looks, name) for name, looks in songs if name not in out and os.path.exists(looks))
+    kept = {name for _, name in rest[9::10]}
+    return {name for _, name in rest if name not in kept}
 
 
 def lengths_of(song: Song) -> list[int]:
@@ -316,7 +393,9 @@ def aam_weights(music: list[int], aam: list[int]) -> dict[int, float]:
     a part of its length is among Parker's songs' (`music`, the lengths of
     their parts counted in fours) against how often it is among AAM's, so
     that the lengths AAM's parts run to are not learned from it; scaled so
-    that a bar of AAM counts 1 on the whole."""
+    that a bar of AAM counts 1 on the whole. `music` is to hold only the
+    songs the lesson or fit is taught on (`teaching`): never held.txt's,
+    nor those a lesson keeps back to check by."""
     ours = collections.Counter(n for n in music if n in WEIGHED)
     theirs = collections.Counter(n for n in aam if n in WEIGHED)
     raw = {n: (ours[n] / sum(ours.values())) / (theirs[n] / sum(theirs.values())) for n in WEIGHED if theirs[n] and ours[n]}
@@ -441,6 +520,8 @@ def beside(song: Song, looks: str, c: collections.Counter) -> None:
         return
     c["beside"] += 1
     ours = phrase_of(song, count)
+    c["places"] += int((ours >= 0).sum())
+    c["places on a line"] += int(sum((ours[:, j] >= line).sum() for j, line in enumerate(LINES)))
     pulse = np.fromfile(base + ".pulse", np.float32).reshape(-1, 4)[:count]
     n = min(len(ours), len(pulse))
     # Ours goes on evenly in time from one first beat to the next, the
@@ -492,15 +573,17 @@ def aam_beside(job: tuple[str, str, str]) -> dict:
 
 def summary(teach: str, sets: list[str], out: str | None, sides: bool) -> None:
     rows = []
-    lengths: dict[str, list[int]] = {}
+    # Each song's lengths of parts counted in fours, by set: (name, looks, lengths).
+    lengths: dict[str, list[tuple[str, str, list[int]]]] = {}
     for name in sets:
         found = marked(teach, name)
         c: collections.Counter = collections.Counter()
         lengths[name] = []
         with ProcessPoolExecutor(8) as pool:
-            for counts, row, of in pool.map(tally, [(n, b, p, lk, sides) for n, b, p, lk in found], chunksize=32):
+            jobs = [(n, b, p, lk, sides) for n, b, p, lk in found]
+            for (song, _, _, looks, _), (counts, row, of) in zip(jobs, pool.map(tally, jobs, chunksize=32)):
                 c.update(counts)
-                lengths[name] += of
+                lengths[name].append((song, looks, of))
                 if row:
                     rows.append(name + "\t" + row)
             if sides and name == "aam":
@@ -508,11 +591,14 @@ def summary(teach: str, sets: list[str], out: str | None, sides: bool) -> None:
                     c.update(counts)
         say(name, c)
     if "music" in lengths and "aam" in lengths:
-        print("parts counted in fours, of 4, 8, 12 and 16 bars:")
-        for name in ("music", "aam"):
-            n = collections.Counter(x for x in lengths[name] if x in WEIGHED)
+        taught = teaching(teach, [(song, looks) for song, looks, _ in lengths["music"]])
+        music = [n for song, _, of in lengths["music"] if song in taught for n in of]
+        aam = [n for _, _, of in lengths["aam"] for n in of]
+        print(f"parts counted in fours, of 4, 8, 12 and 16 bars (Parker's: the {len(taught)} songs a lesson would teach on):")
+        for name, of in (("music", music), ("aam", aam)):
+            n = collections.Counter(x for x in of if x in WEIGHED)
             print(f"  {name:6}" + "  ".join(f"{k}: {100 * n[k] / max(sum(n.values()), 1):.1f}%" for k in WEIGHED))
-        w = aam_weights(lengths["music"], lengths["aam"])
+        w = aam_weights(music, aam)
         print("  so a part of AAM's counts " + "  ".join(f"{k}: {v:.3f}" for k, v in w.items()) + " (a bar 1 on the whole)")
     if out:
         with open(out, "w") as f:
@@ -541,12 +627,13 @@ def say(name: str, c: collections.Counter) -> None:
         f"at {pc('moves 8', 'follow 8')} of {c['follow 8']} in eights; counted from the first counted part "
         f"they begin on the line of four {pc('from first 4', 'follow 4')}, of eight {pc('from first 8', 'follow 8')}"
     )
-    print(f"  parts on lines and counted throughout whose bars are bars as the grid counts them: {pc('steady', 'sound')}")
+    print(f"  parts on lines and counted throughout whose bars have the grid's three or four beats: {pc('steady', 'sound')}")
     if c["beside"]:
         print(
             f"  beside the looks ({c['beside']} songs): the bar off .pulse's by over 0.02 of a bar at {pc('pulse off 0.02', 'pulse looks')} "
             f"of {c['pulse looks']} looks known to both, by over 0.1 at {pc('pulse off 0.1', 'pulse looks')}; "
-            f"counted parts that .form tells began there {pc('form starts told', 'form starts')} of {c['form starts']}"
+            f"counted parts that .form tells began there {pc('form starts told', 'form starts')} of {c['form starts']}; "
+            f"places as large as their line {c['places on a line']} of {c['places']}"
         )
     if c["aam parts"]:
         print(
@@ -635,6 +722,39 @@ def check() -> None:
     assert song.parts[0].counted(8) and song.parts[0].steady
     assert song.parts[1].first == 8 and song.parts[1].bars == 9 and not song.parts[1].steady
     assert song.parts[2].first == 17 and song.parts[2].bars == 16 and song.parts[2].sound and not song.parts[2].counted(4)
+    # A bar a beat long and one a beat short leave the count right, and so
+    # does one beat more; two beats more do not, nor a tie between two
+    # counts, whichever bar comes first, nor no count holding half the bars.
+    for beats, want in (
+        ([4, 5, 3, 4], True),
+        ([4, 5, 4, 4], True),
+        ([4, 5, 5, 4], False),
+        ([5, 4, 4, 5], False),
+        ([3, 2, 2, 3], False),
+        ([2, 3, 3, 2], False),
+        ([4, 5, 5, 5, 4, 4, 4, 4], False),
+        ([3, 2, 4, 3, 2, 4, 3, 4, 2, 3], False),
+        ([3, 3, 3, 3], True),
+        ([2, 2, 2, 2], False),
+        ([6, 6, 6, 6], False),
+    ):
+        assert steady(np.array(beats)) == want, (beats, want)
+    # A part's edge on the far side of a long gap in the beats: the gap's
+    # bar lends it no room (a start 8 s before its line, an end 4 s after).
+    gap = Bars(np.array([0.0, 2.0, 4.0, 44.0, 46.0, 48.0]), np.array([4, 4, 3, 4, 4]), np.array([True, True, False, True, True]))
+    assert gap.at(36.0, after=True) is None and gap.at(44.4, after=True) == 3 and gap.at(43.6, after=True) == 3
+    assert gap.at(8.0, after=False) is None and gap.at(4.4, after=False) == 2 and gap.at(3.6, after=False) == 2
+    # A moment a hair before the song's last line stays in its last bar.
+    song = Song("made up", Bars(np.array([0.0, 2.0, 4.0, 6.0, 8.0 + 2e-14]), np.array([4] * 4), np.ones(4, bool)), [])
+    song.parts = [Part(0.0, 8.0, 0, "x", first=0, bars=4, sound=True, steady=True)]
+    got = places(song, np.array([8.0]))[0, 0]
+    assert 3.99 < got < 4.0 and np.floor(got) == 3, got
+    assert np.allclose(bar_lengths(song, np.array([-1.0, 1.0, 7.0, 9.0])), [-1.0, 2.0, 2.0, -1.0])
+    # As a lesson keeps them: a place of 0 is known by its mask, and only
+    # the mask says so (a row padded with 0 has masks of 0).
+    rows = with_masks(np.array([[0.5, 4.5, -1.0], [-1.0, -1.0, -1.0], [0.0, 0.0, 0.0]], np.float32))
+    assert rows.shape == (3, 6) and list(rows[0, 3:]) == [1, 1, 0] and list(rows[1, 3:]) == [0, 0, 0]
+    assert list(rows[2, 3:]) == [1, 1, 1]
     # AAM writes a part's beats on past its end (a 13th bar of 12, here at
     # another tempo), then the next part's own from its start.
     rows = [(0.0, 1, 1), (0.5, 1, 2), (1.0, 1, 3), (1.5, 1, 4), (2.0, 2, 1), (2.7, 2, 2)]
