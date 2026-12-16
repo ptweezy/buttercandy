@@ -42,14 +42,17 @@ use crate::audio::ring::Tap;
 use crate::audio::scores;
 
 /// What is kept of a song of the band's as it is heard for the scoreboard
-/// (the tension at each frame, and when the harmony came home), and its
-/// score (trials/mod.rs): the mean tension while the key's dominant sounds
-/// and while its tonic does, and how many moves home there are, were told,
-/// and were told where one is.
+/// (the tension at each frame, when the harmony came home, and how long it
+/// was heard in each key, as told song by song and as the net holds it),
+/// and its score (trials/mod.rs): the mean tension while the key's dominant
+/// sounds and while its tonic does, and how many moves home there are, were
+/// told, and were told where one is.
 #[derive(Default)]
 pub struct Band {
     tension: Vec<(f64, f32)>,
     homes: Vec<f64>,
+    keys: [f32; 24],
+    held: [f32; 24],
     home_count: u32,
     dominant: Option<f64>,
     tonic: Option<f64>,
@@ -60,6 +63,10 @@ pub struct Band {
 /// The analyzer after a frame of the song, `t` seconds in.
 pub fn band_frame(band: &mut Band, t: f64, a: &Analysis) {
     band.tension.push((t, a.pull.tension));
+    band.keys[a.chords.song_key.index()] += 1.0;
+    for (sum, likely) in band.held.iter_mut().zip(a.chords.keys_heard) {
+        *sum += likely;
+    }
     if a.pull.homes != band.home_count {
         band.homes.push(t - (a.time - a.pull.home_at));
         band.home_count = a.pull.homes;
@@ -104,11 +111,14 @@ pub fn band_song(band: &mut Band, track: &Track) {
 
 /// The lines for the band's songs heard at one frame rate (`set`), after
 /// the scoreboard's own.
-pub fn band_lines(_set: &str, songs: &[(&Score, &Band)], lines: &mut Vec<String>) {
+pub fn band_lines(set: &str, songs: &[(&Score, &Band)], lines: &mut Vec<String>) {
     let mut cells = Vec::new();
     for (score, band) in songs {
         if let (Some(dominant), Some(tonic)) = (band.dominant, band.tonic) {
-            cells.push(format!("{} {dominant:.2}/{tonic:.2}", score.name));
+            cells.push(format!("{} {dominant:.3}/{tonic:.3}", score.name));
+            let of = format!("{set}/{}", score.name);
+            scores::row("scoreboard", &of, "tension on the dominant", dominant);
+            scores::row("scoreboard", &of, "tension on the tonic", tonic);
         }
     }
     lines.push(format!(
@@ -125,6 +135,18 @@ pub fn band_lines(_set: &str, songs: &[(&Score, &Band)], lines: &mut Vec<String>
         .collect();
     lines.push(format!(
         "coming home: F {f:.1}% (found {found_share:.1}%, right {right_share:.1}%); found, told and there: {}",
+        each.join(", ")
+    ));
+    let most = |of: &[f32; 24]| {
+        let most = (0..24).max_by(|&a, &b| of[a].total_cmp(&of[b])).unwrap_or(0);
+        Chord::of(most).name()
+    };
+    let each: Vec<String> = songs
+        .iter()
+        .map(|(s, b)| format!("{} {}/{}", s.name, most(&b.keys), most(&b.held)))
+        .collect();
+    lines.push(format!(
+        "the key most of the time, as told song by song and as the net holds it: {}",
         each.join(", ")
     ));
 }
