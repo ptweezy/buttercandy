@@ -331,8 +331,10 @@ the music it was taught on is.
   neighborhood attentions on demixed audio", IEEE Workshop on Applications
   of Signal Processing to Audio and Acoustics (WASPAA), New Paltz (2023),
   whose code is under the MIT License (it takes each song apart with
-  Demucs first, cited below). Only what it said of those songs was used:
-  neither it nor anything of its is in buttercandy.
+  Demucs first, cited below). Which keys the parts of a song lean to
+  (`src/audio/key_tables.rs`) was counted from the same marks. Only what
+  it said of those songs was used: neither it nor anything of its is in
+  buttercandy.
 - **Songs of the Free Music Archive**, chosen with **FMA**: M. Defferrard,
   K. Benzi, P. Vandergheynst and X. Bresson, "FMA: a dataset for music
   analysis", Proceedings of the 18th International Society for Music
