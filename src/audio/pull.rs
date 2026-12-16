@@ -33,7 +33,7 @@ const HOME_SETTLED: bool = false;
 const NO_TEMPO_BEAT: f32 = 0.5;
 
 /// How sure of the key the app has to be for the harmony to come home to
-/// it, or a change to be unexpected in it.
+/// it, and for what is to be expected to be weighed in it alone.
 const KEY_KNOWN: f32 = 0.3;
 /// How likely the harmony net has to hold a chord for it to be home.
 const BELIEVED: f32 = 0.5;
@@ -214,17 +214,41 @@ impl Followed {
         Self([[0; 24]; 24])
     }
 
-    /// How unexpected it is for `to` to follow `from` in `key`, 0..1 (1 is a
-    /// chance of one in 64 or less): by what has followed it in this song,
-    /// and in other music; and it is counted.
-    pub fn follow(&mut self, from: Chord, to: Chord, key: Chord) -> f32 {
+    /// How unexpected it is for `to` to follow `from`, 0..1 (1 is a chance
+    /// of one in 64 or less): by what has followed it in this song, and in
+    /// other music in the keys this one may be in (how likely each is, by
+    /// its number); and it is counted.
+    pub fn follow(&mut self, from: Chord, to: Chord, keys: &[f32; 24]) -> f32 {
         let own = &mut self.0[from.index()];
         let all: f32 = own.iter().map(|&n| n as f32).sum();
-        let others = BIGRAM[key.minor as usize][within(from, key)][within(to, key)];
+        let others: f32 = (0..24)
+            .filter(|&k| keys[k] > 0.0)
+            .map(|k| {
+                let key = Chord::of(k);
+                keys[k] * BIGRAM[key.minor as usize][within(from, key)][within(to, key)]
+            })
+            .sum::<f32>()
+            / keys.iter().sum::<f32>();
         let chance = (own[to.index()] as f32 + ALPHA * others) / (all + ALPHA);
         own[to.index()] = own[to.index()].saturating_add(1);
         (-chance.log2() / 6.0).clamp(0.0, 1.0)
     }
+}
+
+/// How likely the music is to be in each key: in the song's alone, once
+/// that is known; until then, as likely as the harmony net holds each.
+fn keys(harmony: &Harmony) -> [f32; 24] {
+    let held = std::array::from_fn(|k| harmony.keys_heard[k]);
+    if harmony.song_key_sure < KEY_KNOWN && held.iter().sum::<f32>() > 0.01 {
+        held
+    } else {
+        one_key(harmony.song_key)
+    }
+}
+
+/// One key alone, as `Followed::follow` takes them.
+pub(super) fn one_key(key: Chord) -> [f32; 24] {
+    std::array::from_fn(|k| (k == key.index()) as u8 as f32)
 }
 
 /// Where the music is in its beats and bars, as the grid shows it.
@@ -459,13 +483,12 @@ impl Pull {
         }
 
         if settled {
-            self.surprise = 0.0;
-            if self.known {
-                let unexpected = self.followed.follow(self.settled_before, self.settled, key);
-                if sure >= KEY_KNOWN {
-                    self.surprise = unexpected * harmony.belief;
-                }
-            }
+            // (A song's first chord follows none.)
+            self.surprise = if self.known {
+                harmony.belief * self.followed.follow(self.settled_before, self.settled, &keys(harmony))
+            } else {
+                0.0
+            };
             self.known = true;
             self.beats.change(in_beats(self.settled_since));
         }
@@ -733,6 +756,23 @@ mod tests {
         let usual = p.pull.surprise;
         p.play(Some(Chord { root: 1, minor: false }), 4.0, true);
         assert!(p.pull.surprise > usual + 0.4, "{usual} {}", p.pull.surprise);
+    }
+
+    #[test]
+    fn a_change_surprises_before_the_key_is_known() {
+        let mut p = Player::new();
+        p.play(Some(A_MINOR), 2.0, true);
+        assert_eq!(p.pull.surprise, 0.0);
+        // F after A minor is usual in any key they share; F sharp is in none.
+        p.play(Some(F), 2.0, true);
+        let usual = p.pull.surprise;
+        p.play(Some(Chord { root: 6, minor: false }), 2.0, true);
+        assert!(p.harmony.song_key_sure < KEY_KNOWN, "sure {}", p.harmony.song_key_sure);
+        assert!(
+            usual > 0.15 && p.pull.surprise > usual + 0.2,
+            "{usual} {}",
+            p.pull.surprise
+        );
     }
 
     #[test]

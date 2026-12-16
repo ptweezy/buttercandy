@@ -1171,7 +1171,7 @@ fn pulled_lines(songs: &[Song], pulled: &[&Pulled], minutes: f64) {
                 let unexpected = if i == 0 {
                     0.0
                 } else {
-                    followed.follow(marks[i - 1].1, chord, key)
+                    followed.follow(marks[i - 1].1, chord, &pull::one_key(key))
                 };
                 (unexpected as f64, fresh)
             })
