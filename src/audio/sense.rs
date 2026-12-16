@@ -201,8 +201,30 @@ impl Sense {
     fn gather_phrase(&mut self, _a: &Analysis) {}
 
     /// The harmony's tension and pull home, and the key changing (pull.rs,
-    /// harmony.rs).
-    fn gather_pull(&mut self, _a: &Analysis) {}
+    /// harmony.rs). Nothing before the harmony net has heard anything.
+    fn gather_pull(&mut self, a: &Analysis) {
+        let (chords, pull) = (&a.chords, &a.pull);
+        if !chords.answered() {
+            return;
+        }
+        // (Long ago, where it has not been.)
+        let ago = |seconds: f32| seconds.clamp(0.0, 10.0);
+        self.chord_belief = chords.belief;
+        self.pull = [
+            pull.tension,
+            pull.next,
+            ago((a.time - pull.home_at) as f32),
+            pull.home_strength,
+        ];
+        self.home_n = pull.homes;
+        self.chords_per_bar = pull.per_bar;
+        let was = chords
+            .key_before
+            .map_or(-1.0, |key| key.root as f32 + key.minor as u8 as f32 * 12.0);
+        self.key_change = [ago(chords.key_age), was, chords.key_step as f32, pull.surprise];
+        self.knows |=
+            Sense::BELIEF | Sense::TENSION | Sense::CHORD_NEXT | Sense::HOME | Sense::SURPRISE | Sense::KEY_CHANGE;
+    }
 
     /// Who plays the lead, a pad, chords or an arpeggio, and the shape of
     /// the tune (roles.rs, tune.rs).

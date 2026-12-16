@@ -311,6 +311,11 @@ impl Harmony {
         true
     }
 
+    /// Whether the harmony net has answered anything yet.
+    pub fn answered(&self) -> bool {
+        !self.answer.is_empty()
+    }
+
     /// Another song began `ago` seconds back: the key heard song by song
     /// starts over, with what has been heard since, and the key it was in,
     /// if it was known, is the one its next key is told from. Where the song

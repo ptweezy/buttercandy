@@ -415,7 +415,14 @@ impl Ear {
 
     /// The key's change, the chord's belief and the harmony's pull
     /// (pull.rs, harmony.rs).
-    fn of_pull(&mut self, _a: &Analysis) {}
+    fn of_pull(&mut self, a: &Analysis) {
+        let sense = &a.sense;
+        self.chord_belief = sense.chord_belief;
+        (self.tension, self.home_age, self.home_strength) = (sense.tension(), sense.home_age(), sense.home_strength());
+        self.chords_per_bar = sense.chords_per_bar;
+        (self.key_age, self.key_step) = (sense.key_age(), sense.key_step());
+        self.key_before = sense.key_before().map(|(root, minor)| Chord { root, minor });
+    }
 
     /// The lead and the roles (roles.rs, tune.rs).
     fn of_roles(&mut self, _a: &Analysis) {}

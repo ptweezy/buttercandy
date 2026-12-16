@@ -589,6 +589,7 @@ impl Analysis {
 
 #[cfg(test)]
 mod tests {
+    use super::super::sense::Sense;
     use super::*;
 
     const C: Chord = Chord { root: 0, minor: false };
@@ -846,6 +847,35 @@ mod tests {
         // At another pace the count begins again.
         assert!(beats.count(&count(41.0, 0.25)));
         assert_eq!((beats.from, beats.last, beats.at(34)), (41, None, 2));
+    }
+
+    /// What is heard here is sensed from the harmony net's first answer on;
+    /// and what was long ago, or has not been, reads as ten seconds.
+    #[test]
+    fn the_pull_is_sensed_once_there_is_a_harmony() {
+        let mut a = Analysis::new();
+        a.gather_sense();
+        assert_eq!(a.sense, Sense::UNKNOWN);
+        assert!(a.chords.hear_net(&[0.0; 75]));
+        a.gather_sense();
+        let all =
+            Sense::BELIEF | Sense::TENSION | Sense::CHORD_NEXT | Sense::HOME | Sense::SURPRISE | Sense::KEY_CHANGE;
+        assert!(a.sense.knows(all));
+        assert_eq!(
+            a.sense,
+            Sense {
+                knows: all,
+                ..Sense::UNKNOWN
+            }
+        );
+        // Home three seconds ago, and four ago from A minor up to B minor.
+        a.time = 20.0;
+        (a.pull.home_at, a.pull.home_strength, a.pull.homes) = (17.0, 0.7, 2);
+        (a.chords.key_age, a.chords.key_before, a.chords.key_step) = (4.0, Some(A_MINOR), 2);
+        a.gather_sense();
+        let s = &a.sense;
+        assert_eq!((s.home_age(), s.home_strength(), s.home_n), (3.0, 0.7, 2));
+        assert_eq!((s.key_age(), s.key_before(), s.key_step()), (4.0, Some((9, true)), 2.0));
     }
 
     #[test]
