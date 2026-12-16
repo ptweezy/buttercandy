@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use super::super::analysis::{Analysis, PACE};
 use super::super::band::{self, RATE, Track};
 use super::super::ear::KIND_SURE;
-use super::super::form::{Form, KIND, KINDS, Said};
+use super::super::form::{Form, KIND, KINDS, SINCE, Said};
 use super::super::grid::{Grid, Told};
 use super::super::judge::Score;
 use super::super::phrase::{At, HELD, Phrase, SURE};
@@ -368,13 +368,14 @@ fn phrases_placed() {
         let name = at.file_stem().expect("a name").to_str().expect("a plain name");
         let (at, record) = (numbers(at), numbers(&records.join(format!("{name}.heard"))));
         let mut phrase = Phrase::default();
-        let (mut t, mut next, mut quiet, mut begun) = (0.0f32, 0, 0.0, false);
+        let (mut t, mut next, mut quiet, mut begun, mut words) = (0.0f32, 0, 0.0, false, 0);
         let mut odds = Vec::with_capacity(at.len() * 8);
         for row in record[1..].chunks_exact(record[0] as usize) {
             let dt = row[0] - t;
             t = row[0];
             let live = row[AT - 1] > 0.0;
             quiet = if live { 0.0 } else { quiet + dt };
+            words += live as u32;
             if live && !begun {
                 begun = true;
                 phrase.begin_song(FIRST_SOUND - dt);
@@ -386,10 +387,10 @@ fn phrases_placed() {
                     meter: row[4] as usize,
                     lock: row[5],
                     period: row[6],
-                    changes: row[11],
-                    told_late: row[12],
-                    drops: row[13],
                     silent: quiet >= 1.0,
+                    words,
+                    ago: std::array::from_fn(|i| row[AT + i]),
+                    soon: row[AT + SINCE + 1],
                 },
                 dt,
             );

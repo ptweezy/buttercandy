@@ -320,6 +320,9 @@ pub struct Form {
     /// tell), whether it is not to be listened to (a test may say so), and
     /// the numbers that weigh its word.
     advised: bool,
+    /// The net's last word, and how many it has had.
+    pub word: Option<Said>,
+    pub words: u32,
     deaf: bool,
     both: bool,
     stands: f32,
@@ -402,6 +405,8 @@ impl Form {
             entry: None,
             clock: 0.0,
             advised: false,
+            word: None,
+            words: 0,
             deaf: set("BUTTERCANDY_FORM_DEAF", 0.0) > 0.0,
             both: set("BUTTERCANDY_FORM_BOTH", 1.0) > 0.0,
             stands: set("BUTTERCANDY_FORM_STANDS", STANDS),
@@ -470,6 +475,7 @@ impl Form {
             return;
         }
         self.advised = true;
+        (self.word, self.words) = (Some(*said), self.words + 1);
         // What this look has of each of the last `SPAN`, itself among
         // them: how likely the song went over to another part there.
         self.at = (self.at + 1) % SPAN;

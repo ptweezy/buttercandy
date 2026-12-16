@@ -4,27 +4,32 @@
 //! Most music goes in lines of four and eight bars, and a part of a song
 //! begins one. So the bar under way is followed as a place in a line of
 //! eight (and so in a line of four), with the odds of each place. Each bar
-//! goes on to the next place, but for the chance that a part begins there:
-//! small where the line before is not done, larger half through a line of
-//! eight, and largest where a line has ended. Where the form tells that the
-//! song went over to another part, and dates it to a bar line, or the beat
-//! comes back after a break, a part is the likelier to have begun there. A
-//! song begins a line with its first bar, more often than not. While the
-//! grid does not hold the beat, the odds fall toward even.
+//! goes on to the next place, unless a part begins there: likely where a
+//! line has ended, less so half through a line of eight, and seldom anywhere
+//! else. How likely it did is weighed up by what the form net has to say of
+//! that moment, look after look, for the eight seconds it goes on speaking
+//! of it (form.rs: "a part began two seconds ago"); and before that, by how
+//! soon it said one would. That is told bar line by bar line, and where a
+//! part is as likely to begin as not, a word too weak for the form to tell
+//! of a change counts too. A song begins a line with its first bar, where it
+//! is known when it began; and while the grid does not hold the beat, the
+//! odds fall toward even.
 //!
-//! All of that is worked out again at each bar, from the song's first: from
-//! the beats the grid has counted, by when each fell, laid in bars as the
-//! grid has the bars now. A change of part is told some seconds late, and
-//! finds its bar line then; a song told late has its first bars counted;
-//! and where the grid finds its bars elsewhere, or counts at twice the pace,
-//! the bars before are laid anew, so that what was heard in them goes on
-//! counting. How likely each thing is was fitted once, on songs none of the
-//! nets heard here were taught on (`FITTED`).
+//! All of that is worked out again at each bar from the song's first: from
+//! when each beat the grid counted fell, laid in bars as the grid has the
+//! bars now. So a song told late has its first bars counted; and where the
+//! grid finds its bars elsewhere, or counts at twice the pace, the bars
+//! before are laid anew, and what was heard at them goes on counting. A
+//! count that slips by a beat costs the place nothing but what the odds lose
+//! where a part began between two of the bars as laid now.
+//!
+//! How likely each thing is was fitted once, on songs none of the nets heard
+//! here were taught on (`FITTED`).
 
 use std::collections::VecDeque;
 
 use super::analysis::Analysis;
-use super::form::Form;
+use super::form::{Form, SINCE};
 use super::grid::Grid;
 #[cfg(test)]
 use super::sense::Sense;
@@ -65,11 +70,32 @@ const LEVELS: [f64; 8] = [0.25, 1.0 / 3.0, 0.5, 2.0 / 3.0, 1.5, 2.0, 3.0, 4.0];
 const NEARLY: f64 = 0.1;
 
 /// How far before a bar line a song's first sound may be, in bars, for that
-/// bar to be its first.
+/// bar to be its first; and how many seconds late a song may be told for
+/// that sound to be known to the bar. (One told after a silence is, one the
+/// mind tells of in the middle of the music is not.)
 const NEAR: f64 = 0.25;
+const TOLD_AT_ONCE: f32 = 1.0;
 
 /// How many of the first beats held the bars before them are laid by.
 const PACED: usize = 16;
+
+/// Seconds from one look to the next (looks.rs), how many looks back the
+/// form net says of each how likely a part began there, and how many at a
+/// time alike.
+const LOOK: f64 = 0.05;
+const SAID_OF: usize = SINCE * STEP;
+const STEP: usize = 10;
+
+/// What it says of a moment, look after look, is kept as a running mean: a
+/// plain one at first, and then each new word counts for this much of it.
+const NEW: f32 = 0.08;
+
+/// How many seconds either side of a bar line count as on it; how many looks
+/// before one it is taken from how likely a part was to begin there; and how
+/// many seconds after one the net has nothing more to say of it.
+const WIDE: f64 = 0.5;
+const COMING: usize = 6;
+const SAID: f64 = SAID_OF as f64 * LOOK + WIDE + LOOK;
 
 /// How sure of the lines they are shown at the most on bars other than the
 /// grid's own (the count shown led by the pulse net, or a song known).
@@ -91,34 +117,30 @@ pub struct Settings {
     pub begins: [f64; 4],
     /// The chance that a song's first bar is a line's first.
     pub lean: f64,
-    /// How far the odds fall toward even at each bar, and at each that the
-    /// grid does not hold the beat in.
+    /// How far the odds fall toward even at each bar, and besides at each
+    /// that the grid does not hold the beat in.
     pub leak: f64,
     pub fade: f64,
-    /// How many times likelier a change of part told makes it that a part
-    /// began at a bar line it is dated to, and within how many seconds of
-    /// the line that falls to a third; the same of the beat coming back
-    /// after a break; and how likely it is left where, by the time a change
-    /// there would have been told, none was.
-    pub told: (f64, f64),
-    pub back: (f64, f64),
-    pub untold: f64,
+    /// How many times likelier what the form net has had of a bar line makes
+    /// it that a part began there: of the chance `x` it gives that,
+    /// `exp(a + b ln((x + 0.01) / 0.1))`. The `a` and the `b` of its words
+    /// since, and of its words before the line.
+    pub word: (f64, f64),
+    pub coming: (f64, f64),
 }
 
 /// The settings, fitted on the songs that may teach (trials/phrase.rs).
 pub const FITTED: Settings = Settings {
-    begins: [0.4, 0.15, 0.04, 0.03],
-    lean: 0.6,
-    leak: 0.01,
-    fade: 0.05,
-    told: (20.0, 0.4),
-    back: (2.0, 0.4),
-    untold: 0.6,
+    begins: [0.874, 0.362, 0.140, 0.0215],
+    lean: 0.995,
+    leak: 0.001,
+    fade: 0.084,
+    word: (-1.169, 1.2),
+    coming: (-0.767, 1.403),
 };
 
-/// How long after it happened a change of part is told, at the latest, by
-/// the form net: `HEARD` and `WAIT` looks in form.rs.
-const TOLD_BY: f64 = 3.6;
+/// Which of `Settings::begins` is of each place.
+const BEGINS: [usize; PLACES] = [0, 3, 2, 3, 1, 3, 2, 3];
 
 /// What the grid and the form say at a hop, as the follower takes it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -134,12 +156,12 @@ pub struct At {
     pub lock: f32,
     pub period: f32,
     pub silent: bool,
-    /// How many changes of part the form has told, how long after it
-    /// happened the last was told (`Form::told_late`), and how many times
-    /// the beat has come back after a break.
-    pub changes: f32,
-    pub told_late: f32,
-    pub drops: f32,
+    /// How many words the form net has had (`Form::words`), and its last:
+    /// how likely a part began each half second ago (`Said::ago`), and that
+    /// one begins within the second.
+    pub words: u32,
+    pub ago: [f32; SINCE + 1],
+    pub soon: f32,
 }
 
 impl At {
@@ -152,9 +174,9 @@ impl At {
             lock: grid.lock,
             period: grid.own_period(),
             silent: grid.silent(),
-            changes: form.changes,
-            told_late: form.told_late,
-            drops: form.drops,
+            words: form.words,
+            ago: form.word.map_or([0.0; SINCE + 1], |said| said.ago),
+            soon: form.word.map_or(0.0, |said| said.soon[0]),
         }
     }
 }
@@ -168,21 +190,25 @@ struct Beat {
     held: bool,
 }
 
-/// A bar line of the song so far, as the grid has its bars now: when it
-/// was, and whether the grid held the beat there.
+/// A look of the song so far: when it was; what the form net's words since
+/// have had of a part beginning there, on average, and how many there have
+/// been; and how likely its word then had one to begin within the second.
+#[derive(Clone, Copy, Debug)]
+struct Looked {
+    at: f64,
+    began: f32,
+    words: u8,
+    soon: f32,
+}
+
+/// A bar line of the song so far, as the grid has its bars now: when it was,
+/// whether the grid held the beat there, and the odds of each place for the
+/// bar it begins.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Line {
     at: f64,
     held: bool,
-}
-
-/// What happened that a part may have begun by: when it was (a change of
-/// part as dated back; the beat come back, when that was told), and whether
-/// it is the form's word that a part changed.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Sign {
-    at: f64,
-    changed: bool,
+    odds: [f64; PLACES],
 }
 
 /// Odds alike for every place.
@@ -195,7 +221,7 @@ pub struct Phrase {
     /// Seconds heard, and whether nothing has sounded for a while.
     clock: f64,
     silent: bool,
-    /// When the song began, where that has been told.
+    /// When the song began, where that is known to the bar.
     began: Option<f64>,
     /// The grid's own beats since then, the one under way last, and its
     /// number; and how the grid has its bars (the beat that begins one, and
@@ -203,14 +229,12 @@ pub struct Phrase {
     beats: VecDeque<Beat>,
     count: i64,
     bars: (usize, usize),
-    /// What a part may have begun by, in order as told; and the form's
-    /// counts of changes and of drops as last seen.
-    signs: VecDeque<Sign>,
-    seen: (f32, f32),
-    /// The bar lines, oldest first, and the odds of each place for the bar
-    /// under way (the last line's).
+    /// The looks since then, and how many words of the form net's there have
+    /// been.
+    looks: VecDeque<Looked>,
+    words: u32,
+    /// The bar lines, oldest first: the last is that of the bar under way.
     lines: Vec<Line>,
-    odds: [f64; PLACES],
     /// The likeliest place of the bar under way, as last worked out.
     place: usize,
     /// What is shown at the frame: which bar of its line of eight the music
@@ -238,10 +262,9 @@ impl Phrase {
             beats: VecDeque::new(),
             count: i64::MIN,
             bars: (0, 1),
-            signs: VecDeque::new(),
-            seen: (0.0, 0.0),
+            looks: VecDeque::new(),
+            words: 0,
             lines: Vec::new(),
-            odds: EVEN,
             place: 0,
             shown: [0.0, 0.0, 0.0, NOT_KNOWN],
             phrases: 0.0,
@@ -249,13 +272,16 @@ impl Phrase {
     }
 
     /// Another song began `ago` seconds back: what was heard since is its
-    /// own, and its first bar line is the nearest to then.
+    /// own, and where it is told at once, its first bar line is the nearest
+    /// to its first sound.
     pub fn begin_song(&mut self, ago: f32) {
         let began = self.clock - ago as f64;
         self.forget(began);
-        self.began = Some(began);
+        self.began = (ago <= TOLD_AT_ONCE).then_some(began);
         self.phrases = 0.0;
-        self.work_out();
+        self.lay();
+        self.work_out(0);
+        self.place = self.best().0;
     }
 
     /// Let go of what was heard before `then` (seconds heard).
@@ -263,25 +289,24 @@ impl Phrase {
         while self.beats.front().is_some_and(|b| b.at < then) {
             self.beats.pop_front();
         }
-        self.signs.retain(|s| s.at >= then);
-        if self.began.is_some_and(|b| b < then) {
-            self.began = None;
+        while self.looks.front().is_some_and(|l| l.at < then) {
+            self.looks.pop_front();
         }
+        self.began = self.began.filter(|began| *began >= then);
     }
 
     /// A hop of `dt` seconds has been heard, and the grid and the form say
     /// `at` of it.
     pub fn hear(&mut self, at: &At, dt: f32) {
         self.clock += dt as f64;
-        let mut anew = false;
 
         // (Nothing is counted through a silence, and after it the music may
         // go on anywhere.)
-        if at.silent && !self.silent {
-            self.forget(f64::INFINITY);
-            anew = true;
-        }
+        let hushed = at.silent && !self.silent;
         self.silent = at.silent;
+        if hushed {
+            self.forget(f64::INFINITY);
+        }
 
         // The beats begun since the last hop.
         let count = at.beats.floor() as i64;
@@ -301,48 +326,52 @@ impl Phrase {
         }
         self.count = self.count.max(count);
 
-        // What a part may have begun by.
-        let meter = at.meter.max(1);
-        let (changes, drops) = std::mem::replace(&mut self.seen, (at.changes, at.drops));
-        if at.changes > changes {
-            // (Told by the form's own rule, not its net, a change is a bar
-            // and a beat back.)
-            let late = if at.told_late > 0.0 {
-                at.told_late
-            } else {
-                (meter + 1) as f32 * at.period
-            };
-            self.signs.push_back(Sign {
-                at: self.clock - late as f64,
-                changed: true,
-            });
-            anew = true;
-        }
-        if at.drops > drops {
-            self.signs.push_back(Sign {
+        // The form net's word, if it has had another.
+        let said = at.words != self.words;
+        self.words = at.words;
+        if said {
+            self.looks.push_back(Looked {
                 at: self.clock,
-                changed: false,
+                began: 0.0,
+                words: 0,
+                soon: at.soon,
             });
-            anew = true;
+            for look in self.looks.iter_mut().rev() {
+                let back = ((self.clock - look.at) / LOOK).round() as usize;
+                if back >= SAID_OF {
+                    break;
+                }
+                look.words = look.words.saturating_add(1);
+                let share = NEW.max(1.0 / look.words as f32);
+                look.began += (at.ago[back / STEP] / STEP as f32 - look.began) * share;
+            }
         }
 
-        // The lines, worked out again where a bar begins or the bars move.
-        let bars = (at.first % meter, meter);
+        // The lines: laid again where a bar begins or the grid's bars move,
+        // and worked out again from there, or from the first of them that
+        // the net still has something to say of.
+        let bars = (at.first % at.meter.max(1), at.meter.max(1));
         let moved = bars != self.bars;
         self.bars = bars;
-        let bar = begun && (self.count - bars.0 as i64).rem_euclid(meter as i64) == 0;
-        if anew || moved || bar {
+        let bar = begun && (self.count - bars.0 as i64).rem_euclid(bars.1 as i64) == 0;
+        if hushed || moved || bar {
             let old = self.clock - KEPT;
             if self.beats.front().is_some_and(|b| b.at < old) {
                 self.forget(old);
             }
-            self.work_out();
-            let (place, _, sure) = self.best();
-            if bar && self.place == PLACES - 1 && place == 0 && sure >= SURE {
-                self.phrases += 1.0;
-            }
-            self.place = place;
+            self.lay();
+            self.work_out(0);
+        } else if said {
+            let open = self.clock - SAID;
+            self.work_out(self.lines.partition_point(|l| l.at < open));
+        } else {
+            return;
         }
+        let (place, _, sure) = self.best();
+        if bar && self.place == PLACES - 1 && place == 0 && sure >= SURE {
+            self.phrases += 1.0;
+        }
+        self.place = place;
     }
 
     /// The bar lines of the song so far, laid as the grid has its bars now,
@@ -356,18 +385,31 @@ impl Phrase {
         let Some(first) = beats.iter().position(|b| b.held) else {
             return;
         };
-        // How many beats of now each beat lasts, and so how many before the
+        // How many beats of now each beat lasted, and so how many before the
         // newest one each lies.
         let mut back = vec![0.0f64; n];
         let mut level = 1.0;
         for b in (first..n - 1).rev() {
-            let jump = beats[b].long / beats[b + 1].long;
+            let (this, next) = (beats[b], beats[b + 1]);
+            let jump = this.long / next.long;
+            let mut lasted = level;
             if !(1.0 / LEVEL..=LEVEL).contains(&jump) {
                 let near = |l: &f64| (l / jump).ln().abs() < NEARLY;
-                level *= LEVELS.iter().copied().find(near).unwrap_or(jump);
+                let times = LEVELS.iter().copied().find(near).unwrap_or(jump);
+                // (The beat that was under way then lasted as long as it
+                // did: so many beats of one of the two, if about that.)
+                let (took, unit) = ((next.at - this.at) / next.long, times.min(1.0));
+                let whole = (took / unit).round().max(1.0) * unit;
+                lasted *= if (took - whole).abs() < 0.25 * unit {
+                    whole
+                } else {
+                    took
+                };
+                level *= times;
             }
-            back[b] = back[b + 1] + level;
+            back[b] = back[b + 1] + lasted;
         }
+        let line_at = |at: f64, held: bool| Line { at, held, odds: EVEN };
         let (offset, meter) = (self.bars.0 as i64, self.bars.1 as i64);
         let mut line = (self.count - offset).rem_euclid(meter) as f64;
         let mut b = n - 1;
@@ -383,10 +425,7 @@ impl Phrase {
             } else {
                 beats[b].at
             };
-            self.lines.push(Line {
-                at,
-                held: beats[b].held,
-            });
+            self.lines.push(line_at(at, beats[b].held));
             line += meter as f64;
         }
         // Before the first beat held, at the pace the first held went at, as
@@ -398,81 +437,77 @@ impl Phrase {
             } else {
                 beats[first].long / level
             };
-            loop {
+            while self.lines.len() < 1000 {
                 let at = beats[first].at - (line - back[first]) * pace;
-                if at < began - NEAR * meter as f64 * pace || self.lines.len() >= 1000 {
+                if at < began - NEAR * meter as f64 * pace {
                     break;
                 }
-                self.lines.push(Line { at, held: false });
+                self.lines.push(line_at(at, false));
                 line += meter as f64;
             }
         }
         self.lines.reverse();
     }
 
-    /// How many times likelier than before what was told makes it that a
-    /// part began at a bar line `at`.
-    fn told_of(&self, at: f64) -> f64 {
-        let set = &self.settings;
-        let near = |changed: bool, (times, within): (f64, f64)| {
-            let off = self
-                .signs
-                .iter()
-                .filter(|s| s.changed == changed)
-                .map(|s| (s.at - at).abs());
-            times * (-off.fold(f64::INFINITY, f64::min) / within).exp()
+    /// How many times likelier what the form net has had of a bar line makes
+    /// it that a part began there. `under_way`: it is the last line there is.
+    fn told_of(&self, at: f64, under_way: bool) -> f64 {
+        let after = self.looks.partition_point(|l| l.at < at);
+        let ((a, b), x) = if under_way {
+            let before = self.looks.range(after.saturating_sub(COMING)..after);
+            let n = before.len().max(1) as f64;
+            (self.settings.coming, before.map(|l| l.soon as f64).sum::<f64>() / n)
+        } else {
+            let near = self.looks.range(self.looks.partition_point(|l| l.at < at - WIDE)..);
+            let on = near.take_while(|l| l.at <= at + WIDE);
+            (self.settings.word, on.map(|l| l.began as f64).sum())
         };
-        let due = self.clock - at >= TOLD_BY;
-        let left = if due { set.untold } else { 1.0 };
-        (left + near(true, set.told)) * (1.0 + near(false, set.back))
+        (a + b * ((x + 0.01) / 0.1).ln()).exp()
     }
 
-    /// The odds of each place for the bar under way, from the song's first
-    /// bar line to its last.
-    fn work_out(&mut self) {
-        self.lay();
+    /// The odds of each place for each bar, from the line `from` to the last.
+    fn work_out(&mut self, from: usize) {
         let set = self.settings;
-        let mut odds = EVEN;
-        if self.began.is_some() && !self.lines.is_empty() {
-            odds = [(1.0 - set.lean) / (PLACES - 1) as f64; PLACES];
-            odds[0] = set.lean;
+        for i in from..self.lines.len() {
+            let line = self.lines[i];
+            let odds = if i > 0 {
+                // (The place each bar goes on to, and whether a part begins
+                // there instead.)
+                let was = self.lines[i - 1].odds;
+                let chance = |place: usize| set.begins[BEGINS[place]];
+                let on = |place: usize| was[(place + PLACES - 1) % PLACES];
+                let mut odds: [f64; PLACES] = std::array::from_fn(|p| on(p) * (1.0 - chance(p)));
+                let begun: f64 = (0..PLACES).map(|p| on(p) * chance(p)).sum();
+                odds[0] += begun * self.told_of(line.at, i + 1 == self.lines.len());
+                let all: f64 = odds.iter().sum();
+                let even = set.leak + if line.held { 0.0 } else { set.fade };
+                odds.map(|o| (1.0 - even) * o / all + even / PLACES as f64)
+            } else if self.began.is_some() {
+                std::array::from_fn(|p| match p {
+                    0 => set.lean,
+                    _ => (1.0 - set.lean) / (PLACES - 1) as f64,
+                })
+            } else {
+                EVEN
+            };
+            self.lines[i].odds = odds;
         }
-        for line in self.lines.iter().skip(1) {
-            let told = self.told_of(line.at);
-            // (The place each bar goes on to, and whether a part begins
-            // there instead.)
-            let mut next = [0.0; PLACES];
-            for (place, next) in next.iter_mut().enumerate() {
-                *next = odds[(place + PLACES - 1) % PLACES];
-            }
-            let mut begun = 0.0;
-            for (place, next) in next.iter_mut().enumerate() {
-                let chance = set.begins[BEGINS[place]];
-                begun += *next * chance;
-                *next *= 1.0 - chance;
-            }
-            next[0] += begun * told;
-            let all: f64 = next.iter().sum();
-            let even = set.leak + if line.held { 0.0 } else { set.fade };
-            odds = next.map(|o| (1.0 - even) * o / all + even / PLACES as f64);
-        }
-        self.odds = odds;
     }
 
-    /// The odds of each place of the bar under way.
-    #[cfg(test)]
-    pub fn odds(&self) -> &[f64; PLACES] {
-        &self.odds
+    /// The odds of each place for the bar under way.
+    pub fn odds(&self) -> [f64; PLACES] {
+        self.lines.last().map_or(EVEN, |line| line.odds)
     }
 
     /// The likeliest place of the bar under way in its line of eight (of the
     /// two in the likeliest place in a line of four), how sure of its place
     /// in a line of four, and in a line of eight.
     pub fn best(&self) -> (usize, f32, f32) {
-        let fours: [f64; 4] = std::array::from_fn(|m| self.odds[m] + self.odds[m + 4]);
+        let odds = self.odds();
+        let fours: [f64; 4] = std::array::from_fn(|m| odds[m] + odds[m + 4]);
         let m = (1..4).fold(0, |best, m| if fours[m] > fours[best] { m } else { best });
-        let place = if self.odds[m + 4] > self.odds[m] { m + 4 } else { m };
-        (place, fours[m] as f32, self.odds[place] as f32)
+        let place = if odds[m + 4] > odds[m] { m + 4 } else { m };
+        (place, fours[m] as f32, odds[place] as f32)
     }
 
     /// What is shown at a frame (`shown`): the bar under way with `gone` of
@@ -495,13 +530,10 @@ impl Phrase {
     }
 }
 
-/// Which of `Settings::begins` is of each place.
-const BEGINS: [usize; PLACES] = [0, 3, 2, 3, 1, 3, 2, 3];
-
 impl Analysis {
     /// A hop of the music, after the nets (which have something new to say
     /// only where a look came in it): the lines go on with the grid's own
-    /// bars, and with the form's changes.
+    /// bars, and with the form net's word.
     pub(super) fn hear_phrase(&mut self) {
         let at = At::of(&self.grid, &self.form);
         self.phrase.hear(&at, self.pace);
@@ -536,10 +568,6 @@ impl Analysis {
         };
         let seconds = meter as f32 * grid.period();
         self.phrase.show(gone as f32, ahead, !same, seconds);
-        // (Of a song known, the frame has just been told the form's count
-        // of changes and of drops where the picture is. What the form
-        // itself tells is told of from there.)
-        self.phrase.seen = (self.form.changes, self.form.drops);
     }
 }
 
@@ -548,24 +576,25 @@ mod tests {
     use super::*;
 
     const SET: Settings = Settings {
-        begins: [0.5, 0.1, 0.02, 0.02],
-        lean: 0.6,
-        leak: 0.01,
-        fade: 0.2,
-        told: (50.0, 0.4),
-        back: (5.0, 0.4),
-        untold: 0.7,
+        begins: [0.8, 0.3, 0.1, 0.02],
+        lean: 0.9,
+        leak: 0.002,
+        fade: 0.1,
+        word: (-1.0, 1.2),
+        coming: (0.0, 0.0),
     };
 
     /// A grid that counts beats of `long` seconds from the first hop, in
     /// bars of four from beat `first`, holding the beat from `held` on; and
-    /// a form that tells each of `changes` (when it was, in seconds, and how
-    /// many seconds later it is told).
+    /// a form net that has it from half a second after each of `changes`
+    /// (seconds) on that a part began then, `sure` of it.
+    #[derive(Clone, Copy)]
     struct Music<'a> {
         long: f64,
         first: usize,
         held: f64,
-        changes: &'a [(f64, f64)],
+        changes: &'a [f64],
+        sure: f32,
     }
 
     const PLAIN: Music = Music {
@@ -573,11 +602,15 @@ mod tests {
         first: 0,
         held: 4.0,
         changes: &[],
+        sure: 0.9,
     };
 
     impl Music<'_> {
         fn at(&self, t: f64) -> At {
-            let told = self.changes.iter().filter(|(at, late)| at + late <= t);
+            let mut ago = [0.002; SINCE + 1];
+            if let Some(change) = self.changes.iter().rev().find(|c| **c + 0.5 <= t) {
+                ago[(((t - change) / LOOK).round() as usize / STEP).min(SINCE)] = self.sure;
+            }
             At {
                 beats: t / self.long,
                 first: self.first,
@@ -585,9 +618,9 @@ mod tests {
                 lock: if t >= self.held { 0.8 } else { 0.1 },
                 period: self.long as f32,
                 silent: false,
-                changes: told.clone().count() as f32,
-                told_late: told.last().map_or(0.0, |c| c.1 as f32),
-                drops: 0.0,
+                words: (t / LOOK + 1e-6) as u32,
+                ago,
+                soon: 0.01,
             }
         }
 
@@ -610,13 +643,13 @@ mod tests {
         let mut phrase = begun();
         // (Bars of 2 s from the song's first sound, held from the third on.)
         PLAIN.heard(&mut phrase, 3.9);
-        assert_eq!(phrase.odds, EVEN);
+        assert_eq!(phrase.odds(), EVEN);
         PLAIN.heard(&mut phrase, 6.1);
         assert_eq!(phrase.lines.len(), 4);
         assert_eq!(phrase.best().0, 3);
         PLAIN.heard(&mut phrase, 8.1);
         assert_eq!(phrase.best().0, 4);
-        assert!((phrase.odds.iter().sum::<f64>() - 1.0).abs() < 1e-9);
+        assert!((phrase.odds().iter().sum::<f64>() - 1.0).abs() < 1e-9);
         // Where the song is not known to have begun, nothing is made of
         // where the beat was first held.
         let mut joined = Phrase::new(SET);
@@ -625,42 +658,47 @@ mod tests {
     }
 
     #[test]
-    fn a_change_told_late_begins_a_line_where_it_was() {
+    fn a_part_begins_a_line_where_it_began() {
         let mut phrase = begun();
-        // (At the bar line of 10 s, told 3.5 s after it: so far the bar from
-        // 12 s was the seventh of the first line.)
+        // (At the bar line of 10 s: until it is heard, the bar from 10 s is
+        // the sixth of the first line.)
         let music = Music {
-            changes: &[(10.1, 3.4)],
+            changes: &[10.0],
             ..PLAIN
         };
-        music.heard(&mut phrase, 13.4);
-        assert_eq!(phrase.best().0, 6);
-        music.heard(&mut phrase, 13.6);
+        music.heard(&mut phrase, 10.4);
+        assert_eq!(phrase.best().0, 5);
+        music.heard(&mut phrase, 13.9);
         assert_eq!(phrase.best().0, 1);
         music.heard(&mut phrase, 16.1);
         assert_eq!(phrase.best().0, 3);
     }
 
     #[test]
-    fn a_change_on_a_line_makes_that_line_surer() {
-        let (mut phrase, mut again) = (begun(), begun());
-        PLAIN.heard(&mut phrase, 20.1);
-        let music = Music {
-            changes: &[(16.0, 3.5)],
-            ..PLAIN
+    fn a_word_too_weak_to_move_a_line_bears_one_out() {
+        let heard = |changes: &[f64]| {
+            let mut phrase = begun();
+            Music {
+                changes,
+                sure: 0.15,
+                ..PLAIN
+            }
+            .heard(&mut phrase, 20.1);
+            phrase.best()
         };
-        music.heard(&mut again, 20.1);
-        assert_eq!((phrase.best().0, again.best().0), (2, 2));
-        assert!(again.best().1 > phrase.best().1 + 0.1 && again.best().2 > phrase.best().2 + 0.1);
+        let (none, on, off) = (heard(&[]), heard(&[16.0]), heard(&[14.0]));
+        assert_eq!((none.0, on.0, off.0), (2, 2, 2));
+        assert!(on.1 > none.1 && on.2 > none.2, "{none:?} {on:?}");
+        assert!(off.1 < none.1 && off.2 < none.2, "{none:?} {off:?}");
     }
 
     #[test]
     fn the_bars_found_elsewhere_are_laid_anew() {
         // The grid has its bars a beat late until 12 s; a part that begins
-        // at 8 s is told by then.
+        // at 8 s is heard by then.
         let late = Music {
             first: 1,
-            changes: &[(8.0, 3.5)],
+            changes: &[8.0],
             ..PLAIN
         };
         let right = Music { first: 0, ..late };
@@ -668,8 +706,7 @@ mod tests {
         late.heard(&mut phrase, 12.2);
         right.heard(&mut phrase, 14.1);
         right.heard(&mut other, 14.1);
-        assert_eq!(phrase.lines.len(), other.lines.len());
-        assert_eq!(phrase.odds, other.odds);
+        assert_eq!(phrase.lines, other.lines);
         assert_eq!(phrase.best().0, 3);
     }
 
@@ -678,37 +715,45 @@ mod tests {
         // Beats of a second until 16 s, bars of 4 s; then of half a second.
         let slow = Music {
             long: 1.0,
-            changes: &[(8.0, 3.5)],
+            changes: &[8.0],
             ..PLAIN
         };
         let mut phrase = begun();
         slow.heard(&mut phrase, 16.1);
         assert_eq!(phrase.lines.len(), 5);
         assert_eq!(phrase.best().0, 2);
-        let count = phrase.count as f64;
         while phrase.clock < 20.1 {
             let t = phrase.clock + 0.005;
             let at = At {
-                beats: count + (t - 16.0) / 0.5,
+                beats: 16.0 + (t - 16.0) / 0.5,
                 ..Music { long: 0.5, ..slow }.at(t)
             };
             phrase.hear(&at, 0.005);
         }
         // The bar from 20 s is the seventh of two seconds from 8 s.
         assert_eq!(phrase.lines.len(), 11);
-        assert_eq!(phrase.lines[4].at, 8.0);
+        assert!((phrase.lines[4].at - 8.0).abs() < 1e-6, "{:?}", phrase.lines[4]);
         assert_eq!(phrase.best().0, 6);
     }
 
     #[test]
     fn a_song_told_late_is_counted_from_where_it_began() {
+        // (It is told at 34 s that another song began at 28.1, and a part of
+        // it begins at 30.)
+        let music = Music {
+            changes: &[30.0],
+            ..PLAIN
+        };
         let mut phrase = begun();
-        PLAIN.heard(&mut phrase, 33.9);
-        // (It is told at 34 s that another song began at 28.1.)
+        music.heard(&mut phrase, 33.9);
         phrase.begin_song(5.8);
-        PLAIN.heard(&mut phrase, 34.1);
-        assert_eq!(phrase.lines.len(), 4);
-        assert_eq!(phrase.best().0, 3);
+        assert_eq!(phrase.lines.len(), 2);
+        music.heard(&mut phrase, 34.1);
+        assert_eq!((phrase.lines.len(), phrase.best().0), (3, 2));
+        // Told at its first sound, it is counted from its first bar line.
+        phrase.begin_song(0.15);
+        PLAIN.heard(&mut phrase, 38.1);
+        assert_eq!((phrase.lines.len(), phrase.best().0), (3, 2));
     }
 
     #[test]
@@ -723,7 +768,7 @@ mod tests {
             };
             phrase.hear(&silent, 0.005);
         }
-        assert_eq!(phrase.odds, EVEN);
+        assert_eq!(phrase.odds(), EVEN);
         PLAIN.heard(&mut phrase, 30.1);
         assert!(phrase.best().1 < 0.5 && phrase.lines.len() == 3);
     }
@@ -737,11 +782,29 @@ mod tests {
         assert!(phrase.best().1 < sure - 0.1);
     }
 
+    /// Worked out look by look from the last lines alone, the odds are what
+    /// they are worked out from the song's first.
+    #[test]
+    fn the_lines_behind_the_net_s_word_stand() {
+        let music = Music {
+            changes: &[10.0, 26.0, 40.0],
+            sure: 0.5,
+            ..PLAIN
+        };
+        let mut phrase = begun();
+        for to in [9.97, 21.0, 33.3, 47.9] {
+            music.heard(&mut phrase, to);
+            let mut whole = phrase.clone();
+            whole.work_out(0);
+            assert_eq!(phrase.lines, whole.lines, "{to}");
+        }
+    }
+
     #[test]
     fn what_is_shown() {
         let mut phrase = begun();
         Music {
-            changes: &[(8.0, 3.4), (16.0, 3.4)],
+            changes: &[8.0, 16.0],
             ..PLAIN
         }
         .heard(&mut phrase, 20.1);
@@ -762,11 +825,11 @@ mod tests {
     fn lines_gone_by_are_counted() {
         let mut phrase = begun();
         Music {
-            changes: &[(16.0, 3.4), (32.0, 3.4)],
+            changes: &[16.0, 32.0],
             ..PLAIN
         }
         .heard(&mut phrase, 49.0);
-        assert_eq!(phrase.phrases, 2.0);
+        assert_eq!(phrase.phrases, 3.0);
         phrase.begin_song(0.1);
         assert_eq!(phrase.phrases, 0.0);
     }
