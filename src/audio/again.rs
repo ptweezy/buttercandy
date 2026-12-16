@@ -55,12 +55,19 @@ const WITH_IT: usize = A_SECOND;
 /// look has just been made, for all the nets hear that one.)
 const CATCH_UP: usize = 4;
 
+/// Whether the bars of the count before stay where the song told turns out
+/// to be the same one after all (`grid::Stood`; a test may turn it on or
+/// off: `BUTTERCANDY_SAME_SONG`). Not yet: it has still to be measured.
+const SAME_SONG: bool = false;
+
 /// What it takes to hear a song again.
 #[derive(Default)]
 pub(super) struct Again {
     /// Whether a song told is heard again: where there is a mind to tell of
-    /// it (`Analysis::mindful`).
+    /// it (`Analysis::mindful`); and whether the bars of the count before it
+    /// may stay (`SAME_SONG`).
     pub on: bool,
+    pub same: bool,
     /// The looks lately made, the newest last, each with whether music was
     /// playing; and how long ago the newest was made, in seconds.
     looks: VecDeque<(Look, bool)>,
@@ -83,16 +90,29 @@ pub(super) fn wanted() -> bool {
     true
 }
 
+/// Whether the bars may stay (see `SAME_SONG`).
+pub(super) fn same_song() -> bool {
+    #[cfg(test)]
+    {
+        std::env::var("BUTTERCANDY_SAME_SONG").map_or(SAME_SONG, |v| v != "0")
+    }
+    #[cfg(not(test))]
+    SAME_SONG
+}
+
 impl Analysis {
     /// Another song began `ago` seconds back, with no silence before it, and
     /// its tell has waited `waited` of them (`tell_allowed`). The grid is
     /// told, and where it counts the song (not one told already), the song
-    /// is heard again from there.
+    /// is heard again from there. The count before it runs on beside the new
+    /// one, in case it is the same song after all; not where a silence lay
+    /// between the two, for there no beat goes on.
     pub(super) fn tell_song(&mut self, ago: f32, waited: f32) {
         let songs = self.grid.songs();
+        let stood = self.grid.stands();
         self.grid.another_song(waited);
-        if self.grid.songs() != songs {
-            self.hear_again(ago);
+        if self.grid.songs() != songs && self.hear_again(ago) && self.again.same {
+            self.grid.run_on(stood);
         }
     }
 
@@ -100,10 +120,11 @@ impl Analysis {
     /// nothing sounded then, with the first sound since): the pulse net and
     /// the form net begin again, and are to hear the looks made since
     /// (`catch_up`), as many as are kept; and the form and the parts are to
-    /// begin that long ago.
-    pub(super) fn hear_again(&mut self, ago: f32) {
+    /// begin that long ago. Whether the pulse net had to begin again: it has
+    /// heard the song alone already if a silence came before it.
+    pub(super) fn hear_again(&mut self, ago: f32) -> bool {
         if !self.again.on {
-            return;
+            return false;
         }
         let ago = self.since_silence(ago);
         // (Those it sounded in; less a hair, so that a song that began as a
@@ -111,7 +132,9 @@ impl Analysis {
         let looks = (ago * A_SECOND as f32 - 0.01).ceil() as usize;
         let looks = looks.min(BACK).min(self.again.looks.len());
         let carries_on = |net: &&mut Follower| looks > 0 && net.heard() > looks + WITH_IT;
+        let mut again = false;
         if let Some(net) = self.pulse.as_mut().filter(carries_on) {
+            again = true;
             net.begin_again();
             net.behind = looks;
             self.again.words.clear();
@@ -129,6 +152,7 @@ impl Analysis {
             net.behind = looks.min(form::AGAIN);
         }
         self.again.began = Some(ago);
+        again
     }
 
     /// The form has begun again with a song (`Form::begin_song`): where that
@@ -425,6 +449,26 @@ mod tests {
                 lasted + hops as f32 * 0.005,
                 if second { 0.0 } else { 12.0 },
             );
+        }
+    }
+
+    /// The count before a song runs on beside the new one where its bars may
+    /// stay and the pulse net had to begin again, which it had not where a
+    /// silence came before the song.
+    #[test]
+    fn the_count_before_runs_on_but_not_past_a_silence() {
+        for (same, silence) in [(true, 0.0), (false, 0.0), (true, 1.5)] {
+            let mut played = Played::new();
+            played.a.again.same = same;
+            played.one(0.0, 14.0);
+            assert!(played.a.grid.bars_known() && !played.a.grid.runs_on());
+            feed_at(&played.tap, &mut played.a, silence, 200.0, |_| 0.0);
+            played.one(0.0, 3.0);
+            assert!(played.a.grid.bars_known());
+            played.a.tell_another_song(2.96);
+            assert_eq!(played.a.grid.songs(), 2);
+            assert_eq!(played.behind()[0] > 0, silence == 0.0);
+            assert_eq!(played.a.grid.runs_on(), same && silence == 0.0);
         }
     }
 

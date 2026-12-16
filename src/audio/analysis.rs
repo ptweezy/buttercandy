@@ -1518,7 +1518,7 @@ impl Analysis {
     pub fn mindful(mut self) -> Self {
         self.mind = Some(Mind::new());
         self.grid.leave_songs_to_the_mind(true);
-        self.again.on = again::wanted();
+        (self.again.on, self.again.same) = (again::wanted(), again::same_song());
         self
     }
 
