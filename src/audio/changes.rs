@@ -51,6 +51,8 @@
 //! - `BUTTERCANDY_DUMP=<dir>` writes what each stream was heard by, for
 //!   sums done outside the test (see `dumped`).
 //! - `BUTTERCANDY_EACH` prints a line for each stream.
+//! - `BUTTERCANDY_FPS=<rate>` hears as a display of that rate would, a
+//!   frame at a time (unset, a hundredth of a second at a time).
 
 use std::path::{Path, PathBuf};
 
@@ -451,10 +453,10 @@ struct Hearing {
     looks: Vec<Look>,
 }
 
-/// Hear `audio` as the app would, a hundredth of a second at a time: by
-/// the analyzer as the app has it (`by_ear`), or by one that tells of no
-/// song itself and is told of one where `told` says (when, and when the
-/// song began).
+/// Hear `audio` as the app would, a hundredth of a second at a time (or a
+/// display's frame at a time, `BUTTERCANDY_FPS`): by the analyzer as the
+/// app has it (`by_ear`), or by one that tells of no song itself and is
+/// told of one where `told` says (when, and when the song began).
 fn hear(audio: &[f32], by_ear: bool, told: &[(f64, f64)], keep_looks: bool) -> Hearing {
     let tap = Tap::new();
     // (As the app hears: the mind tells of songs, and the grid where the
@@ -475,10 +477,12 @@ fn hear(audio: &[f32], by_ear: bool, told: &[(f64, f64)], keep_looks: bool) -> H
     let mut out = Hearing::default();
     let (mut songs, mut count, mut thoughts) = (a.form.songs, a.grid.beats(), 0);
     let mut to_tell = told.iter().peekable();
-    for (i, chunk) in audio.chunks(2 * RATE as usize / 100).enumerate() {
-        tap.push_interleaved(chunk, 2);
-        a.update(Some(&tap), 0.01);
-        let t = (i + 1) as f64 * 0.01;
+    let fps = std::env::var("BUTTERCANDY_FPS").ok().and_then(|r| r.parse().ok());
+    let mut played = 0;
+    for Paced { until, t, dt, step } in paced(audio.len() / 2, fps) {
+        tap.push_interleaved(&audio[played * 2..until * 2], 2);
+        played = until;
+        a.update(Some(&tap), dt);
         if a.form.songs > songs {
             songs = a.form.songs;
             out.tells.push((t, t - a.form.song_for as f64));
@@ -486,7 +490,7 @@ fn hear(audio: &[f32], by_ear: bool, told: &[(f64, f64)], keep_looks: bool) -> H
         let now = a.grid.beats();
         if now.floor() > count.floor() {
             let f = (now.floor() - count) / (now - count).max(1e-9);
-            out.beats.push(t - 0.01 + 0.01 * f);
+            out.beats.push(t - step + step * f);
         }
         count = now;
         out.frames.push(frame(t, &a));
@@ -503,6 +507,47 @@ fn hear(audio: &[f32], by_ear: bool, told: &[(f64, f64)], keep_looks: bool) -> H
     }
     out.looks = a.looks.take().unwrap_or_default();
     out
+}
+
+/// A frame heard: the sample it ends at, its time, the time the analyzer
+/// is told passed, and the time it covers.
+#[derive(Clone, Copy, Debug)]
+struct Paced {
+    until: usize,
+    t: f64,
+    dt: f32,
+    step: f64,
+}
+
+/// The frames `total` samples are heard in: a hundredth of a second each
+/// (the last as long as is left), or with `fps` a display's frame each,
+/// whole samples each and none lost over the run, as judge.rs plays.
+fn paced(total: usize, fps: Option<f32>) -> impl Iterator<Item = Paced> {
+    let mut played = 0;
+    (0usize..).map_while(move |i| {
+        let frame = match fps {
+            None => Paced {
+                until: (played + RATE as usize / 100).min(total),
+                t: (i + 1) as f64 * 0.01,
+                dt: 0.01,
+                step: 0.01,
+            },
+            Some(fps) => {
+                let until = ((i + 1) as f64 * RATE as f64 / fps as f64).round() as usize;
+                Paced {
+                    until,
+                    t: until as f64 / RATE as f64,
+                    dt: 1.0 / fps,
+                    step: until.saturating_sub(played) as f64 / RATE as f64,
+                }
+            }
+        };
+        if played >= total || frame.until > total {
+            return None;
+        }
+        played = frame.until;
+        Some(frame)
+    })
 }
 
 /// What `a` shows at `t`, as judge.rs keeps it.
@@ -1275,6 +1320,39 @@ fn still(t: f64, beats: f64) -> judge::Frame {
         kind: 0,
         kind_sure: 0.0,
     }
+}
+
+#[test]
+fn every_sample_is_heard_at_any_frame_rate() {
+    let second = RATE as usize;
+    // A hundredth of a second at a time, the last frame as long as is left.
+    let hundredths: Vec<Paced> = paced(3 * second + 100, None).collect();
+    assert_eq!(hundredths.len(), 301);
+    for (i, p) in hundredths.iter().enumerate() {
+        assert_eq!(p.t, (i + 1) as f64 * 0.01);
+        assert_eq!((p.dt, p.step), (0.01, 0.01));
+    }
+    assert_eq!(hundredths[299].until, 3 * second);
+    assert_eq!(hundredths[300].until, 3 * second + 100);
+    // A display's frames: whole samples each, none lost, ending on time.
+    for fps in [60.0, 144.0, 240.0] {
+        let frames: Vec<Paced> = paced(3 * second, Some(fps)).collect();
+        assert_eq!(frames.len(), (3.0 * fps) as usize, "at {fps}");
+        let mut played = 0;
+        for p in &frames {
+            let samples = p.until - played;
+            assert!(samples.abs_diff(second / fps as usize) <= 1, "at {fps}: {samples}");
+            assert!((p.step - samples as f64 / RATE as f64).abs() < 1e-12);
+            assert_eq!(p.dt, 1.0 / fps);
+            played = p.until;
+        }
+        assert_eq!(played, 3 * second, "at {fps}");
+        assert!((frames.last().unwrap().t - 3.0).abs() < 1e-12, "at {fps}");
+    }
+    // Nothing to hear, nothing heard; and a frame never runs past the end.
+    assert_eq!(paced(0, None).count(), 0);
+    assert_eq!(paced(0, Some(60.0)).count(), 0);
+    assert_eq!(paced(second + 10, Some(60.0)).count(), 60);
 }
 
 #[test]
