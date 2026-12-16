@@ -105,10 +105,19 @@ Headless rendering (no window, no audio device):
   --trace <file.tsv>   write down what the ear believes as the music plays,
                        a row every --trace-every seconds of it, from its
                        start (the skipped music included): the readout's
-                       values, and the driver's own numbers where the preset
-                       has one; with several takes, one file each
+                       values, what is sensed beyond the beat, the notes and
+                       the form, and the driver's own numbers where the
+                       preset has one; with several takes, one file each
   --trace-every <secs> time between the rows of --trace (default 0.05; 0 for
                        every frame)
+  --unknowing          sense nothing of the music beyond its beat, its notes
+                       and its form (to see what a preset shows without)
+  --sense <file.tsv>   take what is sensed beyond the beat, the notes and
+                       the form from a --trace written before, row by row as
+                       the music's time comes to each, instead of sensing
+                       it; or from a table made up like one: a column t, in
+                       seconds, and one for each value it gives (the rest
+                       stay unknown)
   --preset-file <wgsl> render this preset file instead of the built-in preset
                        of the same name (or the one given with --preset);
                        a compile error is printed and exits non-zero
@@ -183,6 +192,10 @@ pub struct Opts {
     pub survey_speed: f32,
     /// Drivers hear the music skipped before the capture too.
     pub warm: bool,
+    /// Sense nothing beyond the beat, the notes and the form; or take what
+    /// is sensed from this trace, or a table made up like one, instead.
+    pub unknowing: bool,
+    pub sense: Option<String>,
     /// Write what the ear believes here, a row every `trace_every` seconds
     /// of music.
     pub trace: Option<String>,
@@ -239,6 +252,8 @@ fn parse() -> Result<Opts, String> {
         hear: shot::Hear::Ahead,
         survey_speed: shot::SURVEY_SPEED,
         warm: false,
+        unknowing: false,
+        sense: None,
         trace: None,
         trace_every: 0.05,
         logo_sheet: None,
@@ -336,6 +351,8 @@ fn parse() -> Result<Opts, String> {
                 }
             }
             "--warm" => o.warm = true,
+            "--unknowing" => o.unknowing = true,
+            "--sense" => o.sense = Some(value("--sense")?),
             "--trace" => o.trace = Some(value("--trace")?),
             "--trace-every" => o.trace_every = number("--trace-every", value("--trace-every")?)?.max(0.0),
             "--logo-sheet" => o.logo_sheet = Some(value("--logo-sheet")?),

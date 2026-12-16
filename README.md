@@ -326,7 +326,12 @@ too; Marcus's Duel and Refrain hear all of it in the app, so shots of them
 want it at any `--skip`. It warms the drivers only, not the picture's clock or
 what a preset's picture keeps from one frame to the next. `--trace ear.tsv`
 writes down what the ear believed every `--trace-every 0.05` seconds of the
-music, skipped or not, with the driver's own numbers.
+music, skipped or not: the readout's values, what it sensed beyond the beat,
+the notes and the form, and the driver's own numbers. `--unknowing` senses
+nothing beyond the beat, the notes and the form, to show what a preset draws
+without it, and `--sense ear.tsv` takes that from a trace written before
+instead, row by row as the music's time comes to each, or from a table made up
+like one: a column `t`, in seconds, and one for each value it gives.
 
 ## How it works
 
