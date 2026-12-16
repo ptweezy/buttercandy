@@ -12,10 +12,12 @@
 
 use crate::audio::analysis::{Analysis, PACE};
 use crate::audio::band::{self, Track, Truth};
-use crate::audio::grid::{Cause, Grid, Inside, Told};
+use crate::audio::changes::{self, How};
+use crate::audio::grid::{Cause, Grid, Inside, Told, Weighed};
 use crate::audio::judge::{Frame, Score};
 use crate::audio::player;
 use crate::audio::real::{self, Marked, SLICES, WARM};
+use crate::audio::ring::Tap;
 
 /// How far from a marked beat a counted one may fall and still be it.
 const WITHIN: f64 = 0.07;
@@ -47,6 +49,8 @@ struct At {
 /// A replay: where the grid stood after each hop, why it began again or
 /// let go and when, and when it was told of a song.
 struct Replayed {
+    /// What each look said of the count shown.
+    weighed: Vec<Weighed>,
     at: Vec<At>,
     causes: Vec<(f64, Cause)>,
     songs: Vec<f64>,
@@ -57,7 +61,11 @@ struct Replayed {
 /// A fresh grid told `told` hop by hop (as `real::replay` tells one),
 /// kept from hop `from` on, its times counted from there.
 fn replay(told: &[Told], from: usize) -> Replayed {
-    let mut grid = Grid::new();
+    replay_by(Grid::new(), told, from)
+}
+
+/// The same, told to the grid it is given.
+fn replay_by(mut grid: Grid, told: &[Told], from: usize) -> Replayed {
     let mut at = Vec::with_capacity(told.len().saturating_sub(from));
     let shift = from as f64 * PACE;
     let mut anew = Vec::new();
@@ -84,7 +92,7 @@ fn replay(told: &[Told], from: usize) -> Replayed {
                 build: 0.0,
                 kind: 0,
                 kind_sure: 0.0,
-                hold: grid.lock,
+                hold: grid.hold,
                 bar_sure: 0.0,
                 led: grid.led(),
             },
@@ -93,6 +101,7 @@ fn replay(told: &[Told], from: usize) -> Replayed {
         });
     }
     Replayed {
+        weighed: std::mem::take(&mut grid.weighed),
         at,
         causes: grid.causes.iter().map(|&(t, c)| (t - shift, c)).collect(),
         songs: grid.song_log.iter().map(|&t| t - shift).collect(),
@@ -278,6 +287,29 @@ const WHY: [&str; 10] = [
     "less plain: steadiness",
 ];
 
+/// The readers held against each other: the Duel's rule today (the lock at
+/// 0.6 or more), and the count in step (`Grid::in_step`).
+const READERS: [&str; 2] = ["the Duel's rule (lock 0.6)", "in step (the hold)"];
+/// How the Duel may keep its phrases: as it does, by the lock and by
+/// `first()`; by the count's being in step, and `first()` still; and by
+/// that and whether the bars moved (`Grid::bars_moved`); and by those two
+/// and whether the bars are known at all (`Grid::bars_known`).
+const KEEPERS: [&str; 4] = [
+    "as the Duel does (lock 0.6, first())",
+    "in step, first()",
+    "in step, the bars moved",
+    "in step and the bars known, the bars moved",
+];
+
+/// Whether a reader goes by the count just then.
+fn goes_by(a: &At, reader: usize) -> bool {
+    if reader == 0 {
+        a.frame.lock >= DUEL
+    } else {
+        a.inside.in_step
+    }
+}
+
 /// Why the reader that let go at hop `i` (at `t`) did: the weightiest of
 /// what the grid did in the two seconds before; where it did nothing,
 /// which of the three the hold is made of fell furthest over them.
@@ -306,38 +338,83 @@ fn why(r: &Replayed, i: usize) -> usize {
     7 + (0..3).min_by(|&a, &b| fell[a].total_cmp(&fell[b])).unwrap_or(0)
 }
 
-/// What the readers of one piece did in its middle.
+/// Why the first beat of the bar moved, as `moved` tells it.
+const MOVED: [&str; 6] = [
+    "another meter",
+    "the net led, or the count was handed over",
+    "an octave jump in the 8 s before",
+    "another tempo in the 8 s before",
+    "the grid had claimed none",
+    "another beat took the place",
+];
+
+/// Why the first beat of the bar shown moved at hop `i`.
+fn moved(r: &Replayed, i: usize) -> usize {
+    let (was, now) = (&r.at[i - 1], &r.at[i]);
+    let t = now.frame.t;
+    let lately = |which: &dyn Fn(Cause) -> bool| {
+        let from = r.causes.partition_point(|c| c.0 < t - 8.0);
+        r.causes[from..]
+            .iter()
+            .take_while(|c| c.0 <= t + 1e-6)
+            .any(|c| which(c.1))
+    };
+    if was.frame.meter != now.frame.meter {
+        0
+    } else if now.frame.led || was.frame.led {
+        1
+    } else if lately(&|c| c == Cause::Octave) {
+        2
+    } else if lately(&|c| matches!(c, Cause::Jump | Cause::Tempo | Cause::Mind | Cause::Silence)) {
+        3
+    } else if !now.inside.claimed {
+        4
+    } else {
+        5
+    }
+}
+
+/// What the readers of one piece did in its middle (each first of `READERS`
+/// that has two).
 #[derive(Clone, Default)]
 struct Holds {
     minutes: f64,
-    /// Falls of the lock through the Duel's 0.6, and of those with the
-    /// count right both sides; the same of the grid's losing hold.
-    lets: [usize; 2],
+    /// Times each reader let go, and of those with the count right both
+    /// sides; and the same of the grid's losing hold.
+    lets: [[usize; 2]; 2],
     held: [usize; 2],
-    /// The Duel's phrases started over (from the gate, from a move of the
-    /// first beat): all; with the count right both sides; after a phrase
-    /// line had been moved (16 beats or more running).
-    restarts: [[usize; 2]; 3],
-    /// Moments taken: in all; the count right, and of those the lock
-    /// under 0.6; the count wrong (`F*` under 0.5), and of those the lock
-    /// at 0.6 or more.
-    samples: [usize; 5],
+    /// The Duel's phrases started over by each reader (from the gate, from
+    /// a move of the first beat): all; with the count right both sides;
+    /// after a phrase line had been moved (16 beats or more running). And
+    /// why the first beat moved, of those.
+    restarts: [[[usize; 2]; 3]; KEEPERS.len()],
+    moved: [[usize; MOVED.len()]; KEEPERS.len()],
+    /// Moments taken: in all, the count right, the count wrong (`F*` under
+    /// 0.5); and of the right ones how many each reader did not go by, and
+    /// of the wrong ones how many it did.
+    samples: [usize; 3],
+    unsure: [usize; 2],
+    sure: [usize; 2],
+    /// Moments at which the count runs at the level marked, or twice or
+    /// half of it, or none of these.
+    level: [usize; 4],
     /// The Brier score of the lock and of the hold as forecasts of the
-    /// count right (summed); and by tenths of the lock, how many, the lock
-    /// summed, how many right.
+    /// count right (summed); and by tenths of each, how many moments, the
+    /// forecast summed, how many right. And the same scores over a song's
+    /// first seconds, up to `WARM`, with how many moments, how many of them
+    /// right, in step, and in step with the count wrong.
     brier: [f64; 2],
-    tenths: [[f64; 3]; 10],
+    tenths: [[[f64; 3]; 10]; 2],
+    first: [f64; 6],
     /// Count-wrong stretches of 4 s or more: how many; their moments after
-    /// the first 2 s; of those, under 0.6.
-    wrong: [usize; 3],
-    /// Silences of a second or more: how many; let go within 1.5 s.
-    silences: [usize; 2],
-    /// Why each reader let go: the Duel's rule, the grid's hold.
-    why: [[usize; WHY.len()]; 2],
-    /// Stretches of 8 marked beats or more where the comb gave the count
-    /// under half its support: how far the count ran from the marks, a
-    /// beat (and over how many beats).
-    drift: Vec<(f64, usize)>,
+    /// the first 2 s; and of those, how many each reader did not go by.
+    wrong: [usize; 2],
+    wrong_let: [usize; 2],
+    /// Silences of a second or more: how many; let go by each within 1.5 s.
+    silences: usize,
+    silent_let: [usize; 2],
+    /// Why each reader let go, and the grid's hold.
+    why: [[usize; WHY.len()]; 3],
 }
 
 fn holds(truth: &Truth, r: &Replayed) -> Holds {
@@ -359,82 +436,123 @@ fn holds(truth: &Truth, r: &Replayed) -> Holds {
         if !span.contains(&t) {
             continue;
         }
-        let fell = was.frame.lock >= DUEL && now.frame.lock < DUEL;
+        let fell = [0, 1].map(|k| goes_by(was, k) && !goes_by(now, k));
         let lost = was.inside.held && !now.inside.held;
-        if fell || lost {
+        if fell[0] || fell[1] || lost {
             let ok = right.both_sides(t) as usize;
             let cause = why(r, i + 1);
-            if fell {
-                out.lets[0] += 1;
-                out.lets[1] += ok;
-                out.why[0][cause] += 1;
+            for k in [0, 1] {
+                if fell[k] {
+                    out.lets[k][0] += 1;
+                    out.lets[k][1] += ok;
+                    out.why[k][cause] += 1;
+                }
             }
             if lost {
                 out.held[0] += 1;
                 out.held[1] += ok;
-                out.why[1][cause] += 1;
+                out.why[2][cause] += 1;
             }
         }
     }
 
-    // The Duel's phrases, as `advance` keeps them (duel.rs).
-    let (mut first, mut barred) = (at[0].frame.first, 0.0);
-    for a in at {
-        let f = &a.frame;
-        if f.first != first || f.lock < DUEL {
-            if barred > 0.0 && span.contains(&f.t) {
-                let from = (f.lock >= DUEL) as usize;
-                out.restarts[0][from] += 1;
-                out.restarts[1][from] += right.both_sides(f.t) as usize;
-                out.restarts[2][from] += (barred >= 16.0) as usize;
+    // The Duel's phrases, as `advance` keeps them (duel.rs), by each way
+    // of keeping them.
+    for reader in 0..KEEPERS.len() {
+        let begins = |a: &At| {
+            if reader < 2 {
+                a.frame.first
+            } else {
+                a.inside.moves as usize
             }
-            (first, barred) = (f.first, 0.0);
-        } else {
-            barred += PACE * f.tempo.max(1.0) as f64 / 60.0;
+        };
+        let (mut first, mut barred) = (begins(&at[0]), 0.0);
+        for (i, a) in at.iter().enumerate() {
+            let f = &a.frame;
+            let goes = goes_by(a, reader.min(1)) && (reader < 3 || a.inside.bars_known);
+            if begins(a) != first || !goes {
+                if barred > 0.0 && span.contains(&f.t) {
+                    let from = goes as usize;
+                    out.restarts[reader][0][from] += 1;
+                    out.restarts[reader][1][from] += right.both_sides(f.t) as usize;
+                    out.restarts[reader][2][from] += (barred >= 16.0) as usize;
+                    if goes {
+                        out.moved[reader][moved(r, i)] += 1;
+                    }
+                }
+                (first, barred) = (begins(a), 0.0);
+            } else {
+                barred += PACE * f.tempo.max(1.0) as f64 / 60.0;
+            }
         }
     }
 
     // Moments, twenty a second.
-    let mut run: Vec<bool> = Vec::new();
-    let close = |run: &mut Vec<bool>, wrong: &mut [usize; 3]| {
+    let mut run: Vec<[bool; 2]> = Vec::new();
+    let close = |run: &mut Vec<[bool; 2]>, out: &mut Holds| {
         if run.len() as f64 >= AROUND * SAMPLES {
             let after = &run[(2.0 * SAMPLES) as usize..];
-            wrong[0] += 1;
-            wrong[1] += after.len();
-            wrong[2] += after.iter().filter(|&&l| l).count();
+            out.wrong[0] += 1;
+            out.wrong[1] += after.len();
+            for k in [0, 1] {
+                out.wrong_let[k] += after.iter().filter(|l| !l[k]).count();
+            }
         }
         run.clear();
     };
+    let hop = |t: f64| ((t / PACE).round() as usize).saturating_sub(1).min(at.len() - 1);
     let moments = ((span.end - span.start) * SAMPLES) as usize;
     for s in 0..moments {
         let t = span.start + s as f64 / SAMPLES;
-        let i = ((t / PACE).round() as usize).saturating_sub(1).min(at.len() - 1);
-        let (lock, hold) = (at[i].frame.lock, at[i].frame.hold);
+        let a = &at[hop(t)];
+        let says = [a.frame.lock, a.frame.hold];
         // (Where no beat is marked, there is nothing to be right about.)
         let Some(f) = right.f(t - AROUND, t + AROUND) else {
-            close(&mut run, &mut out.wrong);
+            close(&mut run, &mut out);
             continue;
         };
-        let (good, bad, sure) = (f >= 0.9, f < 0.5, lock >= DUEL);
+        let (good, bad) = (f >= 0.9, f < 0.5);
+        let goes = [0, 1].map(|k| goes_by(a, k));
         out.samples[0] += 1;
         out.samples[1] += good as usize;
-        out.samples[2] += (good && !sure) as usize;
-        out.samples[3] += bad as usize;
-        out.samples[4] += (bad && sure) as usize;
+        out.samples[2] += bad as usize;
         let y = good as u8 as f64;
-        out.brier[0] += (lock as f64 - y).powi(2);
-        out.brier[1] += (hold as f64 - y).powi(2);
-        let tenth = &mut out.tenths[((lock * 10.0) as usize).min(9)];
-        tenth[0] += 1.0;
-        tenth[1] += lock as f64;
-        tenth[2] += y;
+        for k in [0, 1] {
+            out.unsure[k] += (good && !goes[k]) as usize;
+            out.sure[k] += (bad && goes[k]) as usize;
+            out.brier[k] += (says[k] as f64 - y).powi(2);
+            let tenth = &mut out.tenths[k][((says[k] * 10.0) as usize).min(9)];
+            tenth[0] += 1.0;
+            tenth[1] += says[k] as f64;
+            tenth[2] += y;
+        }
+        out.level[match level_at(&truth.beats, at, t) {
+            Some(0) => 0,
+            Some(-1) => 1,
+            Some(_) => 2,
+            None => 3,
+        }] += 1;
         if bad {
-            run.push(!sure);
+            run.push(goes);
         } else {
-            close(&mut run, &mut out.wrong);
+            close(&mut run, &mut out);
         }
     }
-    close(&mut run, &mut out.wrong);
+    close(&mut run, &mut out);
+    // (And in its first seconds, from a beat or two in.)
+    for s in 0..((WARM - 1.0) * SAMPLES) as usize {
+        let t = 1.0 + s as f64 / SAMPLES;
+        let a = &at[hop(t)];
+        if let Some(f) = right.f((t - AROUND).max(0.0), t + AROUND) {
+            let y = (f >= 0.9) as u8 as f64;
+            out.first[0] += 1.0;
+            out.first[1] += y;
+            out.first[2] += (a.frame.lock as f64 - y).powi(2);
+            out.first[3] += (a.frame.hold as f64 - y).powi(2);
+            out.first[4] += goes_by(a, 1) as u8 as f64;
+            out.first[5] += (goes_by(a, 1) && f < 0.5) as u8 as f64;
+        }
+    }
 
     // Silences of a second or more begun in the span.
     let mut i = 0;
@@ -445,52 +563,21 @@ fn holds(truth: &Truth, r: &Replayed) -> Holds {
         }
         let end = (i..at.len()).find(|&j| at[j].live).unwrap_or(at.len());
         if (end - i) as f64 * PACE >= 1.0 && span.contains(&at[i].frame.t) {
-            out.silences[0] += 1;
+            out.silences += 1;
             let soon = (1.5 / PACE) as usize;
-            out.silences[1] += at[i..(i + soon).min(at.len())].iter().any(|a| a.frame.lock < DUEL) as usize;
+            for k in [0, 1] {
+                out.silent_let[k] += at[i..(i + soon).min(at.len())].iter().any(|a| !goes_by(a, k)) as usize;
+            }
         }
         i = end;
     }
-
-    // How far the count runs from the marks where the comb hardly holds
-    // it: at successive marked beats, the count shown and the comb's aim
-    // for the lock.
-    let marks: Vec<(f64, f32)> = truth
-        .beats
-        .iter()
-        .filter(|&&t| span.contains(&t))
-        .filter_map(|&t| {
-            let a = at.get((t / PACE).round() as usize)?;
-            let [stands, catches, steady] = a.inside.looked;
-            Some((a.frame.beats, (stands * catches).sqrt() * steady))
-        })
-        .collect();
-    let mut stretch: Vec<f64> = Vec::new();
-    let mut end = |stretch: &mut Vec<f64>| {
-        if stretch.len() > 8 {
-            let n = stretch.len() - 1;
-            let ran = stretch[n] - stretch[0];
-            out.drift.push(((ran - n as f64).abs() / n as f64, n));
-        }
-        stretch.clear();
-    };
-    for &(count, aim) in &marks {
-        let steps = stretch.last().is_none_or(|&was| (0.75..=1.25).contains(&(count - was)));
-        if aim >= 0.5 || !steps {
-            end(&mut stretch);
-        }
-        if aim < 0.5 {
-            stretch.push(count);
-        }
-    }
-    end(&mut stretch);
     out
 }
 
-/// Today's readers replayed on the chosen half, Ballroom and RWC as they
-/// are (clean): how often each lets go of a count that was right, how
-/// often the Duel starts its phrases over, how well the lock forecasts a
-/// right count, and why it falls.
+/// Today's readers and the hold's, replayed on the chosen half, Ballroom
+/// and RWC as they are (clean): how often each lets go of a count that was
+/// right, how often the Duel starts its phrases over by each, how well the
+/// lock and the hold forecast a right count, and why each lets go.
 #[test]
 #[ignore]
 fn grid_holds() {
@@ -512,30 +599,97 @@ fn grid_holds() {
             .filter(|(p, _)| (p.0 == "rwc-p") == (set == "rwc-p"))
             .map(|(_, h)| h)
             .collect();
-        let minutes: f64 = of.iter().map(|h| h.minutes).sum();
-        let sum = |f: &dyn Fn(&Holds) -> usize| of.iter().map(|&h| f(h)).sum::<usize>();
-        let rate = |n: usize| n as f64 / minutes.max(1e-9);
-        let pct = |a: usize, b: usize| 100.0 * a as f64 / b.max(1) as f64;
+        hold_lines(set, &of);
+    }
+}
+
+/// The lines for the pieces of a set.
+fn hold_lines(set: &str, of: &[&Holds]) {
+    let minutes: f64 = of.iter().map(|h| h.minutes).sum();
+    let sum = |f: &dyn Fn(&Holds) -> usize| of.iter().map(|&h| f(h)).sum::<usize>();
+    let rate = |n: usize| n as f64 / minutes.max(1e-9);
+    let pct = |a: usize, b: usize| 100.0 * a as f64 / b.max(1) as f64;
+    println!(
+        "\n{set}: {} pieces, {minutes:.1} minutes judged (from 10 s or 4 s after the first marked beat, to 4 s before the last)",
+        of.len()
+    );
+    let s: [usize; 3] = std::array::from_fn(|k| sum(&|h: &Holds| h.samples[k]));
+    println!(
+        "  of the time judged: the count right {:.1}%, wrong {:.1}%; at the level marked {:.1}%, half {:.1}%, twice {:.1}%, other {:.1}%",
+        pct(s[1], s[0]),
+        pct(s[2], s[0]),
+        pct(sum(&|h: &Holds| h.level[0]), s[0]),
+        pct(sum(&|h: &Holds| h.level[1]), s[0]),
+        pct(sum(&|h: &Holds| h.level[2]), s[0]),
+        pct(sum(&|h: &Holds| h.level[3]), s[0]),
+    );
+    let w: [usize; 2] = std::array::from_fn(|k| sum(&|h: &Holds| h.wrong[k]));
+    let quiet = sum(&|h: &Holds| h.silences);
+    println!(
+        "  count-wrong stretches of 4 s or more: {}; silences of 1 s or more: {quiet}",
+        w[0]
+    );
+    for (k, reader) in READERS.iter().enumerate() {
+        let lets = [0, 1].map(|j| sum(&|h: &Holds| h.lets[k][j]));
         println!(
-            "\n{set}: {} pieces, {minutes:.1} minutes judged (from 10 s or 4 s after the first marked beat, to 4 s before the last)",
-            of.len()
-        );
-        let (lets, false_lets) = (sum(&|h: &Holds| h.lets[0]), sum(&|h: &Holds| h.lets[1]));
-        let (held, held_false) = (sum(&|h: &Holds| h.held[0]), sum(&|h: &Holds| h.held[1]));
-        println!(
-            "  let go, the Duel's rule (lock falls through 0.6): {lets} ({:.2} a minute), with the count right both sides {false_lets} ({:.3} a minute)",
-            rate(lets),
-            rate(false_lets)
+            "  {reader}: let go {} ({:.2} a minute), with the count right both sides {} ({:.3} a minute)",
+            lets[0],
+            rate(lets[0]),
+            lets[1],
+            rate(lets[1])
         );
         println!(
-            "  let go, the grid's own hold: {held} ({:.2} a minute), with the count right both sides {held_false} ({:.3} a minute)",
-            rate(held),
-            rate(held_false)
+            "    of the time judged: right but not gone by {:.1}% ({:.1}% of the right), wrong but gone by {:.2}% ({:.1}% of the wrong); of count-wrong stretches after 2 s, let go {:.1}%; silences let go within 1.5 s {} of {quiet}",
+            pct(sum(&|h: &Holds| h.unsure[k]), s[0]),
+            pct(sum(&|h: &Holds| h.unsure[k]), s[1]),
+            pct(sum(&|h: &Holds| h.sure[k]), s[0]),
+            pct(sum(&|h: &Holds| h.sure[k]), s[2]),
+            pct(sum(&|h: &Holds| h.wrong_let[k]), w[1]),
+            sum(&|h: &Holds| h.silent_let[k]),
         );
-        let restarts = |k: usize| [0, 1].map(|from| sum(&|h: &Holds| h.restarts[k][from]));
+        let list = |names: &[&str], of: &dyn Fn(&Holds, usize) -> usize| -> String {
+            let some: Vec<String> = names
+                .iter()
+                .enumerate()
+                .map(|(c, name)| (name, sum(&|h: &Holds| of(h, c))))
+                .filter(|(_, n)| *n > 0)
+                .map(|(name, n)| format!("{name} {n}"))
+                .collect();
+            some.join(", ")
+        };
+        println!("    why it let go: {}", list(&WHY, &|h, c| h.why[k][c]));
+        let what = ["lock", "hold"][k];
+        let tenths: Vec<String> = (0..10)
+            .map(|j| {
+                let n: f64 = of.iter().map(|h| h.tenths[k][j][0]).sum();
+                let right: f64 = of.iter().map(|h| h.tenths[k][j][2]).sum();
+                format!(
+                    "{:.1}: {:.0}% of {:.1}%",
+                    j as f64 / 10.0,
+                    100.0 * right / n.max(1.0),
+                    100.0 * n / s[0].max(1) as f64
+                )
+            })
+            .collect();
+        println!(
+            "    the {what} as a forecast of the count right: Brier {:.4}; by tenths (right, of the time): {}",
+            of.iter().map(|h| h.brier[k]).sum::<f64>() / s[0].max(1) as f64,
+            tenths.join("; ")
+        );
+    }
+    println!("  the Duel's phrases started over:");
+    for (k, keeper) in KEEPERS.iter().enumerate() {
+        let restarts = |j: usize| [0, 1].map(|from| sum(&|h: &Holds| h.restarts[k][j][from]));
         let [all_r, right_r, phrase_r] = [restarts(0), restarts(1), restarts(2)];
+        let why: Vec<String> = MOVED
+            .iter()
+            .enumerate()
+            .map(|(c, name)| (name, sum(&|h: &Holds| h.moved[k][c])))
+            .filter(|(_, n)| *n > 0)
+            .map(|(name, n)| format!("{name} {n}"))
+            .collect();
         println!(
-            "  the Duel's phrases started over: {} ({:.2} a minute; {} from the gate, {} from a move of the first beat); with the count right both sides {} ({:.2} a minute); after a phrase line was moved {} ({:.2} a minute)",
+            "    {keeper}: {} ({:.2} a minute; {} from the gate, {} from a move); with the count right both sides {} ({:.2}); after a phrase line was moved {} ({:.2}); why the bars moved: {}",
             all_r[0] + all_r[1],
             rate(all_r[0] + all_r[1]),
             all_r[0],
@@ -544,70 +698,370 @@ fn grid_holds() {
             rate(right_r[0] + right_r[1]),
             phrase_r[0] + phrase_r[1],
             rate(phrase_r[0] + phrase_r[1]),
+            why.join(", "),
         );
-        let s: [usize; 5] = std::array::from_fn(|k| sum(&|h: &Holds| h.samples[k]));
-        println!(
-            "  of the time judged: count right {:.1}%, right but under 0.6 {:.1}% ({:.1}% of the right time); count wrong {:.1}%, wrong but 0.6 or more {:.1}% ({:.1}% of the wrong time)",
-            pct(s[1], s[0]),
-            pct(s[2], s[0]),
-            pct(s[2], s[1]),
-            pct(s[3], s[0]),
-            pct(s[4], s[0]),
-            pct(s[4], s[3]),
-        );
-        let brier = [0, 1].map(|k| of.iter().map(|h| h.brier[k]).sum::<f64>() / s[0].max(1) as f64);
-        let tenths: Vec<String> = (0..10)
-            .map(|k| {
-                let n: f64 = of.iter().map(|h| h.tenths[k][0]).sum();
-                let right: f64 = of.iter().map(|h| h.tenths[k][2]).sum();
-                format!(
-                    "{:.1}: {:.0}% of {:.1}%",
-                    k as f64 / 10.0,
-                    100.0 * right / n.max(1.0),
-                    100.0 * n / s[0].max(1) as f64
+    }
+    let held = [0, 1].map(|j| sum(&|h: &Holds| h.held[j]));
+    println!(
+        "  the grid's own hold lost: {} ({:.2} a minute), with the count right both sides {}",
+        held[0],
+        rate(held[0]),
+        held[1]
+    );
+    let first: [f64; 6] = std::array::from_fn(|k| of.iter().map(|h| h.first[k]).sum());
+    println!(
+        "  in a song's first 10 s: the count right {:.1}% of the time; Brier of the lock {:.4}, of the hold {:.4}; in step {:.1}%, in step and wrong {:.2}%",
+        100.0 * first[1] / first[0].max(1.0),
+        first[2] / first[0].max(1.0),
+        first[3] / first[0].max(1.0),
+        100.0 * first[4] / first[0].max(1.0),
+        100.0 * first[5] / first[0].max(1.0)
+    );
+}
+
+// ---- holds_at_joins ----------------------------------------------------------
+
+/// What the readers did as one song followed another, or the same one was
+/// paused.
+#[derive(Clone, Default)]
+struct Joined {
+    /// For the change: whether the count stayed right over the ten seconds
+    /// after it; when each reader first did not go by it, in seconds after
+    /// (within those ten).
+    stayed: bool,
+    let_go: [Option<f64>; 2],
+    /// Of the moments from 2 s after the change to 20 s: how many, at how
+    /// many the count was wrong, and at how many of those each reader went
+    /// by it.
+    after: [usize; 2],
+    sure: [usize; 2],
+    /// For a pause: whether each let go within a second and a half.
+    silent: [bool; 2],
+}
+
+/// Whether the readers let go where they should: at a change of song (one
+/// song running on into the next, fading into it, skipped to from the
+/// middle, cut to its middle), and at a silence of 3 s in the middle of
+/// one. Heard as the app hears, with the mind telling of songs. (The joins
+/// and their pairs are `song_changes`'; of Ballroom's cuts every fourth.)
+#[test]
+#[ignore]
+fn holds_at_joins() {
+    let held = std::env::var("BUTTERCANDY_HELD").is_ok() as usize;
+    println!(
+        "joins | the count stayed right over the 10 s after | kept (let go within 10 s, or stayed right): {} | {} | median s to let go | of 2 to 20 s after: count wrong, and gone by | silences let go within 1.5 s",
+        READERS[0], READERS[1]
+    );
+    for (set, every, hows) in [
+        (
+            "rwc-p",
+            1,
+            &[How::PlaysOn, How::Faded, How::Skipped, How::Cut, How::Paused][..],
+        ),
+        ("ballroom", 4, &[How::Cut][..]),
+    ] {
+        let pieces = changes::set(set, held);
+        let n = pieces.len();
+        if n < 4 {
+            println!("{set}: not there");
+            continue;
+        }
+        let jobs: Vec<(How, usize)> = hows
+            .iter()
+            .flat_map(|&how| (0..n).step_by(every).map(move |i| (how, i)))
+            .collect();
+        let all = real::each(&jobs, |&(how, i)| {
+            let read = |i: usize| {
+                let (name, path, _) = &pieces[i];
+                player::decode(path, band::RATE).unwrap_or_else(|e| panic!("{name}: {e}"))
+            };
+            let next = (i + n / 2 + 3) % n;
+            let b = if how == How::Paused { Vec::new() } else { read(next) };
+            joined(&changes::heard(how, &read(i), &b), &pieces[next].2)
+        });
+        for &how in hows {
+            let of: Vec<&Joined> = jobs
+                .iter()
+                .zip(&all)
+                .filter(|(j, _)| j.0 == how)
+                .map(|(_, r)| r)
+                .collect();
+            let share =
+                |f: &dyn Fn(&Joined) -> bool| 100.0 * of.iter().filter(|r| f(r)).count() as f64 / of.len() as f64;
+            if how == How::Paused {
+                println!(
+                    "{set} {} {} |  |  |  |  |  | {:.0}% {:.0}%",
+                    how.name(),
+                    of.len(),
+                    share(&|r| r.silent[0]),
+                    share(&|r| r.silent[1])
+                );
+                continue;
+            }
+            let median = |k: usize| {
+                let mut all: Vec<f64> = of.iter().filter_map(|r| r.let_go[k]).collect();
+                all.sort_by(f64::total_cmp);
+                all.get(all.len() / 2).copied().unwrap_or(f64::NAN)
+            };
+            let sum = |f: &dyn Fn(&Joined) -> usize| of.iter().map(|r| f(r)).sum::<usize>();
+            let moments = sum(&|r| r.after[0]).max(1) as f64;
+            println!(
+                "{set} {} {} | {:.0}% | {:.0}% | {:.0}% | {:.1} {:.1} | {:.1}%, {:.1}% {:.1}% |",
+                how.name(),
+                of.len(),
+                share(&|r| r.stayed),
+                share(&|r| r.stayed || r.let_go[0].is_some()),
+                share(&|r| r.stayed || r.let_go[1].is_some()),
+                median(0),
+                median(1),
+                100.0 * sum(&|r| r.after[1]) as f64 / moments,
+                100.0 * sum(&|r| r.sure[0]) as f64 / moments,
+                100.0 * sum(&|r| r.sure[1]) as f64 / moments,
+            );
+        }
+    }
+}
+
+fn joined(heard: &changes::Heard, marks: &[f64]) -> Joined {
+    let tap = Tap::new();
+    let mut a = Analysis::new().mindful();
+    // (Each hundredth of a second: the time, the count, and whether each
+    // reader goes by it.)
+    let mut at: Vec<(f64, f64, [bool; 2])> = Vec::new();
+    for (i, chunk) in heard.audio.chunks(2 * band::RATE as usize / 100).enumerate() {
+        tap.push_interleaved(chunk, 2);
+        a.update(Some(&tap), 0.01);
+        let goes = [a.grid.lock >= DUEL, a.grid.in_step()];
+        at.push(((i + 1) as f64 * 0.01, a.grid.beats(), goes));
+    }
+    let mut out = Joined::default();
+    let between = |from: f64, to: f64| at.iter().filter(move |x| x.0 >= from && x.0 < to);
+    if let Some(&back) = heard.sought.first() {
+        let silence = back - 3.0;
+        for k in [0, 1] {
+            out.silent[k] = between(silence, silence + 1.5).any(|x| !x.2[k]);
+        }
+        return out;
+    }
+    let (Some(&change), Some(&shift)) = (heard.changes.first(), heard.shift.first()) else {
+        return out;
+    };
+    let beats: Vec<f64> = marks.iter().map(|t| t + shift).filter(|&t| t >= change).collect();
+    let counted: Vec<f64> = at
+        .windows(2)
+        .filter(|w| w[1].1.floor() > w[0].1.floor())
+        .map(|w| w[0].0 + 0.01 * (w[1].1.floor() - w[0].1) / (w[1].1 - w[0].1).max(1e-9))
+        .filter(|&t| t >= change)
+        .collect();
+    let right = Right::new(&beats, &counted);
+    out.stayed = right.f(change, change + 10.0).is_some_and(|f| f >= 0.9);
+    for k in [0, 1] {
+        out.let_go[k] = between(change, change + 10.0).find(|x| !x.2[k]).map(|x| x.0 - change);
+    }
+    for x in between(change + 2.0, change + 20.0).step_by(5) {
+        let Some(f) = right.f((x.0 - AROUND).max(change), x.0 + AROUND) else {
+            continue;
+        };
+        out.after[0] += 1;
+        out.after[1] += (f < 0.5) as usize;
+        for k in [0, 1] {
+            out.sure[k] += (f < 0.5 && x.2[k]) as usize;
+        }
+    }
+    out
+}
+
+// ---- hold_lessons ------------------------------------------------------------
+
+/// The pieces of each song the belief is fitted on: from where, and for how
+/// long, in seconds. The song from its beginning; and come upon in its
+/// middle, twice, with nothing heard before.
+const LESSONS: [(usize, usize); 3] = [(0, 180), (60, 30), (120, 30)];
+
+/// Writes what each look said of the count shown, and whether the count was
+/// right there (`F*` of 0.9 or more over 4 s either side), over the songs of
+/// `$BUTTERCANDY_LESSONS/songs.tsv` (a line each: the set, the sound file,
+/// the file of its marked beats), into `looks.tsv` beside it, for
+/// `teach/hold.py` to fit what each of those is worth; with twice and half
+/// the tempo taken as they are, and with the bars carried to them.
+#[test]
+#[ignore]
+fn hold_lessons() {
+    let Some(dir) = std::env::var_os("BUTTERCANDY_LESSONS").map(std::path::PathBuf::from) else {
+        println!("BUTTERCANDY_LESSONS names no folder");
+        return;
+    };
+    let list = std::fs::read_to_string(dir.join("songs.tsv")).expect("songs.tsv");
+    let songs: Vec<Vec<&str>> = list.lines().map(|line| line.split('\t').collect()).collect();
+    let all = real::each(&songs, |song| {
+        let marks = std::fs::read_to_string(song[2]).unwrap_or_else(|e| panic!("{}: {e}", song[2]));
+        let beats: Vec<f64> = marks
+            .lines()
+            .filter_map(|line| line.split([' ', '\t', ',']).next()?.trim().parse().ok())
+            .collect();
+        let audio = player::decode(std::path::Path::new(song[1]), band::RATE).ok()?;
+        let mut out = Vec::new();
+        for (piece, &(from, long)) in LESSONS.iter().enumerate() {
+            let at = |s: usize| (2 * s * band::RATE as usize).min(audio.len());
+            let heard = &audio[at(from)..at(from + long)];
+            if heard.len() < at(20) {
+                continue;
+            }
+            let told = real::told(heard);
+            let beats: Vec<f64> = beats.iter().map(|b| b - from as f64).filter(|&b| b >= 0.0).collect();
+            for carries in [false, true] {
+                let mut grid = Grid::new();
+                grid.carries = carries;
+                for line in lesson(&beats, &replay_by(grid, &told, 0)) {
+                    out.push(format!("{piece}\t{}\t{line}", carries as u8));
+                }
+            }
+        }
+        Some(out)
+    });
+    let mut out = String::from(
+        "song\tset\tpiece\tcarry\tt\tright\tled\tword\tother\telsewhere\tanother\tjump\tmoved\tbegun\thanded\tnone\thold\tlock\n",
+    );
+    let mut heard = 0;
+    for (k, lines) in all.iter().enumerate() {
+        let Some(lines) = lines else {
+            println!("not decoded: {}", songs[k][1]);
+            continue;
+        };
+        heard += 1;
+        for line in lines {
+            out.push_str(&format!("{k}\t{}\t{line}\n", songs[k][0]));
+        }
+    }
+    std::fs::write(dir.join("looks.tsv"), out).expect("looks.tsv");
+    println!(
+        "{heard} of {} songs, into {}",
+        songs.len(),
+        dir.join("looks.tsv").display()
+    );
+}
+
+/// A song's lines: each look's time; whether the count was right there (-1
+/// where no beat is marked about it); whose count it was; which of the
+/// numbers it is weighed by each word counts for (-1 where there is none),
+/// and which against it; whether nothing was held before; and how firmly
+/// the count was held then, and the lock.
+fn lesson(beats: &[f64], r: &Replayed) -> Vec<String> {
+    let right = Right::new(beats, &counted(&r.at));
+    let place = |of: Option<usize>| of.map_or(-1, |k| k as i32);
+    r.weighed
+        .iter()
+        .map(|w| {
+            let y = match right.f((w.time - AROUND).max(0.0), w.time + AROUND) {
+                None => -1,
+                Some(f) => (f >= 0.9) as i32,
+            };
+            let hop = ((w.time / PACE).round() as usize).saturating_sub(1).min(r.at.len() - 1);
+            let against = w.against.map(|is| if is { "1" } else { "0" }).join("\t");
+            format!(
+                "{:.2}\t{y}\t{}\t{}\t{}\t{against}\t{}\t{:.6}\t{:.4}",
+                w.time,
+                w.led as u8,
+                place(w.word),
+                place(w.other),
+                w.none as u8,
+                w.hold,
+                r.at[hop].frame.lock
+            )
+        })
+        .collect()
+}
+
+// ---- octave_jumps ------------------------------------------------------------
+
+/// How fast the count shown at `t` runs against the marks about there: half
+/// as fast (-1), as marked (0), twice (1), or none of these.
+fn level_at(truth: &[f64], at: &[At], t: f64) -> Option<i32> {
+    let last = truth.len().checked_sub(1)?;
+    let k = truth.partition_point(|&b| b < t).clamp(1, last.max(1));
+    let (from, to) = (k.saturating_sub(3), (k + 3).min(last));
+    let beat = (truth[to] - truth[from]) / (to - from).max(1) as f64;
+    let tempo = at.get((t / PACE).round() as usize)?.frame.tempo as f64;
+    let octaves = (beat * tempo / 60.0).max(1e-6).log2();
+    [-1, 0, 1].into_iter().find(|&o| (octaves - o as f64).abs() < 0.15)
+}
+
+/// Every jump of the grid's tempo to twice or half of what it was: when,
+/// how firmly the grid had hold, for how long the tempo had stood, what the
+/// count's level was against the marks before it and after, what the pulse
+/// net said of the tempo, and how soon the next such jump came. For the
+/// rule that says when a count that is holding lets its level change.
+#[test]
+#[ignore]
+fn octave_jumps() {
+    let pieces = real::chosen();
+    let names = ["half", "as marked", "twice"];
+    let name = |l: Option<i32>| l.map_or("other", |l| names[(l + 1) as usize]);
+    println!(
+        "set piece | at s | lock, hold before | stood s | level before > after | net: tempo against the new, sure | drums settled | next jump in s"
+    );
+    let rows = real::each(&pieces, |(set, beats, _, _, told): &Marked| {
+        let r = replay(told, 0);
+        let mut rows = Vec::new();
+        let jumps: Vec<(f64, Cause)> = r
+            .causes
+            .iter()
+            .copied()
+            .filter(|(_, c)| {
+                matches!(
+                    c,
+                    Cause::Octave | Cause::Jump | Cause::Tempo | Cause::Silence | Cause::Mind
                 )
             })
             .collect();
-        println!(
-            "  as a forecast of the count right: Brier of the lock {:.3}, of the hold {:.3}; the lock by tenths (right, of the time): {}",
-            brier[0],
-            brier[1],
-            tenths.join("; ")
-        );
-        let w: [usize; 3] = std::array::from_fn(|k| sum(&|h: &Holds| h.wrong[k]));
-        let quiet: [usize; 2] = std::array::from_fn(|k| sum(&|h: &Holds| h.silences[k]));
-        println!(
-            "  count-wrong stretches of 4 s or more: {}, after their first 2 s under 0.6 {:.1}% of the time; silences of 1 s or more: {}, let go within 1.5 s {}",
-            w[0],
-            pct(w[2], w[1]),
-            quiet[0],
-            quiet[1]
-        );
-        for (k, reader) in ["the Duel's rule", "the grid's hold"].iter().enumerate() {
-            let why: Vec<String> = WHY
-                .iter()
-                .enumerate()
-                .map(|(c, name)| (name, sum(&|h: &Holds| h.why[k][c])))
-                .filter(|(_, n)| *n > 0)
-                .map(|(name, n)| format!("{name} {n}"))
-                .collect();
-            println!("  why {reader} let go: {}", why.join(", "));
+        for (i, &(t, cause)) in jumps.iter().enumerate() {
+            if cause != Cause::Octave || beats.len() < 8 || t < beats[0] || t > beats[beats.len() - 1] {
+                continue;
+            }
+            let hop = (t / PACE).round() as usize;
+            let lock = r.at[hop.saturating_sub(30).min(r.at.len() - 1)].frame.lock;
+            let stood = t - i.checked_sub(1).map_or(0.0, |j| jumps[j].0);
+            let (before, after) = (
+                level_at(beats, &r.at, (t - 0.15).max(0.0)),
+                level_at(beats, &r.at, t + 0.15),
+            );
+            let said = told[hop.min(told.len() - 1)].said;
+            let now = r.at[(hop + 30).min(r.at.len() - 1)].frame.tempo;
+            let next = jumps.get(i + 1).map_or(f64::INFINITY, |n| n.0 - t);
+            let hold = r.at[hop.saturating_sub(30).min(r.at.len() - 1)].frame.hold;
+            let settled = r.at[hop.min(r.at.len() - 1)].inside.settled;
+            let drums = match (settled * now as f64 / 60.0).log2() {
+                o if o.abs() < 0.15 => "the new",
+                o if (o.abs() - 1.0).abs() < 0.15 => "the old",
+                _ => "none",
+            };
+            let to = if said.tempo > 0.0 {
+                (said.tempo / now).log2()
+            } else {
+                f32::NAN
+            };
+            rows.push((
+                *set,
+                t,
+                lock,
+                hold,
+                stood,
+                before,
+                after,
+                to,
+                said.tempo_sure,
+                drums,
+                next,
+            ));
         }
-        let mut drift: Vec<(f64, usize)> = of.iter().flat_map(|h| h.drift.iter().copied()).collect();
-        drift.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let beats: usize = drift.iter().map(|d| d.1).sum();
-        let at = |q: f64| drift.get((q * drift.len() as f64) as usize).map_or(f64::NAN, |d| d.0);
-        println!(
-            "  the count where the comb holds it under half: {} stretches of 8 marked beats or more ({beats} beats), off the marks by {:.4} of a beat a beat at the median, {:.4} at the 90th percentile",
-            drift.len(),
-            at(0.5),
-            at(0.9)
-        );
-        if set == "rwc-p" {
-            let go = rate(false_lets) >= 0.1 || rate(all_r[0] + all_r[1]) >= 0.2;
+        rows
+    });
+    for (k, piece) in rows.iter().enumerate() {
+        for (set, t, lock, hold, stood, before, after, to, sure, drums, next) in piece {
             println!(
-                "  stage A's rule for the hold (false let-gos at least 0.1 a minute, or restarts at least 0.2): {}",
-                if go { "go" } else { "stop" }
+                "{set:15} {k:3} | {t:6.1} | {lock:.2} {hold:.2} | {stood:6.1} | {:9} > {:9} | {to:+.2} {sure:.2} | {drums} | {next:6.1}",
+                name(*before),
+                name(*after),
             );
         }
     }
@@ -1272,7 +1726,9 @@ fn demo_starts() {
     let rows = real::each(&SILENCES, |&gap| {
         let mut heard = vec![0.0; 2 * (gap * band::RATE as f64) as usize];
         heard.extend_from_slice(&demo);
-        let r = replay(&real::told(&heard), (gap / PACE).round() as usize);
+        let from = (gap / PACE).round() as usize;
+        let told = real::told(&heard);
+        let r = replay(&told, from);
         let s = start(&truth, &r, None);
         let (marked, right) = s.bars.iter().fold((0, 0), |(m, r), b| (m + b[0], r + b[1]));
         let near = |a: &At| (a.frame.tempo as f64 / DEMO_BPM).log2().abs() < 0.06;
@@ -1284,7 +1740,13 @@ fn demo_starts() {
         let heard = counted(&r.at);
         let (hit, _) = matched(&truth.beats, &heard);
         let frames: Vec<Frame> = r.at.iter().map(|a| a.frame).collect();
-        let (mut beats, mut levels) = (String::new(), String::new());
+        let (mut beats, mut levels, mut net, mut holds) = (String::new(), String::new(), String::new(), String::new());
+        let level = |tempo: f64| match (tempo / DEMO_BPM).log2() {
+            o if o.abs() < 0.1 => '1',
+            o if (o + 1.0).abs() < 0.1 => 'h',
+            o if (o - 1.0).abs() < 0.1 => '2',
+            _ => '?',
+        };
         for (k, &t) in truth.beats.iter().enumerate() {
             let bar = bar_right(&frames, t, k % 4, 4);
             beats.push(match (hit[k], bar) {
@@ -1292,19 +1754,15 @@ fn demo_starts() {
                 (true, false) => 'b',
                 (true, true) => 'B',
             });
-            let octaves = frames
-                .get((t / PACE).round() as usize)
-                .map_or(9.0, |f| (f.tempo as f64 / DEMO_BPM).log2());
-            levels.push(match octaves {
-                o if o.abs() < 0.1 => '1',
-                o if (o + 1.0).abs() < 0.1 => 'h',
-                o if (o - 1.0).abs() < 0.1 => '2',
-                _ => '?',
-            });
+            let hop = (t / PACE).round() as usize;
+            levels.push(frames.get(hop).map_or(' ', |f| level(f.tempo as f64)));
+            net.push(told.get(from + hop).map_or(' ', |h| level(h.said.tempo as f64)));
+            let tenth = |f: &Frame| char::from_digit((10.0 * f.hold).min(9.0) as u32, 10);
+            holds.push(frames.get(hop).and_then(tenth).unwrap_or(' '));
         }
         let why: Vec<String> = r.causes.iter().map(|(t, c)| format!("{c:?} {t:.1}")).collect();
         format!(
-            "{gap:5.1} s | {:5.1}  {right} of {marked} | {} | {} | {} | {good:.2} s\n        beats {beats}\n        level {levels}\n        {}",
+            "{gap:5.1} s | {:5.1}  {right} of {marked} | {} | {} | {} | {good:.2} s\n        beats {beats}\n        level {levels}\n        net   {net}\n        hold  {holds}\n        {}",
             100.0 * s.f,
             secs(s.over),
             secs(s.settled[0]),

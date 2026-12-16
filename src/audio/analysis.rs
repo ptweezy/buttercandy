@@ -1606,6 +1606,9 @@ impl Analysis {
                 // (After a hitch of the picture's, or from a tap not heard
                 // before, only the newest fifth of a second.)
                 let take = new.min(self.reach as u64);
+                if new > take {
+                    self.grid.missed_some();
+                }
                 let mask = self.past.len() - 1;
                 let (past, side, fed) = (&mut self.past, &mut self.past_side, &mut self.fed);
                 tap.each(written.wrapping_sub(take), written, |m, s| {
@@ -3730,6 +3733,7 @@ pub(crate) mod tests {
             beats: 100.25,
             period: 60.0 / 90.0,
             lock: 0.9,
+            hold: 0.8,
             meter: 3,
             first: 1,
         };
@@ -3746,7 +3750,8 @@ pub(crate) mod tests {
         };
         a.follow(Some(known));
         assert!((a.grid.tempo - 90.0).abs() < 0.01, "tempo {}", a.grid.tempo);
-        assert_eq!((a.grid.meter(), a.grid.lock), (3, 0.9));
+        assert_eq!((a.grid.meter(), a.grid.lock, a.grid.hold), (3, 0.9, 0.8));
+        assert!(a.grid.in_step());
         // Beat 100 is the first of a bar ((100 - 1) is a multiple of 3),
         // a quarter gone.
         assert_eq!(a.grid.beat_of_bar, 0.0);
@@ -4085,6 +4090,7 @@ pub(crate) mod tests {
                     beats: t * 2.0,
                     period: 0.5,
                     lock: 0.9,
+                    hold: 0.9,
                     meter: 4,
                     first: 0,
                 },
@@ -4144,6 +4150,25 @@ pub(crate) mod tests {
         assert!(a.grid.lock < 0.1, "lock {}", a.grid.lock);
         // The clock runs on.
         assert!(a.grid.bars > beats);
+    }
+
+    #[test]
+    fn a_hitch_and_a_silence_tell_on_the_count_held() {
+        let tap = Tap::new();
+        let mut a = Analysis::new();
+        feed(&tap, &mut a, 12.0, |t| 0.6 * backbeat(t, 120.0));
+        assert!(a.grid.in_step(), "hold {}", a.grid.hold);
+        // A hitch, which some of the music went by in: held less firmly.
+        let held = a.grid.hold;
+        tap.push_interleaved(&vec![0.0; 24_000], 1);
+        a.update(Some(&tap), 1.0 / 60.0);
+        assert!(a.grid.hold < 0.95 * held, "{} after {held}", a.grid.hold);
+        // And a silence lets go of it.
+        for _ in 0..70 {
+            a.update(None, 1.0 / 60.0);
+        }
+        assert!(!a.grid.in_step(), "hold {}", a.grid.hold);
+        assert!(a.grid.hold < 0.01, "hold {}", a.grid.hold);
     }
 
     /// The demo track's chords, every two bars: Am9, Fmaj9, Cmaj7, Gadd9,
