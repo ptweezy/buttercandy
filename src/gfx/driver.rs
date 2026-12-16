@@ -21,7 +21,10 @@ pub const PARAMS: usize = 10;
 pub trait Driver {
     /// Advance by `dt` seconds of the music in `analysis`. Called once for
     /// every frame the preset is drawn in, and not otherwise: a preset that
-    /// is not on screen stands still (unless its driver `listens`).
+    /// is not on screen stands still (unless its driver `listens`). The
+    /// headless renderer's `--warm` calls it for the frames it skips before
+    /// its capture too, as if the preset were drawn in them, and `resend`
+    /// after each, since nothing was.
     fn update(&mut self, analysis: &Analysis, dt: f32);
 
     /// Whether the driver hears the music while its preset is off screen as
@@ -46,6 +49,14 @@ pub trait Driver {
     /// Take a different path from the one every run starts on. The windowed
     /// app calls this once; headless runs do not, so they repeat exactly.
     fn shuffle(&mut self, _seed: u64) {}
+
+    /// The driver's own numbers, by name, for the headless renderer's
+    /// `--trace` to write beside what the ear believes: what it made of the
+    /// music by this frame. The same names every frame, in the same order.
+    /// None, unless a driver has something worth following.
+    fn trace(&self) -> Vec<(&'static str, f32)> {
+        Vec::new()
+    }
 }
 
 /// The driver of the preset called `id`, if it has one.

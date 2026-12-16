@@ -345,6 +345,13 @@ impl DemoSynth {
         self.sr as u32
     }
 
+    /// How long one pass through the track's sections takes, its intro and
+    /// the ones that repeat after it, in seconds.
+    pub fn pass() -> f64 {
+        let bars: u32 = SECTIONS.iter().map(|s| s.bars).sum();
+        bars as f64 * 4.0 * 60.0 / BPM as f64
+    }
+
     #[inline]
     fn noise(&mut self) -> f32 {
         let mut x = self.rng;

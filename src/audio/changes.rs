@@ -39,6 +39,7 @@ use std::path::PathBuf;
 
 use super::analysis::Analysis;
 use super::band::{RATE, Rng};
+use super::capture;
 use super::player;
 use super::real::{self, each};
 use super::ring::Tap;
@@ -366,7 +367,6 @@ pub(super) struct Mixed {
 
 /// When the analyzer tells of a song, hearing `audio` as the app would.
 pub(super) fn tells(audio: &[f32]) -> (Vec<f64>, Vec<f64>) {
-    let tap = Tap::new();
     // (As the app hears: the mind tells of songs, and the grid where the
     // tempo and the sound change. `BUTTERCANDY_MIND=0` hears without the
     // mind, by the grid's own rules alone, `BUTTERCANDY_MIND=both` by the
@@ -381,10 +381,9 @@ pub(super) fn tells(audio: &[f32]) -> (Vec<f64>, Vec<f64>) {
     let mut songs = a.form.songs;
     let (mut out, mut beats) = (Vec::new(), Vec::new());
     let mut count = a.grid.beats();
-    for (i, chunk) in audio.chunks(2 * RATE as usize / 100).enumerate() {
-        tap.push_interleaved(chunk, 2);
-        a.update(Some(&tap), 0.01);
-        let t = (i + 1) as f64 * 0.01;
+    // (After each update, `t` seconds into the music and `step` after the
+    // one before.)
+    let mut look = |a: &mut Analysis, t: f64, step: f64| {
         if a.form.songs > songs {
             songs = a.form.songs;
             out.push(t);
@@ -394,9 +393,26 @@ pub(super) fn tells(audio: &[f32]) -> (Vec<f64>, Vec<f64>) {
         let now = a.grid.beats();
         if now.floor() > count.floor() {
             let f = (now.floor() - count) / (now - count).max(1e-9);
-            beats.push(t - 0.01 + 0.01 * f);
+            beats.push(t - step + step * f);
         }
         count = now;
+    };
+    // (Through the capture condition `BUTTERCANDY_CAPTURE` names, if it
+    // names one: `t` is then how far into the music the analyzer has been
+    // given.)
+    if let Some(c) = capture::from_env() {
+        let mut before = 0.0;
+        capture::hand_over(&c, audio, RATE, &mut a, 100.0, |a, t| {
+            look(a, t, t - before);
+            before = t;
+        });
+    } else {
+        let tap = Tap::new();
+        for (i, chunk) in audio.chunks(2 * RATE as usize / 100).enumerate() {
+            tap.push_interleaved(chunk, 2);
+            a.update(Some(&tap), 0.01);
+            look(&mut a, (i + 1) as f64 * 0.01, 0.01);
+        }
     }
     (out, beats)
 }

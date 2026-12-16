@@ -107,7 +107,10 @@ impl Looker {
         self.bands = (0..BANDS)
             .map(|b| {
                 let (from, peak, to) = (edge(b), edge(b + 1), edge(b + 2));
-                let first = (from.ceil() as usize).max(1);
+                // (A slow device's spectrum, such as a headset's microphone
+                // at 16 kHz, ends below the top bands: those have no bins,
+                // and read as silent.)
+                let first = (from.ceil() as usize).clamp(1, bins);
                 let weights: Vec<f32> = (first..bins)
                     .map(|k| k as f32)
                     .take_while(|&k| k < to)
@@ -202,6 +205,10 @@ impl Default for Looker {
 
 #[cfg(test)]
 mod tests {
+    use super::super::analysis::Analysis;
+    use super::super::band;
+    use super::super::resample::Resampler;
+    use super::super::ring::Tap;
     use super::*;
 
     fn heard<'a>(mags: &'a [f32], classes: &'a [f32; 12], flux: &'a [f32; 5]) -> Heard<'a> {
@@ -267,6 +274,87 @@ mod tests {
                 a[band],
                 b[band]
             );
+        }
+    }
+
+    #[test]
+    fn a_slow_device_is_heard() {
+        // A song as devices of every low rate would hand it over: a
+        // Bluetooth headset's microphone runs at 8, 16 or 24 kHz.
+        let mut song = band::song("house").audio;
+        song.truncate(2 * 3 * band::RATE as usize);
+        for rate in [8_000, 11_025, 12_000, 16_000, 22_050, 24_000, 32_000] {
+            let mut music = Vec::new();
+            Resampler::new(band::RATE, rate).process(&song, &mut music);
+            let tap = Tap::new();
+            tap.set_rate(rate);
+            let mut a = Analysis::new();
+            a.looks = Some(Vec::new());
+            for piece in music.chunks(2 * rate as usize / 100) {
+                tap.push_interleaved(piece, 2);
+                a.update(Some(&tap), 0.01);
+            }
+            let looks = a.looks.take().unwrap();
+            assert!(looks.len() > 2 * A_SECOND, "{rate} Hz: {} looks", looks.len());
+            assert!(looks.iter().flatten().all(|v| v.is_finite()), "{rate} Hz");
+            // A band wholly above the device's spectrum reads as silent;
+            // one wholly inside it is heard.
+            let half = rate as f32 / 2.0;
+            let edge = |i: usize| {
+                let (lo, hi) = (mel(SPAN_HZ.0), mel(SPAN_HZ.1));
+                hz(lo + (hi - lo) * i as f32 / (BANDS + 1) as f32)
+            };
+            for band in 0..BANDS {
+                let loudest = looks.iter().map(|look| look[band]).fold(0.0, f32::max);
+                if edge(band) >= half {
+                    assert_eq!(loudest, 0.0, "{rate} Hz, band {band}");
+                } else if edge(band + 2) < 0.9 * half {
+                    assert!(loudest > 0.0, "{rate} Hz, band {band}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn at_the_usual_rates_the_bands_lie_as_they_did() {
+        // As they were laid out when no spectrum was thought to end below
+        // them: at 44.1 and 48 kHz, to the bit.
+        for rate in [44_100.0f32, 48_000.0] {
+            let (bins, bin_hz) = (2048usize, rate / 4096.0);
+            let (lo, hi) = (mel(SPAN_HZ.0), mel(SPAN_HZ.1));
+            let edge = |i: usize| hz(lo + (hi - lo) * i as f32 / (BANDS + 1) as f32) / bin_hz;
+            let before = |b: usize| -> (usize, Vec<f32>) {
+                let (from, peak, to) = (edge(b), edge(b + 1), edge(b + 2));
+                let first = (from.ceil() as usize).clamp(1, bins);
+                let weights: Vec<f32> = (first..bins)
+                    .map(|k| k as f32)
+                    .take_while(|&k| k < to)
+                    .map(|k| {
+                        if k <= peak {
+                            (k - from) / (peak - from)
+                        } else {
+                            (to - k) / (to - peak)
+                        }
+                    })
+                    .collect();
+                let all: f32 = weights.iter().sum();
+                (
+                    first,
+                    weights
+                        .iter()
+                        .map(|w| w * (0.5 * (to - from)) / all.max(1e-6))
+                        .collect(),
+                )
+            };
+            let mut looker = Looker::new();
+            looker.lay_out(bins, bin_hz);
+            assert_eq!(looker.bands.len(), BANDS);
+            for (band, now) in looker.bands.iter().enumerate() {
+                let then = before(band);
+                let bits = |w: &[f32]| w.iter().map(|w| w.to_bits()).collect::<Vec<_>>();
+                assert!(!now.1.is_empty(), "{rate} Hz, band {band}");
+                assert_eq!((now.0, bits(&now.1)), (then.0, bits(&then.1)), "{rate} Hz, band {band}");
+            }
         }
     }
 

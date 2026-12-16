@@ -50,6 +50,7 @@ fn condition(set: &str, vars: impl Iterator<Item = (String, String)>) -> String 
 /// table `BUTTERCANDY_SCORES` names (if it names one). The value is kept
 /// whole, not rounded as it is printed.
 pub fn row(test: &str, set: &str, name: &str, value: f64) {
+    super::capture::refuse_unheard();
     let Some(path) = std::env::var_os("BUTTERCANDY_SCORES") else {
         return;
     };

@@ -2292,6 +2292,7 @@ impl Analysis {
                 said: self.said,
                 said_for: self.said_for,
                 form: self.form_said,
+                missed: false,
             });
         }
         let hits = std::array::from_fn(|v| voices[v].count > counted[v]);

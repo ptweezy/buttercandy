@@ -16,6 +16,12 @@
 //! folder with its parts beside it), and `BUTTERCANDY_RATE=<hertz>` hears
 //! them at that sample rate (48000 if not given).
 //!
+//! Where `BUTTERCANDY_CAPTURE` names a capture condition (capture.rs), the
+//! songs are heard through it, and a file `CAPTURE` in the folder says so:
+//! no others are ever written among them. With `draw`, each song is heard
+//! through a room, a speaker and a microphone drawn for it alone, as
+//! `DRAWN.tsv` says beside them (a line for each song, in no order).
+//!
 //! `write_sound`, told the same two folders, writes each song out as the
 //! app decodes it (a `.wav` at 44100 hertz, in stereo), for the outside
 //! nets that mark a song's beats, chords and players (`teach/README.md`):
@@ -30,6 +36,7 @@ use std::path::{Path, PathBuf};
 
 use super::analysis::Analysis;
 use super::band::Rng;
+use super::capture;
 use super::changes::{self, How};
 use super::drums;
 use super::looks::{A_SECOND, Look, WIDTH};
@@ -41,12 +48,17 @@ use super::ring::Tap;
 const SOUNDS: [&str; 9] = ["mp3", "flac", "m4a", "aac", "ogg", "opus", "wav", "aiff", "aif"];
 
 /// Every look of a piece of music (stereo, at `rate`), as the app would
-/// take them.
+/// take them: through the capture condition `BUTTERCANDY_CAPTURE` names, or
+/// with `draw` through one drawn for the piece, if it names one.
 pub fn looks_of(audio: &[f32], rate: u32) -> Vec<Look> {
-    let tap = Tap::new();
-    tap.set_rate(rate);
     let mut a = Analysis::new();
     a.looks = Some(Vec::new());
+    if let Some(c) = capture::for_teaching(audio) {
+        capture::hand_over(&c, audio, rate, &mut a, 100.0, |_, _| {});
+        return a.looks.take().unwrap_or_default();
+    }
+    let tap = Tap::new();
+    tap.set_rate(rate);
     for chunk in audio.chunks(2 * rate as usize / 100) {
         tap.push_interleaved(chunk, 2);
         a.update(Some(&tap), 0.01);
@@ -108,6 +120,33 @@ fn sounds(dir: &Path, under: &Path, only: Option<&str>, found: &mut Vec<PathBuf>
     }
 }
 
+/// Refuses to write looks into `to` unless it holds looks heard as they are
+/// asked for now. Heard through a capture condition (`BUTTERCANDY_CAPTURE`,
+/// `draw` among them), the folder is stamped with it in a file `CAPTURE`
+/// (one with no stamp must be new or empty); heard with none, it must have
+/// no stamp. So looks heard otherwise are never mixed in with these, nor
+/// written over them.
+fn stamped(to: &Path) {
+    let file = to.join("CAPTURE");
+    match (capture::kept_as(), std::fs::read(&file).ok()) {
+        (None, None) => {}
+        (None, Some(_)) => panic!("{} holds looks heard through a capture condition", to.display()),
+        (Some((_, stamp)), Some(have)) => {
+            assert!(
+                have == stamp,
+                "{} holds looks heard through another condition",
+                to.display()
+            );
+        }
+        (Some((_, stamp)), None) => {
+            let empty = std::fs::read_dir(to).map_or(true, |mut entries| entries.next().is_none());
+            assert!(empty, "{} holds looks heard with no capture condition", to.display());
+            std::fs::create_dir_all(to).unwrap_or_else(|e| panic!("{}: {e}", to.display()));
+            std::fs::write(&file, stamp).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+        }
+    }
+}
+
 fn folder(name: &str) -> PathBuf {
     let given = std::env::var(name).unwrap_or_else(|_| panic!("{name} names no folder"));
     match given.strip_prefix("~/") {
@@ -125,6 +164,7 @@ fn write_looks() {
         .ok()
         .and_then(|r| r.parse().ok())
         .unwrap_or(48_000);
+    stamped(&to);
     let mut found = Vec::new();
     sounds(&from, Path::new(""), only.as_deref(), &mut found);
     let out = |song: &Path| {
@@ -140,12 +180,25 @@ fn write_looks() {
         found.len()
     );
     let done = std::sync::atomic::AtomicUsize::new(0);
+    // (Where each song draws a condition of its own, which one is kept
+    // beside the looks: a line each, before the song's looks are there.)
+    let drawn = std::sync::Mutex::new(to.join("DRAWN.tsv"));
     let results = each(&found, |song| -> Result<f64, String> {
         let audio = player::decode(&from.join(song), rate)?;
         let looks = looks_of(&audio, rate);
         let path = out(song);
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        if let Some(c) = capture::for_teaching(&audio).filter(|c| c.salt == capture::TEACH_SALT) {
+            let line = format!("{}\t{}\t{c:?}\n", song.display(), c.name);
+            let file = drawn.lock().unwrap();
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&*file)
+                .and_then(|mut file| std::io::Write::write_all(&mut file, line.as_bytes()))
+                .map_err(|e| e.to_string())?;
         }
         // (Written whole or not at all: under another name first.)
         let unfinished = path.with_extension("part");
@@ -174,7 +227,7 @@ fn write_looks() {
 
 /// A `.wav` file's bytes: `audio` (stereo, at `rate`) as sixteen-bit
 /// samples.
-fn wav_written(audio: &[f32], rate: u32) -> Vec<u8> {
+pub fn wav_written(audio: &[f32], rate: u32) -> Vec<u8> {
     let data = (audio.len() * 2) as u32;
     let mut bytes = Vec::with_capacity(44 + data as usize);
     bytes.extend_from_slice(b"RIFF");
