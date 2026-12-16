@@ -366,6 +366,13 @@ pub struct Mind {
     sure_for: u32,
     /// (Rows of numbers to work in.)
     work: [Vec<f32>; 7],
+    /// (For a test that tells of songs itself, where it knows they begin:
+    /// the mind then tells of none. And how many times it has thought, for
+    /// a test to see when it has.)
+    #[cfg(test)]
+    pub deaf: bool,
+    #[cfg(test)]
+    pub thoughts: usize,
 }
 
 impl Mind {
@@ -394,6 +401,10 @@ impl Mind {
             told: f32::MAX,
             sure_for: 0,
             work: Default::default(),
+            #[cfg(test)]
+            deaf: false,
+            #[cfg(test)]
+            thoughts: 0,
         }
     }
 
@@ -463,6 +474,10 @@ impl Mind {
         let sure = self.answers[answer::ANOTHER];
         let sounds = look[..BANDS].iter().sum::<f32>() > SILENT;
         self.sure_for = if sure >= needed && sounds { self.sure_for + 1 } else { 0 };
+        #[cfg(test)]
+        if self.deaf {
+            return false;
+        }
         if self.armed && self.sure_for >= hold && self.told >= APART {
             (self.armed, self.told) = (false, 0.0);
             return true;
@@ -508,6 +523,10 @@ impl Mind {
 
     /// Make the answers anew from the last `CHUNK` looks.
     fn think(&mut self) {
+        #[cfg(test)]
+        {
+            self.thoughts += 1;
+        }
         let [spec, rest, a, b, gates, kept, new] = &mut self.work;
         // The chunk as the net is shown it: oldest look first.
         let looks = (0..CHUNK).map(|i| &self.looks[(self.seen + i) % CHUNK]);

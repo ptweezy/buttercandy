@@ -1501,6 +1501,27 @@ impl Analysis {
         self
     }
 
+    /// With a mind that tells of no song, nor the grid where the tempo and
+    /// the sound change: for a test that tells of songs itself, where it
+    /// knows they begin (`tell_another_song`; changes.rs).
+    #[cfg(test)]
+    pub fn told_by_the_test(self) -> Self {
+        let mut a = self.mindful().telling_alone();
+        if let Some(mind) = &mut a.mind {
+            mind.deaf = true;
+        }
+        a
+    }
+
+    /// Another song began `_ago` seconds back: the word taken as the mind's
+    /// is (the song is heard from the tell).
+    #[cfg(test)]
+    pub fn tell_another_song(&mut self, _ago: f32) {
+        if self.by_ear && self.same_for <= 0.0 {
+            self.grid.another_song();
+        }
+    }
+
     /// What the mind makes of the song, where this analyzer has one.
     pub fn mind(&self) -> Option<&Mind> {
         self.mind.as_ref()
