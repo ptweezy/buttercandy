@@ -598,22 +598,17 @@ fn paced(total: usize, fps: Option<f32>) -> impl Iterator<Item = Paced> {
     })
 }
 
-/// What `a` shows at `t`, as judge.rs keeps it.
+/// What `a` shows at `t`, as judge.rs keeps it: as much of it as is scored
+/// here.
 fn frame(t: f64, a: &Analysis) -> judge::Frame {
     judge::Frame {
         t,
-        tempo: a.grid.tempo,
-        lock: a.grid.lock,
         beats: a.grid.beats(),
         first: a.grid.first(),
         meter: a.grid.meter(),
-        chord: (a.chords.chord.root, a.chords.chord.minor),
-        key: (a.chords.key.root, a.chords.key.minor),
-        part: a.form.part,
-        drops: a.form.drops,
-        build: a.form.build,
         kind: a.form.kind,
         kind_sure: a.form.kind_sure,
+        ..Default::default()
     }
 }
 
@@ -919,43 +914,70 @@ struct Piece {
 }
 
 /// The recordings of a set that are heard here (every other one, as in
-/// real.rs).
-fn set(name: &str, held: usize) -> Vec<Piece> {
-    let read = |path: &PathBuf| std::fs::read_to_string(path).unwrap_or_default();
-    // (A beat to a line, its time the first number on it and which beat of
-    // its bar it is the next.)
-    let piece = |name: String, path: PathBuf, beats: &PathBuf, sections: Vec<(f64, String)>| {
-        let marked: Vec<(f64, usize)> = read(beats)
+/// real.rs): each one's name, where it is, and its marked beats.
+pub(super) fn set(name: &str, held: usize) -> Vec<(String, PathBuf, Vec<f64>)> {
+    // (A beat to a line, its time the first number on it.)
+    let beats = |marks: &PathBuf| -> Vec<f64> {
+        std::fs::read_to_string(marks)
+            .unwrap_or_default()
             .lines()
-            .filter_map(|line| {
-                let mut words = line.split([';', ',', ' ', '\t']).filter(|w| !w.is_empty());
-                let at: f64 = words.next()?.parse().ok()?;
-                Some((at, words.next().and_then(|w| w.parse().ok()).unwrap_or(0)))
-            })
-            .collect();
-        Piece {
-            name,
-            path,
-            beats: marked.iter().map(|m| m.0).collect(),
-            counts: marked.iter().map(|m| m.1).collect(),
-            meter: marked.iter().map(|m| m.1).max().unwrap_or(0),
-            sections,
-        }
+            .filter_map(|line| line.split([';', ',', ' ', '\t']).find(|w| !w.is_empty())?.parse().ok())
+            .collect()
     };
-    let all: Vec<Piece> = match name {
+    let all: Vec<(String, PathBuf, Vec<f64>)> = match name {
         "rwc-p" => real::rwc()
             .into_iter()
-            .map(|(name, audio, marks)| piece(name, audio, &marks[0], real::marked_sections(&read(&marks[1]))))
+            .map(|(name, audio, marks)| (name, audio, beats(&marks[0])))
             .collect(),
         _ => real::ballroom()
             .into_iter()
-            .map(|(_, name, audio, marks)| piece(name, audio, &marks, Vec::new()))
+            .map(|(_, name, audio, marks)| (name, audio, beats(&marks)))
             .collect(),
     };
     all.into_iter()
         .enumerate()
         .filter(|(i, _)| i % 2 == held)
         .map(|(_, piece)| piece)
+        .collect()
+}
+
+/// The same recordings, with all that is marked of each.
+fn pieces(name: &str, held: usize) -> Vec<Piece> {
+    let read = |path: &PathBuf| std::fs::read_to_string(path).unwrap_or_default();
+    // (Where the beats of each are marked, and its sections.)
+    let marks: Vec<(PathBuf, Option<PathBuf>)> = match name {
+        "rwc-p" => real::rwc()
+            .into_iter()
+            .map(|(_, _, [beats, sections, _])| (beats, Some(sections)))
+            .collect(),
+        _ => real::ballroom()
+            .into_iter()
+            .map(|(_, _, _, beats)| (beats, None))
+            .collect(),
+    };
+    set(name, held)
+        .into_iter()
+        .zip(marks.into_iter().skip(held).step_by(2))
+        .map(|((name, path, beats), (marks, sections))| {
+            // (Which beat of its bar each is comes after its time.)
+            let counts: Vec<usize> = read(&marks)
+                .lines()
+                .filter_map(|line| {
+                    let mut words = line.split([';', ',', ' ', '\t']).filter(|w| !w.is_empty());
+                    words.next()?.parse::<f64>().ok()?;
+                    Some(words.next().and_then(|w| w.parse().ok()).unwrap_or(0))
+                })
+                .collect();
+            assert_eq!(counts.len(), beats.len(), "{name}");
+            Piece {
+                name,
+                path,
+                beats,
+                meter: counts.iter().copied().max().unwrap_or(0),
+                counts,
+                sections: sections.map_or(Vec::new(), |path| real::marked_sections(&read(&path))),
+            }
+        })
         .collect()
 }
 
@@ -1000,7 +1022,7 @@ fn song_changes() {
             .copied()
             .filter(|how| kinds.is_empty() || kinds.split(',').any(|k| k == how.name().replace(' ', "-")))
             .collect();
-        let pieces = set(name, held);
+        let pieces = pieces(name, held);
         let n = pieces.len();
         if n < 4 {
             continue;
@@ -1381,18 +1403,9 @@ fn the_test_tells_of_songs_as_asked() {
 fn still(t: f64, beats: f64) -> judge::Frame {
     judge::Frame {
         t,
-        tempo: 120.0,
-        lock: 1.0,
         beats,
-        first: 0,
         meter: 4,
-        chord: (0, false),
-        key: (0, false),
-        part: 0,
-        drops: 0.0,
-        build: 0.0,
-        kind: 0,
-        kind_sure: 0.0,
+        ..Default::default()
     }
 }
 
