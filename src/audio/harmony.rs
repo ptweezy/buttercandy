@@ -80,6 +80,10 @@ const KEYS_BY_SONG: bool = false;
 /// How sure of a song's key the app has to be for it to be known: the key
 /// a change is told from, within the song and when the next one begins.
 const KNOWN: f32 = 0.3;
+/// How far back the notes a key is found in are remembered (seconds), and
+/// how much better than the key told another has to fit them to lead it.
+const MEMORY: f32 = 20.0;
+const LEAD: f32 = 0.03;
 /// After a song that began with no silence before it, how long the harmony
 /// net's word on the key takes to count in full (seconds): it hears the
 /// last 25 seconds, so for a while it still hears the song before.
@@ -168,10 +172,14 @@ pub struct Harmony {
 /// or so, each key's fit to it, a rival key with how long it has fit better
 /// than the one told and since when (by the harmony's clock), the key told
 /// with how sure, and whether one has been known since the track began.
+/// Where one was known when the track began again, it `stands` until one is
+/// known again; `heard` is how long there has been a tune since (seconds).
 struct KeyTrack {
     key: Chord,
     sure: f32,
     known: bool,
+    stands: bool,
+    heard: f32,
     long: [f32; 12],
     keys: [f32; 24],
     rival: (usize, f32),
@@ -420,6 +428,8 @@ impl KeyTrack {
             key: Chord::default(),
             sure: 0.0,
             known: false,
+            stands: false,
+            heard: 0.0,
             long: [0.0; 12],
             keys: [0.0; 24],
             rival: (0, 0.0),
@@ -430,7 +440,8 @@ impl KeyTrack {
     /// As if no music had been heard: the key told stays, unsure, until
     /// another is.
     fn begin_again(&mut self) {
-        (self.sure, self.known) = (0.0, false);
+        self.stands |= self.known;
+        (self.sure, self.known, self.heard) = (0.0, false, 0.0);
         self.long = [0.0; 12];
         self.keys = [0.0; 24];
         self.rival = (0, 0.0);
@@ -450,7 +461,7 @@ impl KeyTrack {
         clock: f32,
     ) -> Option<KeyChange> {
         let mut change = None;
-        let pull = 1.0 - (-dt * tuned / 20.0).exp();
+        let pull = 1.0 - (-dt * tuned / MEMORY).exp();
         for (l, &c) in self.long.iter_mut().zip(chroma) {
             *l += (c - *l) * pull;
         }
@@ -466,7 +477,17 @@ impl KeyTrack {
             let best = (0..24)
                 .max_by(|&a, &b| self.keys[a].total_cmp(&self.keys[b]))
                 .unwrap_or(now);
-            if best != now && self.keys[best] > self.keys[now] + 0.03 {
+            // How far a key has to lead. While one known before stands, a
+            // lead counts only as far as there has been music to hear it
+            // in: the first chords of a song fit several keys near to each
+            // other about as well, and only a far one clearly better.
+            self.heard += dt * tuned;
+            let lead = if self.stands {
+                LEAD / (1.0 - (-self.heard / MEMORY).exp())
+            } else {
+                LEAD
+            };
+            if best != now && self.keys[best] > self.keys[now] + lead {
                 if self.rival.0 != best {
                     self.rival = (best, 0.0);
                 }
@@ -492,7 +513,9 @@ impl KeyTrack {
             }
             let clear = smoothstep(0.5, 0.85, self.keys[self.key.index()]) * smoothstep(0.02, 0.1, mean);
             self.sure += (clear - self.sure) * (1.0 - (-dt / 2.0).exp());
-            self.known |= self.sure >= KNOWN;
+            if self.sure >= KNOWN {
+                (self.known, self.stands) = (true, false);
+            }
         }
         change
     }
@@ -679,6 +702,26 @@ mod tests {
         assert_eq!((h.key_before, h.key_step), (Some(c), 0));
         // The key followed through all the music has not moved yet.
         assert_eq!(h.key, c, "{}", h.key.name());
+    }
+
+    #[test]
+    fn a_few_chords_do_not_unseat_a_known_key() {
+        let mut h = Harmony::new();
+        progression(&mut h, 0, 8);
+        let key = h.song_key;
+        // A break is taken for a new song, and the same one goes on from
+        // another chord: F, G, A minor and E minor, two seconds each.
+        h.begin_song(false);
+        for notes in [[5, 9, 0], [7, 11, 2], [9, 0, 4], [4, 7, 11]] {
+            let chord = chroma(&[(notes[0], 1.0), (notes[1], 0.8), (notes[2], 0.9)]);
+            for _ in 0..120 {
+                h.update(&chord, 0.8, 0.0, 0.0, 1.0 / 60.0, true);
+                assert_eq!(h.song_key, key, "{}", h.song_key.name());
+            }
+        }
+        // And it is known again after a while, with no change of key told.
+        progression(&mut h, 0, 2);
+        assert!(h.song_key == key && h.song_key_sure > KNOWN && h.key_before.is_none());
     }
 
     #[test]
