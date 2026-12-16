@@ -418,6 +418,9 @@ pub(super) fn replay(told: &[Told]) -> (Vec<judge::Frame>, Grid) {
                 build: form.build,
                 kind: form.kind,
                 kind_sure: form.kind_sure,
+                hold: grid.lock,
+                bar_sure: 0.0,
+                led: grid.led(),
             }
         })
         .collect();
@@ -704,6 +707,9 @@ fn early_bars_of_a_right_count() {
                     build: 0.0,
                     kind: 0,
                     kind_sure: 0.0,
+                    hold: 1.0,
+                    bar_sure: 0.0,
+                    led: false,
                 }
             })
             .collect();
@@ -3143,6 +3149,9 @@ fn yardstick_parts() {
                         build: 0.0,
                         kind: 0,
                         kind_sure: 0.0,
+                        hold: 0.0,
+                        bar_sure: 0.0,
+                        led: false,
                     }
                 })
                 .collect()

@@ -39,6 +39,13 @@ pub struct Frame {
     /// The kind of part shown (form.rs `KIND`), and how sure of it.
     pub kind: usize,
     pub kind_sure: f32,
+    /// How sure the grid is that the count shown keeps step with the music
+    /// (as yet its lock), and that the bar's first beat shown is the
+    /// music's (as yet none); and whether the count shown is the pulse
+    /// net's.
+    pub hold: f32,
+    pub bar_sure: f32,
+    pub led: bool,
 }
 
 /// What the analyzer made of a song.
@@ -156,6 +163,9 @@ pub fn listen(track: &Track, fps: f32) -> Heard {
             build: a.form.build,
             kind: a.form.kind,
             kind_sure: a.form.kind_sure,
+            hold: a.grid.lock,
+            bar_sure: 0.0,
+            led: a.grid.led(),
         });
         super::trials::band_frame(&mut heard.trials, t, a);
     });

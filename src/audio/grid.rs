@@ -602,6 +602,12 @@ pub struct Grid {
     begun: u32,
     #[cfg(test)]
     pub song_log: Vec<f64>,
+    /// Why the grid began again or lost its hold, and when (see `Cause`);
+    /// and what the last look made of the beat (see `Inside::looked`).
+    #[cfg(test)]
+    pub causes: Vec<(f64, Cause)>,
+    #[cfg(test)]
+    looked: [f32; 3],
     /// How loud each band was at each sample; and the firmest the clock's
     /// hold has been lately.
     levels: Vec<[f32; 5]>,
@@ -848,6 +854,10 @@ impl Grid {
             begun: 0,
             #[cfg(test)]
             song_log: Vec::new(),
+            #[cfg(test)]
+            causes: Vec::new(),
+            #[cfg(test)]
+            looked: [0.0; 3],
             levels: vec![[0.0; 5]; SPAN],
             level: [0.0; 5],
             firm: 0.0,
@@ -1307,6 +1317,15 @@ impl Grid {
         #[cfg(test)]
         {
             self.begun += 1;
+            // (What it keeps says why: nothing after a silence, a moment
+            // where the mind told of a song, a few seconds where the music
+            // went on at another tempo.)
+            let why = match keep {
+                0 => Cause::Silence,
+                SINCE => Cause::Mind,
+                _ => Cause::Tempo,
+            };
+            self.causes.push((self.time, why));
         }
     }
 
@@ -1546,6 +1565,8 @@ impl Grid {
         let energy = o.iter().sum::<f32>() / n as f32;
         if energy < 1e-4 {
             self.sure *= 0.9;
+            #[cfg(test)]
+            self.causes.push((self.time, Cause::Faint));
             return;
         }
 
@@ -1695,6 +1716,18 @@ impl Grid {
             // has to earn its hold, and the bars counted at the old one say
             // nothing about it.
             if self.lag.abs_diff(best) * 25 > self.lag {
+                // (Twice or half the tempo is the same music counted
+                // another way; the first tempo of all is no jump.)
+                #[cfg(test)]
+                if self.lag > 0 {
+                    let octaves = (best as f32 / self.lag as f32).log2().abs();
+                    let why = if (octaves - 1.0).abs() < SIMPLY {
+                        Cause::Octave
+                    } else {
+                        Cause::Jump
+                    };
+                    self.causes.push((self.time, why));
+                }
                 self.sure *= 0.5;
                 self.wander = 0.25;
                 self.forget_bars();
@@ -1859,6 +1892,8 @@ impl Grid {
                 (phi, caught) = (near, comb[near]);
             } else {
                 self.elsewhere = 0.0;
+                #[cfg(test)]
+                self.causes.push((self.time, Cause::Moved));
             }
         } else {
             self.elsewhere = (self.elsewhere - EVERY).max(0.0);
@@ -1945,7 +1980,15 @@ impl Grid {
             |peak: f32, mean: f32, from: f32, to: f32| ((peak / mean.max(1e-9) - from) / (to - from)).clamp(0.0, 1.0);
         self.wander += (off.abs() as f32 - self.wander) * (1.0 - (-EVERY / 1.0).exp());
         let steady = 1.0 - ((self.wander - 0.03) / 0.09).clamp(0.0, 1.0);
-        let sure = (standout(stood, mean_salience, 1.3, 2.8) * standout(caught, mean_catch, 1.2, 2.2)).sqrt() * steady;
+        let (stands, catches) = (
+            standout(stood, mean_salience, 1.3, 2.8),
+            standout(caught, mean_catch, 1.2, 2.2),
+        );
+        #[cfg(test)]
+        {
+            self.looked = [stands, catches, steady];
+        }
+        let sure = (stands * catches).sqrt() * steady;
         self.sure += (sure - self.sure) * (1.0 - (-EVERY / 0.8).exp());
         // A clock that has no hold yet is moved most of the way at once; one
         // that has, a little at a time, so one odd beat does not throw it.
@@ -2065,4 +2108,70 @@ impl super::analysis::Analysis {
     /// it has been shown (`Analysis::follow`), with what is `known` of a
     /// file heard through before.
     pub(super) fn follow_grid(&mut self, _known: &Option<super::survey::Known>, _dt: f32) {}
+}
+
+/// Why the grid began again, or its hold fell at once (kept in
+/// `Grid::causes` with when, for the tests that ask why a reader let go).
+/// Where none of these comes shortly before a fall, the beat merely grew
+/// less plain.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cause {
+    /// The first sound after a silence of `LET_GO` or more.
+    Silence,
+    /// Another song, on the mind's word (`another_song`).
+    Mind,
+    /// The newest few seconds went at another tempo (whether or not a
+    /// song was told of: see `song_log`).
+    Tempo,
+    /// A jump to a tempo more than a few percent away, and not twice or
+    /// half the last.
+    Jump,
+    /// A jump to twice or half the last tempo.
+    Octave,
+    /// The beats were found elsewhere for long enough that the clock went
+    /// there.
+    Moved,
+    /// A look found no new sound to speak of.
+    Faint,
+}
+
+/// What a test may read of how the grid stands within.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Inside {
+    /// Whether the grid has hold (its own count is shown); whether the net
+    /// has set the bars of the count it leads; whether the grid has claimed
+    /// bars of its own; and whether the count shown has begun at all.
+    pub held: bool,
+    pub led_set: bool,
+    pub claimed: bool,
+    pub counting: bool,
+    /// The seconds a beat takes by the net's count (0 before it has said).
+    pub led_period: f64,
+    /// What the last look made of the beat, each 0..1: how far the tempo
+    /// stood out, how much more the comb caught at the beats than
+    /// elsewhere, and how steadily the beats fell where the clock had them.
+    /// The hold it aims at is `sqrt(stands * catches) * steady`.
+    pub looked: [f32; 3],
+}
+
+#[cfg(test)]
+impl Grid {
+    /// Whether the count shown is the pulse net's (it leads until the grid
+    /// has hold of the music).
+    pub fn led(&self) -> bool {
+        !self.held && self.lead.0 <= 1.0
+    }
+
+    pub fn inside(&self) -> Inside {
+        Inside {
+            held: self.held,
+            led_set: self.led_bars.set,
+            claimed: self.claimed,
+            counting: !self.led() || self.led_period > 0.0,
+            led_period: self.led_period,
+            looked: self.looked,
+        }
+    }
 }
