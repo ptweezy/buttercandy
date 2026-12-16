@@ -32,6 +32,7 @@
 //! there are to a second, and the sample rate the song was heard at (two
 //! f32); then the looks, each number an f32. All little-endian.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 
 use super::analysis::Analysis;
@@ -185,7 +186,10 @@ fn write_looks() {
     let drawn = std::sync::Mutex::new(to.join("DRAWN.tsv"));
     let results = each(&found, |song| -> Result<f64, String> {
         let audio = player::decode(&from.join(song), rate)?;
-        let looks = looks_of(&audio, rate);
+        // (One song in thousands that the analyzer falls over on is named
+        // with those that could not be read, and the others are heard.)
+        let looks = catch_unwind(AssertUnwindSafe(|| looks_of(&audio, rate)))
+            .map_err(|_| "the analyzer fell over on it".to_string())?;
         let path = out(song);
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
