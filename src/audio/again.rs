@@ -136,6 +136,11 @@ impl Analysis {
     /// to have its net's word again on the looks since.
     pub(super) fn begin_form_again(&mut self) {
         let Some(ago) = self.again.began else {
+            // (Told by other means: what the form net has yet to hear again
+            // of the song before is not of this one.)
+            if let Some(net) = &mut self.form_net {
+                net.behind = 0;
+            }
             return;
         };
         // (The form takes a word only where there is music.)
@@ -363,6 +368,66 @@ mod tests {
         assert!(played.a.form.song_for < 0.11);
     }
 
+    /// Once a song has been heard again, all that the grid weighs of the
+    /// pulse net's word on the beat is what a net that heard nothing but
+    /// that song says, each word where it was said; and of the music before
+    /// the song it has been told nothing. So no word on the song before is
+    /// left, nor any said while the last song was heard again.
+    #[test]
+    fn no_word_on_the_song_before_is_left_in_the_grid() {
+        let mut played = Played::new();
+        played.one(0.0, 14.0);
+        // (The second is told so soon that the grid goes by more of the
+        // music than that song has lasted.)
+        for (lasted, ago) in [(3.0, 2.96), (1.0, 0.96)] {
+            let second = lasted < 2.0;
+            let play = |played: &mut Played, from: f32, seconds: f32| {
+                if second {
+                    played.one(from, seconds);
+                } else {
+                    played.other(from, seconds);
+                }
+            };
+            play(&mut played, 0.0, lasted);
+            let first = played.looks().len() - (lasted * 20.0) as usize;
+            played.a.tell_another_song(ago);
+            let mut hops = 0;
+            while played.behind()[0] > 0 {
+                play(&mut played, lasted + hops as f32 * 0.005, 0.006);
+                hops += 1;
+                assert!(hops < 100, "still behind");
+            }
+            let mut net = Analysis::new().pulse.unwrap();
+            let heard = played.looks()[first..].iter();
+            let words: Vec<Said> = heard.map(|look| Said::of(net.hear(look))).collect();
+            let (weighed, period) = played.a.grid.words_weighed();
+            let (mut all, mut before) = (0.0, 0);
+            for &(ago, had) in &weighed {
+                // (A look ends every twentieth of a second, and its word
+                // stands until the next.)
+                let at = played.a.time - ago;
+                let ended = (at * 20.0 + 1e-4) as usize;
+                let since = (at - ended as f64 * 0.05).max(0.0) as f32;
+                let said = ended.checked_sub(first + 1).map(|look| &words[look]);
+                let should = said.map_or(0.0, |word| word.on_beat(since, period));
+                assert!(
+                    (had - should).abs() < 1e-3,
+                    "{ago:.3} s ago the grid had {had}, and the song alone says {should}"
+                );
+                all += should;
+                before += said.is_none() as usize;
+            }
+            // (There is something to weigh in it.)
+            assert!(all > 0.02 * weighed.len() as f32, "{all} in {}", weighed.len());
+            assert_eq!(before > 30, second, "{before} samples from before the song");
+            play(
+                &mut played,
+                lasted + hops as f32 * 0.005,
+                if second { 0.0 } else { 12.0 },
+            );
+        }
+    }
+
     /// A song that may not be told yet (`tell_allowed`) goes on growing
     /// older. Told at last, it is heard again from where it began by the
     /// mind's evidence, as far back as the looks are kept; and the form and
@@ -418,6 +483,27 @@ mod tests {
             let (said, shown, _) = says(&mut played.a);
             assert_eq!((said, shown), (heard[0].0, heard[1].1));
         }
+    }
+
+    /// A file put on just after a song was told, while that is still heard
+    /// again: the form net's words on that song are not taken for the file's.
+    #[test]
+    fn a_file_put_on_while_a_song_is_heard_again_begins_with_nothing() {
+        let mut played = Played::new();
+        played.one(0.0, 14.0);
+        played.other(0.0, 3.0);
+        played.a.tell_another_song(2.96);
+        played.other(3.0, 0.05);
+        assert!(played.behind()[1] > 0);
+        played.a.expect_song();
+        let mut at = 0.0;
+        while played.a.grid.songs() == 2 {
+            played.one(at, 0.006);
+            at += 0.005;
+            assert!(at < 0.2, "the file is not told");
+        }
+        assert_eq!(played.behind()[1], 0);
+        assert!(played.a.form.song_for < 0.02);
     }
 
     /// Where the evidence of a song rose before the silence it came after

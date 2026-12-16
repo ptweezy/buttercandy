@@ -533,6 +533,11 @@ impl Mind {
             return true;
         }
         if sure < 0.5 * needed {
+            // (Unsure again since it told of a song: what spoke for that
+            // one does not speak for the next.)
+            if !self.armed {
+                self.evidence = 0.0;
+            }
             self.armed = true;
         }
         false
@@ -893,6 +898,29 @@ mod tests {
             thoughts(&[(0.9, true), (0.9, false), (0.9, false), (0.97, true), (0.97, true)]),
             2.0 + BEFORE,
         );
+    }
+
+    /// And what spoke for the last song it told of does not speak for the
+    /// next, however long it stayed sure of that one: as where somebody
+    /// skips on after a few seconds of it.
+    #[test]
+    fn a_song_is_not_dated_by_the_evidence_of_the_last() {
+        let mut mind = Mind::new();
+        let mut told = |another: bool, seconds: usize| {
+            mind.certain(another);
+            let mut dated = None;
+            for _ in 0..seconds * A_SECOND {
+                if mind.see(&[0.01; WIDTH]) {
+                    dated = Some(mind.began());
+                }
+            }
+            dated
+        };
+        assert_eq!(told(false, 3), None);
+        // (Told of at the second thought of it.)
+        assert_eq!(told(true, 7), Some(0.5 + BEFORE));
+        assert_eq!(told(false, 2), None);
+        assert_eq!(told(true, 2), Some(0.5 + BEFORE));
     }
 
     /// How long the mind takes over a chunk (it is given one twice a

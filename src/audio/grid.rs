@@ -1681,6 +1681,19 @@ impl Grid {
         self.begun
     }
 
+    /// What the grid still weighs of the pulse net's word on the beat: how
+    /// near one it had the music at each sample the grid goes by, with how
+    /// many seconds ago that was taken; and the seconds a beat of the
+    /// grid's own count takes, by which the words are aged.
+    #[cfg(test)]
+    pub fn words_weighed(&self) -> (Vec<(f64, f32)>, f64) {
+        let words = (0..self.filled).map(|i| {
+            let ago = self.time - self.due + (i + 1) as f64 / RATE;
+            (ago, self.on_beat[(self.head + SPAN - 1 - i) % SPAN])
+        });
+        (words.collect(), self.period)
+    }
+
     /// How many times the music has sounded again after a silence that
     /// what follows is heard afresh after (`after_a_silence`).
     #[cfg(test)]
