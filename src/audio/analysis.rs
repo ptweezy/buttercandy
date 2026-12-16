@@ -1270,6 +1270,9 @@ pub struct Analysis {
     /// ago it was said to have begun).
     #[cfg(test)]
     songs_told: Vec<(f64, f32)>,
+    /// And every note they were handed: its pitch, how hard, and when.
+    #[cfg(test)]
+    notes_handed: Vec<(f32, f32, f64)>,
     pub(super) stale_for: f32,
     pub(super) last_written: u64,
     pub(super) hist_acc: f32,
@@ -1465,6 +1468,8 @@ impl Analysis {
             sounds_from: 0.0,
             #[cfg(test)]
             songs_told: Vec::new(),
+            #[cfg(test)]
+            notes_handed: Vec::new(),
             stale_for: 10.0,
             last_written: 0,
             hist_acc: 0.0,
@@ -2065,9 +2070,14 @@ impl Analysis {
             false
         });
         // (Each note confirmed in this hop, the first first, for the
-        // tune's shape: its pitch, as `note_pitch` has it, and when.)
-        for k in (0..confirmed.min(self.note_pitch.len())).rev() {
-            self.hear_note(self.note_pitch[k], self.time);
+        // tune's shape, which is heard beside the mind only.)
+        if self.mind.is_some() {
+            for k in (0..confirmed.min(self.note_pitch.len())).rev() {
+                let (pitch, hard) = (self.note_pitch[k], self.note.hits[k]);
+                #[cfg(test)]
+                self.notes_handed.push((pitch, hard, self.time));
+                self.hear_note(pitch, hard, self.time);
+            }
         }
 
         // ---- chroma: energy per pitch class ----------------------------------
@@ -3759,6 +3769,44 @@ pub(crate) mod tests {
                 );
             }
         }
+    }
+
+    /// The parts are handed each note once it is confirmed, where there is
+    /// a mind: its pitch as a MIDI note number, how hard it was, and when
+    /// that was. Where there is none, nothing: what is made of the tune is
+    /// not heard there.
+    #[test]
+    fn each_note_is_handed_on_where_there_is_a_mind() {
+        // (Every other note is struck half as hard.)
+        let struck = |t: f32| tune(t) * [1.0, 0.5][(t / 0.35) as usize % 2];
+        let hear = |mut a: Analysis| {
+            let tap = Tap::new();
+            a.reactivity = 1.0;
+            feed(&tap, &mut a, 0.35 * 2.0 * TUNE.len() as f32, struck);
+            a
+        };
+        let a = hear(Analysis::new());
+        assert!(a.note.count >= 20.0, "{} notes", a.note.count);
+        assert!(a.notes_handed.is_empty(), "{} handed on", a.notes_handed.len());
+        let a = hear(Analysis::new().mindful());
+        let notes = &a.notes_handed;
+        assert_eq!(notes.len() as f32, a.note.count);
+        assert!(notes.len() >= 20, "{} notes", notes.len());
+        let mut hard = [Vec::new(), Vec::new()];
+        for &(pitch, how, at) in notes {
+            // (Confirmed a few hundredths of a second after it sounds.)
+            let nth = (at as f32 / 0.35) as usize;
+            let after = at as f32 - nth as f32 * 0.35;
+            assert!((0.02..0.12).contains(&after), "told {after} s after it sounds");
+            let right = TUNE[nth % TUNE.len()];
+            assert!((pitch - right).abs() < 0.5, "{pitch} handed on, not {right}, at {at} s");
+            hard[nth % 2].push(how);
+        }
+        let [full, half] = hard.map(|how| how.iter().sum::<f32>() / how.len() as f32);
+        assert!(half < 0.9 * full, "{half} as hard as {full}");
+        // (As hard as the picture is told it was.)
+        let last: Vec<f32> = notes.iter().rev().take(4).map(|n| n.1).collect();
+        assert_eq!(last, a.note.hits);
     }
 
     #[test]
