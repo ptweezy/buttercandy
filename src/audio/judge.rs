@@ -98,7 +98,8 @@ pub fn play(track: &Track, fps: f32, known: bool, mut each: impl FnMut(f64, &Ana
             "music the app plays itself is not heard through a capture condition"
         );
         super::capture::hand_over(&c, audio, rate, &mut a, fps, |a, t| {
-            a.gather_sense();
+            // (Followed each frame, as below.)
+            a.follow(None);
             each(t, a);
         });
         return;
