@@ -248,12 +248,19 @@ fn cell(o: &Onsets) -> String {
 #[test]
 #[ignore = "a measurement, not a check; needs the recordings"]
 fn real_drums() {
-    let only = std::env::var("BUTTERCANDY_SETS").unwrap_or_default();
-    let every = std::env::var("BUTTERCANDY_EACH").is_ok();
     let fps: f32 = std::env::var("BUTTERCANDY_FPS")
         .ok()
         .and_then(|r| r.parse().ok())
         .unwrap_or(60.0);
+    drums_scored(|_, track| Some(judge::listen(track, fps)));
+}
+
+/// Each set's drums scored: the hits `hear` tells of each recording (none,
+/// if it has nothing to tell of it) against the hits marked in it. A line
+/// for each set, and with `BUTTERCANDY_EACH` one for each recording.
+fn drums_scored(hear: impl Fn(&Piece, &Track) -> Option<judge::Heard> + Sync) {
+    let only = std::env::var("BUTTERCANDY_SETS").unwrap_or_default();
+    let every = std::env::var("BUTTERCANDY_EACH").is_ok();
     println!(
         "for each drum, of its hits the share heard / of those heard the share that were hits (as %), F, then how long after a hit it is told and how far that varies (ms)"
     );
@@ -266,11 +273,20 @@ fn real_drums() {
             println!("{set}: not there (looked in {})", root().display());
             continue;
         }
-        let scores = each(&pieces, |piece| {
+        let scores: Vec<judge::Score> = each(&pieces, |piece| {
             let track = piece.track().unwrap_or_else(|e| panic!("{}: {e}", piece.name));
-            let heard = judge::listen(&track, fps);
-            judge::score(&track, &heard)
-        });
+            hear(piece, &track).map(|heard| judge::score(&track, &heard))
+        })
+        .into_iter()
+        .flatten()
+        .collect();
+        if scores.len() < pieces.len() {
+            println!(
+                "{set}: hits told of {} of its {} recordings",
+                scores.len(),
+                pieces.len()
+            );
+        }
         if every {
             for s in &scores {
                 println!(
@@ -2959,6 +2975,54 @@ fn yardstick_parts() {
     );
 }
 
+/// A yardstick for the drums: the hits the ADT_STR transcriber (Melucci,
+/// Merialdo and Akama, 2026; taught only on drums made up from MIDI files
+/// and one-shot samples, none of these recordings) found in the same
+/// recordings, kept under `_yardstick/drums-adt-str/answers` (no part of
+/// this program: for each recording a line for each hit, when in seconds
+/// and which drum), scored as `real_drums` scores this program's. Its kinds
+/// of hit are made our three as the marks' are (a ride or a tambourine is a
+/// hat, a side stick a snare, toms and crashes none of them), and a hand
+/// clap is a snare. Twice: by the transcriber as it is given out (`given`),
+/// and with each 2.56 s window it hears brought to full scale first, as its
+/// makers measure it (`leveled`). `BUTTERCANDY_YARDSTICK` names other
+/// answers kept there instead.
+#[test]
+#[ignore = "needs the recordings and the yardstick's hits; prints a table"]
+fn yardstick_drums() {
+    let dir = root().join("_yardstick/drums-adt-str/answers");
+    let ways = std::env::var("BUTTERCANDY_YARDSTICK").unwrap_or_else(|_| "given,leveled".to_owned());
+    for way in ways.split(',') {
+        println!("{way}:");
+        drums_scored(|piece, _| {
+            let path = dir.join(way).join(piece.set).join(format!("{}.hits", piece.name));
+            Some(kept_hits(&std::fs::read_to_string(path).ok()?))
+        });
+    }
+}
+
+/// Hits kept as text, a line for each: when (in seconds), and which of the
+/// voices (`judge::VOICES`) it is.
+fn kept_hits(text: &str) -> judge::Heard {
+    let mut hits: [Vec<f64>; 4] = Default::default();
+    for line in text.lines() {
+        let mut words = line.split_whitespace();
+        if let (Some(Ok(at)), Some(voice)) = (words.next().map(str::parse::<f64>), words.next())
+            && let Some(v) = judge::VOICES.iter().position(|name| *name == voice)
+        {
+            hits[v].push(at);
+        }
+    }
+    for h in &mut hits {
+        h.sort_by(f64::total_cmp);
+    }
+    judge::Heard {
+        hits,
+        pitches: Vec::new(),
+        frames: Vec::new(),
+    }
+}
+
 #[test]
 fn marked_hits_are_read() {
     let (beats, firsts, meter) = marked_beats("0.19 3\n0.85 1\n1.47 2\n\n2.08 3\n2.68 1\n");
@@ -2967,6 +3031,12 @@ fn marked_hits_are_read() {
     assert_eq!(between(event, "onsetSec"), Some("0.08585"));
     assert_eq!(between(event, "instrument"), Some("HH"));
     assert_eq!(between(event, "offsetSec"), None);
+    let kept = kept_hits("0.560 kick\n0.560 snare\n0.010 kick\n0.3 tom\nhere 1.0 hat\n1.2 hat\n");
+    assert_eq!(kept.hits[0], [0.01, 0.56]);
+    assert_eq!(
+        (kept.hits[1].len(), kept.hits[2].as_slice(), kept.hits[3].len()),
+        (1, &[1.2][..], 0)
+    );
     let all = each(&[1, 2, 3, 4, 5], |n| n * n);
     assert_eq!(all, [1, 4, 9, 16, 25]);
     let one = Onsets {

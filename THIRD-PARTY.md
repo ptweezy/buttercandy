@@ -394,10 +394,11 @@ are skipped where they are not on the machine. They are:
 
 To know how far the analyzer is from the best that is published, the same
 recordings are also given to other people's programs, and their answers
-scored as the analyzer's are (`yardstick` and `yardstick_parts` in
-`src/audio/real.rs`). They are kept beside the recordings, none of them or
-their weights is in this repository or in buttercandy, and those tests are
-skipped where their answers are not on the machine. They are:
+scored as the analyzer's are (`yardstick`, `yardstick_parts` and
+`yardstick_drums` in `src/audio/real.rs`). They are kept beside the
+recordings, none of them or their weights is in this repository or in
+buttercandy, and those tests are skipped where their answers are not on the
+machine. They are:
 
 - **Beat This!** (cited above) and **Beat This! Live**, the same makers'
   tracker that follows music as it plays (ISMIR 2026,
@@ -413,6 +414,9 @@ skipped where their answers are not on the machine. They are:
   model for polyphonic note transcription and multipitch estimation", IEEE
   International Conference on Acoustics, Speech and Signal Processing
   (ICASSP), Singapore (2022), for the notes that sound.
+- **ADT_STR**: P. Melucci, P. Merialdo and T. Akama, "Towards realistic
+  synthetic data for automatic drum transcription", arXiv:2601.09520
+  (2026), <https://github.com/pier-maker92/ADT_STR>, for the drums' hits.
 
 ## Libraries
 
