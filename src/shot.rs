@@ -5,9 +5,10 @@
 //! This is how the visuals and interface are checked without a human in the
 //! loop, and it doubles as a way to render wallpapers.
 //!
-//! The music is heard as the app hears the demo track unless `--hear` says
-//! otherwise: as it hears system audio (`live`), or a file (`file`). And
-//! `--trace` writes down what the ear believed as it went.
+//! The music is heard as the app hears the demo track (but for when a song
+//! is said to begin) unless `--hear` says otherwise: exactly as it hears the
+//! demo, a file, system audio or a microphone (`Hear`). And `--trace`
+//! writes down what the ear believed as it went.
 
 use std::io::Write;
 
@@ -19,10 +20,10 @@ use crate::audio::demo::DemoSynth;
 use crate::audio::ear::Ear;
 use crate::audio::mind::WHO;
 use crate::audio::ring::Tap;
-use crate::audio::survey::{Song, Surveyor};
+use crate::audio::survey::{Known, Song, Surveyor};
 use crate::gfx::Gpu;
 use crate::gfx::presets::{self, PRESETS};
-use crate::gfx::renderer::FRAME_FORMAT;
+use crate::gfx::renderer::{FRAME_FORMAT, Renderer};
 use crate::palette;
 use crate::settings::Settings;
 use crate::stage::Stage;
@@ -76,43 +77,83 @@ pub const VOICES: [&str; 5] = ["kick", "snare", "hats", "bass", "tune"];
 /// Space between and around the frames of a sheet, in pixels.
 const GUTTER: u32 = 6;
 
-/// How a shot hears the music (`--hear`).
+/// How a shot hears the music (`--hear`): as the app hears it from one of
+/// its sources, told each frame what the app would tell it (`app.rs`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hear {
-    /// As the app plays its demo track: the hits known a moment ahead, from
-    /// the music's score, and nothing else. What shots have always done.
+    /// What shots have always done: the music as the app plays the demo
+    /// track, its hits known a moment ahead, except that no song is said to
+    /// begin unless the readout is drawn (`--ui ear`). Without it no song is
+    /// counted (`uSongN` stays 0 and `uSongAge` at its cap), and the first
+    /// sound does not start the ear afresh as a song's beginning does.
     Ahead,
-    /// As the app hears system audio or a microphone: nothing known ahead,
-    /// and where a new song begins told by ear.
-    Live,
-    /// As the app plays a file: heard through first, so that its beats, its
-    /// bars and its parts are known from its first second, and with its hits
-    /// known ahead. The demo track is played as a file one pass of its
-    /// sections long (`PASS`), or as long as the shot if that is longer.
+    /// The music exactly as the app plays the demo track: as `Ahead`, with
+    /// a song said to begin as it starts, whatever is drawn.
+    Demo,
+    /// As the app plays a file: a song said to begin as it starts, its hits
+    /// known ahead, and the file heard through beside it by the survey,
+    /// `--survey-speed` times faster than it plays, which hands the picture
+    /// what it has found so far (`player.rs`): the beat once it has found
+    /// it, the kinds of part once it has heard all of the file. The demo
+    /// track is played as a file a whole number of passes of its sections
+    /// long.
     File,
+    /// As the app hears system audio: nothing known ahead, where a song
+    /// begins told by ear, and nothing given at all while the music is
+    /// silent (loopback capture gives nothing while nothing plays).
+    Live,
+    /// As the app hears a microphone, which keeps giving sound through a
+    /// silence: as `Live`, with the silence given as it comes.
+    Mic,
 }
 
 impl Hear {
     /// What `--hear` takes.
-    pub const NAMES: [&str; 3] = ["ahead", "live", "file"];
+    pub const NAMES: [&str; 5] = ["ahead", "demo", "file", "live", "mic"];
 
     pub fn named(name: &str) -> Option<Self> {
         Some(match name {
             "ahead" => Self::Ahead,
-            "live" => Self::Live,
+            "demo" => Self::Demo,
             "file" => Self::File,
+            "live" => Self::Live,
+            "mic" => Self::Mic,
             _ => return None,
         })
     }
+
+    /// Whether the music comes from elsewhere (system audio, a microphone)
+    /// rather than being played by the app, which knows it ahead.
+    fn elsewhere(self) -> bool {
+        matches!(self, Self::Live | Self::Mic)
+    }
 }
 
-/// One pass through the demo track's sections, its intro and the six that
-/// repeat, in seconds: how long it is as a file (`Hear::File`).
-const PASS: f64 = 101.0;
+/// How many times faster than it plays the app's survey hears a file
+/// through beside it: about its pace on a fast computer (`survey.rs`).
+pub const SURVEY_SPEED: f32 = 20.0;
 
-/// Frames of music (at `RATE`) to each frame of the picture at `fps`.
-fn per_frame(fps: f32) -> usize {
-    (RATE as f32 / fps).round() as usize
+/// Set the analyzer `a` up for a take heard as `hear`, with the interface
+/// `ui` drawn, as the app sets it up when the music starts: of music from
+/// elsewhere, where a song begins is told by ear; of music the app plays, it
+/// says that a song begins (for `--hear ahead`, only to the readout).
+fn begin(hear: Hear, ui: &str, a: &mut Analysis) {
+    a.songs_by_ear(hear.elsewhere());
+    let says = match hear {
+        Hear::Ahead => ui == "ear",
+        Hear::Demo | Hear::File => true,
+        Hear::Live | Hear::Mic => false,
+    };
+    if says {
+        a.expect_song();
+    }
+}
+
+/// Frames of music (at `RATE`) played by the end of the first `frames`
+/// frames of the picture at `fps`: each frame gets its share, so that the
+/// music keeps time with the picture at any frame rate.
+fn played_by(frames: usize, fps: f32) -> u64 {
+    (frames as f64 * RATE as f64 / fps as f64).round() as u64
 }
 
 /// How far ahead the app knows the music it plays, in frames of it.
@@ -122,32 +163,38 @@ fn reach() -> u64 {
 
 /// What a take plays, frame by frame, and how the analyzer is told of it:
 /// as the app tells it each frame (`app.rs`), the music heard, then what is
-/// known of it ahead, then what is known of it from having heard it
-/// through. No GPU: the tests play it alone.
+/// known of it ahead, then what is known of it from its survey. Every frame
+/// is given its music, never in a sound device's larger pieces (those are
+/// left to the tests). No GPU: the tests play it alone.
 struct Listen<'a> {
     hear: Hear,
     silent: bool,
+    fps: f32,
     tap: Tap,
     /// The demo track, played as it goes; unless the music is `track`: a
-    /// sound file's samples, or the demo heard as a file, interleaved
+    /// sound file's samples, or the demo played as a file, interleaved
     /// stereo at `RATE`, with silence after its end.
     synth: DemoSynth,
     track: Option<&'a [f32]>,
-    /// One frame's music, interleaved stereo.
+    /// This frame's music, interleaved stereo.
     audio: Vec<f32>,
     /// What is known of the music ahead, and how far ahead.
     hits: Option<Vec<Hit>>,
     reach: u64,
-    /// The music heard through (`Hear::File`).
-    song: Option<&'a Song>,
-    /// Frames of music played so far, at `RATE` (silence included).
+    /// What the file's survey has handed the picture by each frame
+    /// (`Hear::File`).
+    known: Option<&'a [Option<Known>]>,
+    /// Frames of the picture so far, and of the music (at `RATE`, silence
+    /// included).
+    frames: usize,
     played: u64,
 }
 
 impl<'a> Listen<'a> {
     /// To play `frames` frames of the picture at `fps` (clamped as a shot
     /// clamps it): `track`, or the demo track (only voice `solo`, if given),
-    /// heard as `hear` says, by `a`; `song` is the music heard through.
+    /// heard as `hear` says, by `a`; `known` is what the file's survey has
+    /// handed over by each frame.
     fn new(
         hear: Hear,
         silent: bool,
@@ -155,7 +202,7 @@ impl<'a> Listen<'a> {
         fps: f32,
         frames: usize,
         track: Option<&'a [f32]>,
-        song: Option<&'a Song>,
+        known: Option<&'a [Option<Known>]>,
         a: &Analysis,
     ) -> Self {
         let tap = Tap::new();
@@ -164,14 +211,13 @@ impl<'a> Listen<'a> {
         if let Some(voice) = solo {
             synth.voices = std::array::from_fn(|i| i == voice);
         }
-        let audio = vec![0.0f32; per_frame(fps) * 2];
         // The music is played here, so it is known ahead, as in the app: its
         // score, heard all at once from a second synth playing the same (or
-        // from the sound file, with silence after its end). Not so of what
-        // is heard from elsewhere.
+        // from the sound file, with silence after its end). Not so of music
+        // from elsewhere.
         let reach = reach();
-        let hits = (!silent && hear != Hear::Live).then(|| {
-            let mut all = vec![0.0f32; audio.len() * frames + reach as usize * 2];
+        let hits = (!silent && !hear.elsewhere()).then(|| {
+            let mut all = vec![0.0f32; played_by(frames, fps) as usize * 2 + reach as usize * 2];
             match track {
                 Some(track) => {
                     let n = track.len().min(all.len());
@@ -188,19 +234,23 @@ impl<'a> Listen<'a> {
         Self {
             hear,
             silent,
+            fps,
             tap,
             synth,
             track,
-            audio,
+            audio: Vec::new(),
             hits,
             reach,
-            song,
+            known,
+            frames: 0,
             played: 0,
         }
     }
 
     /// Play the next frame of the picture, `dt` seconds, and tell `a`.
     fn frame(&mut self, a: &mut Analysis, dt: f32) {
+        let n = played_by(self.frames + 1, self.fps) - self.played;
+        self.audio.resize(n as usize * 2, 0.0);
         if !self.silent {
             match self.track {
                 Some(track) => {
@@ -211,59 +261,67 @@ impl<'a> Listen<'a> {
                 }
                 None => self.synth.render(&mut self.audio),
             }
-            self.tap.push_interleaved(&self.audio, 2);
+            // (System audio stops coming while the music is silent; a
+            // microphone, and the music the app plays, keep coming.)
+            let stalled = self.hear == Hear::Live && self.audio.iter().all(|s| *s == 0.0);
+            if !stalled {
+                self.tap.push_interleaved(&self.audio, 2);
+            }
         }
-        self.played += (self.audio.len() / 2) as u64;
+        self.frames += 1;
+        self.played += n;
         a.update((!self.silent).then_some(&self.tap), dt);
         if let Some(hits) = &self.hits {
             let now = self.tap.written();
             a.ahead = Some(Ahead::of(hits, 1, now, now + self.reach, RATE));
         }
+        // And what is known of it from its survey, which the app tells the
+        // analyzer every frame: nothing, but of a file.
         match self.hear {
-            Hear::Ahead => {}
-            Hear::Live => a.follow(None),
-            // (The tap began with the file's first frame.)
+            Hear::Ahead | Hear::Demo | Hear::Live | Hear::Mic => a.follow(None),
             Hear::File => {
-                let known = self.song.and_then(|song| song.at(a.heard_to() as f64 / RATE as f64));
-                a.follow(known);
+                // (Handed over for the music played by this frame, which is
+                // as far as the analyzer has heard: it is given all of it.)
+                debug_assert!(self.silent || a.heard_to() == self.played);
+                a.follow(self.known.and_then(|known| known[self.frames - 1]));
             }
         }
     }
 }
 
-/// Music heard through for `--hear file`, kept for the other takes of a
-/// run: for each voice of the demo played alone (or none), the demo track
-/// as a file (none for a sound file), and the song heard in it.
+/// What `--hear file` plays, and what its survey hands the picture by each
+/// frame, kept for the other takes of a run, which play the same music for
+/// as long: for each voice of the demo played alone (or none), the demo
+/// track as a file (none for a sound file), and what is known by each frame.
 #[derive(Default)]
 struct Surveys(Vec<Surveyed>);
 
 struct Surveyed {
     solo: Option<usize>,
+    frames: usize,
     demo: Option<Vec<f32>>,
-    song: Song,
+    known: Vec<Option<Known>>,
 }
 
 impl Surveys {
-    /// `track` heard through, or the demo track (only voice `solo`, if
-    /// given) as a file at least `len` samples long: heard the first time
-    /// it is asked for.
-    fn of(&mut self, track: Option<&[f32]>, solo: Option<usize>, len: usize) -> &Surveyed {
+    /// `track`, or the demo track as a file (only voice `solo`, if given),
+    /// played for `frames` frames at `fps`, with the survey `speed` times
+    /// faster than it plays: worked out the first time it is asked for.
+    fn of(&mut self, track: Option<&[f32]>, solo: Option<usize>, fps: f32, frames: usize, speed: f32) -> &Surveyed {
         // (A sound file is the same whichever voice of the demo is asked for.)
         let solo = solo.filter(|_| track.is_none());
-        let at = match self.0.iter().position(|s| s.solo == solo) {
+        let at = match self.0.iter().position(|s| s.solo == solo && s.frames == frames) {
             Some(at) => at,
             None => {
-                let demo = track.is_none().then(|| {
-                    let mut synth = DemoSynth::new(RATE);
-                    if let Some(voice) = solo {
-                        synth.voices = std::array::from_fn(|i| i == voice);
-                    }
-                    let mut demo = vec![0.0f32; len.max((PASS * RATE as f64) as usize * 2)];
-                    synth.render(&mut demo);
-                    demo
+                let demo = track.is_none().then(|| demo_file(solo, played_by(frames, fps)));
+                let music = demo.as_deref().or(track).unwrap_or_default();
+                let known = survey(music, speed, fps, frames);
+                self.0.push(Surveyed {
+                    solo,
+                    frames,
+                    demo,
+                    known,
                 });
-                let song = survey(demo.as_deref().or(track).unwrap_or_default());
-                self.0.push(Surveyed { solo, demo, song });
                 self.0.len() - 1
             }
         };
@@ -271,22 +329,112 @@ impl Surveys {
     }
 }
 
-/// A file heard through, end to end, as the player's survey hears it
-/// before (and as) it plays (`player.rs`).
-fn survey(music: &[f32]) -> Song {
+/// The demo track (only voice `solo`, if given) as a file: as few whole
+/// passes of its sections as play at least `played` frames of music.
+fn demo_file(solo: Option<usize>, played: u64) -> Vec<f32> {
+    let passes = |n: f64| (n * DemoSynth::pass() * RATE as f64).round() as u64;
+    let mut n = 1.0;
+    while passes(n) < played {
+        n += 1.0;
+    }
+    let mut synth = DemoSynth::new(RATE);
+    if let Some(voice) = solo {
+        synth.voices = std::array::from_fn(|i| i == voice);
+    }
+    let mut demo = vec![0.0f32; passes(n) as usize * 2];
+    synth.render(&mut demo);
+    demo
+}
+
+/// What a file's survey hands the picture by the end of each of `frames`
+/// frames at `fps`, as the app's does as the file plays (`player.rs`): it
+/// hears the file through `speed` times faster than it plays (all of it
+/// before it plays, if that is infinite), handing over what it has found as
+/// it goes, and what it finds in the whole of the file once at its end.
+fn survey(music: &[f32], speed: f32, fps: f32, frames: usize) -> Vec<Option<Known>> {
     let mut surveyor = Surveyor::new(RATE);
+    // (Written by the survey, and taken by the picture's copy.)
+    let mut heard = Song::new(1);
     let mut song = Song::new(1);
-    surveyor.hear(music, &mut song);
-    surveyor.finish(&mut song);
-    song
+    let len = (music.len() / 2) as u64;
+    let mut fed = 0;
+    (1..=frames)
+        .map(|frame| {
+            let played = played_by(frame, fps);
+            let to = (played as f64 * speed as f64).min(len as f64) as u64;
+            if to > fed {
+                surveyor.hear(&music[fed as usize * 2..to as usize * 2], &mut heard);
+                fed = to;
+            }
+            if fed == len && !heard.done {
+                surveyor.finish(&mut heard);
+            }
+            song.take(&heard);
+            song.at(played as f64 / RATE as f64)
+        })
+        .collect()
+}
+
+/// The drivers of a take's presets, as its frames use them besides drawing
+/// them: the renderer's, or the tests' stand-in.
+trait Drivers {
+    /// Hear a frame that is not drawn (`Renderer::hear`).
+    fn hear(&mut self, a: &Analysis, dt: f32);
+    /// The shown preset's driver's numbers (`Driver::trace`).
+    fn trace(&self) -> Vec<(&'static str, f32)>;
+}
+
+impl Drivers for Renderer {
+    fn hear(&mut self, a: &Analysis, dt: f32) {
+        Renderer::hear(self, a, dt);
+    }
+
+    fn trace(&self) -> Vec<(&'static str, f32)> {
+        Renderer::trace(self)
+    }
+}
+
+/// What a take does with each frame besides drawing it: plays its music to
+/// the analyzer, lets the drivers hear it when it is not drawn and `warm`
+/// asks for that (`--warm`), and writes down what was heard (`--trace`).
+struct Frames<'a, W: Write> {
+    listen: Listen<'a>,
+    warm: bool,
+    trace: Option<Trace<W>>,
+}
+
+impl<W: Write> Frames<'_, W> {
+    /// A frame that is not drawn (one of those skipped before the capture):
+    /// its music heard, by the drivers too if warm, and written down.
+    fn unseen(&mut self, a: &mut Analysis, dt: f32, drivers: &mut impl Drivers) -> std::io::Result<()> {
+        self.listen.frame(a, dt);
+        if self.warm {
+            drivers.hear(a, dt);
+        }
+        self.note(a, drivers)
+    }
+
+    /// A frame to be drawn: its music heard, before it is drawn.
+    fn heard(&mut self, a: &mut Analysis, dt: f32) {
+        self.listen.frame(a, dt);
+    }
+
+    /// A row of the trace, if one is due: of what was heard by this frame,
+    /// and of what the drivers made of it.
+    fn note(&mut self, a: &Analysis, drivers: &impl Drivers) -> std::io::Result<()> {
+        match &mut self.trace {
+            Some(trace) => trace.frame(self.listen.played, a, &drivers.trace()),
+            None => Ok(()),
+        }
+    }
 }
 
 /// `--trace`: what the ear believes as a take plays, one row of
 /// tab-separated values for every `every` seconds of the music, from its
-/// start (the frames skipped before the capture included). Each row has the music's
-/// time (`t`, the seconds of it played by the frame), the readout's values
-/// (`Ear`), and the numbers of the preset's own driver, if it has one,
-/// named after the preset.
+/// start (the frames skipped before the capture included). Each row has the
+/// music's time (`t`, the seconds of it played by the frame), the readout's
+/// values (`Ear`), and the numbers of the preset's own driver, if it has
+/// one, named after the preset.
 struct Trace<W: Write> {
     out: W,
     /// Frames of music (at `RATE`) from one row to the next; 0 for a row
@@ -294,10 +442,10 @@ struct Trace<W: Write> {
     every: u64,
     /// The last row's count of `every`.
     last: Option<u64>,
-    /// The preset whose driver's numbers these are.
+    /// The preset whose driver's numbers these are, and their names, once
+    /// the names of the columns have been written.
     preset: &'static str,
-    /// Whether the names of the columns have been written.
-    named: bool,
+    names: Option<Vec<&'static str>>,
 }
 
 impl<W: Write> Trace<W> {
@@ -307,12 +455,13 @@ impl<W: Write> Trace<W> {
             every: (every.max(0.0) as f64 * RATE as f64).round() as u64,
             last: None,
             preset,
-            named: false,
+            names: None,
         }
     }
 
     /// The frame by which `played` frames of the music have been played:
-    /// a row, if one is due, of `a` and of the `driver`'s numbers.
+    /// a row, if one is due, of `a` and of the `driver`'s numbers, which
+    /// must have the names they had in the first row.
     fn frame(&mut self, played: u64, a: &Analysis, driver: &[(&'static str, f32)]) -> std::io::Result<()> {
         let due = played.checked_div(self.every).unwrap_or(played);
         if self.last == Some(due) {
@@ -320,12 +469,20 @@ impl<W: Write> Trace<W> {
         }
         self.last = Some(due);
         let ear = Ear::of(a);
-        if !self.named {
-            self.named = true;
-            let mut names = vec!["t".to_string()];
-            ear_fields(&ear, |name, _| names.push(name.to_string()));
-            names.extend(driver.iter().map(|(name, _)| format!("{}.{name}", self.preset)));
-            writeln!(self.out, "{}", names.join("\t"))?;
+        let names: Vec<&'static str> = driver.iter().map(|(name, _)| *name).collect();
+        match &self.names {
+            Some(before) if *before != names => {
+                let error = format!("{}'s driver traced {names:?} after {before:?}", self.preset);
+                return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, error));
+            }
+            Some(_) => {}
+            None => {
+                let mut columns = vec!["t".to_string()];
+                ear_fields(&ear, |name, _| columns.push(name.to_string()));
+                columns.extend(names.iter().map(|name| format!("{}.{name}", self.preset)));
+                writeln!(self.out, "{}", columns.join("\t"))?;
+                self.names = Some(names);
+            }
         }
         let mut row = vec![(played as f64 / RATE as f64).to_string()];
         ear_fields(&ear, |_, value| row.push(value));
@@ -391,6 +548,18 @@ fn trace_path(path: &str, label: Option<&str>) -> String {
     .into_owned()
 }
 
+/// What the take that is the `index`th of a run of several is named by in
+/// the name of its trace's file (`trace_path`): its palette, voice or
+/// preset. None where a run has one take.
+fn take_label(sheet: Option<Sheet>, index: usize) -> Option<&'static str> {
+    match sheet? {
+        Sheet::Palettes => Some(palette::PALETTES[index].id),
+        Sheet::Voices => Some(VOICES[index]),
+        Sheet::Presets => Some(PRESETS[index].id),
+        Sheet::Times { .. } => None,
+    }
+}
+
 /// The result of playing the demo track through one preset and palette.
 struct Take {
     /// The captured frames, as tightly packed RGBA.
@@ -431,25 +600,7 @@ fn take(
     let (w, h) = o.size;
     let mut stage = Stage::new(gpu, FRAME_FORMAT, (w, h), preset, pal);
     stage.analysis.reactivity = o.reactivity.unwrap_or(Settings::default().reactivity);
-    match o.hear {
-        // (What is drawn to here is a file or the demo, as when the app
-        // plays one itself.)
-        Hear::Ahead => {
-            stage.analysis.songs_by_ear(false);
-            // (And the app says so when it starts one: for the readout,
-            // which counts the songs. Other pictures are drawn as they
-            // always were.)
-            if o.ui == "ear" {
-                stage.analysis.expect_song();
-            }
-        }
-        Hear::File => {
-            stage.analysis.songs_by_ear(false);
-            stage.analysis.expect_song();
-        }
-        // (Nothing says when a song begins: it is heard.)
-        Hear::Live => stage.analysis.songs_by_ear(true),
-    }
+    begin(o.hear, &o.ui, &mut stage.analysis);
     if let Some(body) = body {
         stage.renderer.load_preset(gpu, preset, body)?;
     }
@@ -511,24 +662,30 @@ fn take(
     // The first frame captured, and the last.
     let first = skip + (o.seconds * fps).max(1.0) as usize - 1;
     let last = first + (shots - 1) * every;
-    // A file is heard through before it plays: the sound file, or the demo
-    // track as one (at least as long as what the take plays, and the music
-    // known ahead of its last frame).
-    let surveyed = (o.hear == Hear::File && !silent).then(|| {
-        let len = per_frame(fps) * 2 * (last + 1) + reach() as usize * 2;
-        surveys.of(track, solo, len)
-    });
+    // A file is heard through by the survey as it plays: the sound file, or
+    // the demo track as one.
+    let surveyed = (o.hear == Hear::File && !silent).then(|| surveys.of(track, solo, fps, last + 1, o.survey_speed));
     let track = surveyed.and_then(|s| s.demo.as_deref()).or(track);
-    let song = surveyed.map(|s| &s.song);
-    let mut listen = Listen::new(o.hear, silent, solo, fps, last + 1, track, song, &stage.analysis);
-    let mut trace = match &o.trace {
-        Some(path) => {
-            let path = trace_path(path, label);
-            let file = std::fs::File::create(&path).map_err(|e| format!("{path}: {e}"))?;
+    let known = surveyed.map(|s| &s.known[..]);
+    let listen = Listen::new(o.hear, silent, solo, fps, last + 1, track, known, &stage.analysis);
+    let path = o
+        .trace
+        .as_deref()
+        .map(|path| trace_path(path, label))
+        .unwrap_or_default();
+    let failed = |e: std::io::Error| format!("{path}: {e}");
+    let trace = match &o.trace {
+        Some(_) => {
+            let file = std::fs::File::create(&path).map_err(failed)?;
             let out = std::io::BufWriter::new(file);
-            Some((Trace::new(out, o.trace_every, PRESETS[preset].id), path))
+            Some(Trace::new(out, o.trace_every, PRESETS[preset].id))
         }
         None => None,
+    };
+    let mut each = Frames {
+        listen,
+        warm: o.warm,
+        trace,
     };
     // Time the frames leading up to the first capture, less a few to let
     // the driver finish compiling the pipelines.
@@ -545,24 +702,14 @@ fn take(
     let mut frames = Vec::with_capacity(shots);
     let mut motion = Vec::new();
     let mut before: Option<Vec<u8>> = None;
-    // A row of the trace, if one is due: of what was heard, and of what the
-    // preset's driver made of it, by this frame.
-    let mut note = |stage: &Stage, played: u64| match &mut trace {
-        Some((trace, path)) => trace
-            .frame(played, &stage.analysis, &stage.renderer.trace())
-            .map_err(|e| format!("{path}: {e}")),
-        None => Ok(()),
-    };
     for i in 0..=last {
-        listen.frame(&mut stage.analysis, dt);
         if i < skip {
             // (Not drawn: heard by the drivers only if asked.)
-            if o.warm {
-                stage.renderer.hear(&stage.analysis, dt);
-            }
-            note(&stage, listen.played)?;
+            each.unseen(&mut stage.analysis, dt, &mut stage.renderer)
+                .map_err(failed)?;
             continue;
         }
+        each.heard(&mut stage.analysis, dt);
         if i == warm && first - warm >= 8 && !o.motion {
             wait().map_err(|e| e.to_string())?;
             started = Some(std::time::Instant::now());
@@ -636,10 +783,10 @@ fn take(
         } else {
             let _ = gpu.device.poll(wgpu::PollType::Poll);
         }
-        note(&stage, listen.played)?;
+        each.note(&stage.analysis, &stage.renderer).map_err(failed)?;
     }
-    if let Some((trace, path)) = trace {
-        trace.finish().map_err(|e| format!("{path}: {e}"))?;
+    if let Some(trace) = each.trace {
+        trace.finish().map_err(failed)?;
     }
 
     let a = &stage.analysis;
@@ -731,7 +878,22 @@ pub fn run(o: &Opts, path: &str) -> Result<(), String> {
     // Down each column of a voices sheet: four moments across a beat.
     const VOICE_ROWS: u32 = 4;
     let (cols, takes) = match o.sheet {
-        None => (1, vec![take(&gpu, o, preset, pal, body, track, solo, 1, 1, s, None)?]),
+        None => (
+            1,
+            vec![take(
+                &gpu,
+                o,
+                preset,
+                pal,
+                body,
+                track,
+                solo,
+                1,
+                1,
+                s,
+                take_label(o.sheet, 0),
+            )?],
+        ),
         Some(Sheet::Times { cols, rows }) => (
             cols,
             vec![take(
@@ -745,14 +907,14 @@ pub fn run(o: &Opts, path: &str) -> Result<(), String> {
                 (cols * rows).max(1) as usize,
                 every,
                 s,
-                None,
+                take_label(o.sheet, 0),
             )?],
         ),
         Some(Sheet::Palettes) => (
             4,
             (0..palette::PALETTES.len())
                 .map(|pal| {
-                    let label = Some(palette::PALETTES[pal].id);
+                    let label = take_label(o.sheet, pal);
                     take(&gpu, o, preset, pal, body, track, solo, 1, 1, s, label)
                 })
                 .collect::<Result<_, _>>()?,
@@ -772,7 +934,7 @@ pub fn run(o: &Opts, path: &str) -> Result<(), String> {
                         VOICE_ROWS as usize,
                         every,
                         s,
-                        Some(VOICES[voice]),
+                        take_label(o.sheet, voice),
                     )
                 })
                 .collect::<Result<_, _>>()?,
@@ -787,7 +949,7 @@ pub fn run(o: &Opts, path: &str) -> Result<(), String> {
                         None => palette::index_of(PRESETS[i].showcase),
                     };
                     let body = body.filter(|_| i == preset);
-                    take(&gpu, o, i, pal, body, track, solo, 1, 1, s, Some(PRESETS[i].id))
+                    take(&gpu, o, i, pal, body, track, solo, 1, 1, s, take_label(o.sheet, i))
                 })
                 .collect::<Result<_, _>>()?,
         ),
@@ -913,40 +1075,66 @@ pub fn logo_sheet(path: &str) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    /// The demo track at 60 frames a second, heard as `hear` says, by an
-    /// analyzer like the one shots draw from; `each` sees it after every
-    /// frame, with the seconds of music played.
-    fn play(hear: Hear, seconds: f64, surveys: &mut Surveys, mut each: impl FnMut(f64, &Analysis)) {
-        let fps = 60.0;
-        let frames = (seconds * fps as f64) as usize;
+    /// The drivers as the tests stand in for them: they count the frames
+    /// they heard undrawn, and the frames drawn, as they are told of them.
+    #[derive(Default)]
+    struct Counted {
+        unseen: u32,
+        drawn: u32,
+        /// Whether to name a column differently after the first frame.
+        fickle: bool,
+    }
+
+    impl Drivers for Counted {
+        fn hear(&mut self, _: &Analysis, _: f32) {
+            self.unseen += 1;
+        }
+
+        fn trace(&self) -> Vec<(&'static str, f32)> {
+            let drawn = if self.fickle && self.unseen + self.drawn > 1 {
+                "later"
+            } else {
+                "drawn"
+            };
+            vec![("unseen", self.unseen as f32), (drawn, self.drawn as f32)]
+        }
+    }
+
+    /// `frames` frames at `fps` of `track` (or the demo track; or the demo
+    /// played as a file, for `Hear::File`), heard as `hear` says by an
+    /// analyzer set up as a take's is; `each` sees it after every frame, with
+    /// the seconds of music played.
+    fn play(
+        hear: Hear,
+        fps: f32,
+        frames: usize,
+        track: Option<&[f32]>,
+        surveys: &mut Surveys,
+        mut each: impl FnMut(f64, &Analysis, &Listen),
+    ) {
         let mut a = Analysis::new().mindful();
         a.reactivity = Settings::default().reactivity;
-        let surveyed = (hear == Hear::File).then(|| {
-            let len = per_frame(fps) * 2 * frames + reach() as usize * 2;
-            surveys.of(None, None, len)
-        });
-        let track = surveyed.and_then(|s| s.demo.as_deref());
-        let song = surveyed.map(|s| &s.song);
-        a.songs_by_ear(hear == Hear::Live);
-        if hear == Hear::File {
-            a.expect_song();
-        }
-        let mut listen = Listen::new(hear, false, None, fps, frames, track, song, &a);
+        begin(hear, "none", &mut a);
+        let surveyed = (hear == Hear::File).then(|| surveys.of(track, None, fps, frames, SURVEY_SPEED));
+        let track = surveyed.and_then(|s| s.demo.as_deref()).or(track);
+        let known = surveyed.map(|s| &s.known[..]);
+        let mut listen = Listen::new(hear, false, None, fps, frames, track, known, &a);
         for _ in 0..frames {
             listen.frame(&mut a, 1.0 / fps);
-            each(listen.played as f64 / RATE as f64, &a);
+            each(listen.played as f64 / RATE as f64, &a, &listen);
         }
     }
 
     #[test]
-    fn a_file_has_its_beat_from_its_first_second() {
+    fn a_file_is_known_as_far_as_its_survey_has_heard() {
         // The demo's beat: 124 a minute, from its first moment, where the
         // intro's arpeggio and pad play without drums for four bars.
         let beat = 60.0 / 124.0;
+        let fps = 60.0;
         let mut surveys = Surveys::default();
         let mut seen = 0;
-        play(Hear::File, 2.0, &mut surveys, |t, a| {
-            if t < 1.0 {
+        play(Hear::File, fps, 6 * 60, None, &mut surveys, |t, a, _| {
+            if t < BEAT_FROM {
                 return;
             }
             seen += 1;
@@ -960,66 +1148,193 @@ mod tests {
             let off = (grid.beat as f64 - (t / beat).fract() + 0.5).rem_euclid(1.0) - 0.5;
             assert!(off.abs() < 0.1, "{t:.3} s: the count is {off:+.3} of a beat off");
         });
-        assert!(seen > 50);
-        // The file heard through: one pass of the demo's sections.
-        let demo = surveys.0[0].demo.as_ref().unwrap();
-        assert_eq!(demo.len(), (PASS * RATE as f64) as usize * 2);
+        assert!(seen > 200);
+        let surveyed = &surveys.0[0];
+        let file = surveyed.demo.as_ref().unwrap();
+        // The kinds of part are told once the survey has heard it all: by
+        // the frame by which twenty times what has played reaches its end.
+        let end = (0..surveyed.known.len())
+            .find(|&frame| played_by(frame + 1, fps) as f64 * SURVEY_SPEED as f64 >= (file.len() / 2) as f64)
+            .unwrap();
+        let kind = |known: &Option<Known>| known.and_then(|k| k.kind).is_some();
+        assert!(!surveyed.known[..end].iter().any(kind));
+        assert!(surveyed.known[end..].iter().all(kind));
+        // And with the file heard through before it plays, from the first.
+        assert!(survey(file, f32::INFINITY, fps, 2).iter().all(kind));
+    }
+
+    /// From when a file's beat is known, played at the survey's pace: once
+    /// the survey has heard twenty seconds of it, and found its beats in
+    /// them (`survey.rs`).
+    const BEAT_FROM: f64 = 1.0;
+
+    /// One second of the demo at 60 frames a second, the first half of it
+    /// skipped before the capture as a take skips it, written down every
+    /// `every` seconds: the trace, and the drivers' count of what they
+    /// heard and were drawn by its end.
+    fn traced(every: f32, warm: bool) -> (Vec<Vec<String>>, Counted, Ear) {
+        let (fps, frames, skip) = (60.0, 60, 30);
+        let mut a = Analysis::new().mindful();
+        begin(Hear::Ahead, "none", &mut a);
+        let listen = Listen::new(Hear::Ahead, false, None, fps, frames, None, None, &a);
+        let mut each = Frames {
+            listen,
+            warm,
+            trace: Some(Trace::new(Vec::new(), every, "refrain")),
+        };
+        let mut drivers = Counted::default();
+        for i in 0..frames {
+            if i < skip {
+                each.unseen(&mut a, 1.0 / fps, &mut drivers).unwrap();
+                continue;
+            }
+            each.heard(&mut a, 1.0 / fps);
+            // (Drawn, as the renderer would.)
+            drivers.drawn += 1;
+            each.note(&a, &drivers).unwrap();
+        }
+        let text = String::from_utf8(each.trace.unwrap().finish().unwrap()).unwrap();
+        let lines = text
+            .lines()
+            .map(|line| line.split('\t').map(str::to_string).collect())
+            .collect();
+        (lines, drivers, Ear::of(&a))
     }
 
     #[test]
-    fn a_trace_has_a_row_for_each_stretch_of_music() {
-        let fps = 60.0;
-        let frames = 60;
-        let mut a = Analysis::new().mindful();
-        let mut listen = Listen::new(Hear::Live, false, None, fps, frames, None, None, &a);
-        let mut trace = Trace::new(Vec::new(), 0.05, "refrain");
-        let mut every = Trace::new(Vec::new(), 0.0, "refrain");
-        let driver = [("line", 1.5f32), ("parts", 2.0)];
-        let mut last = Ear::default();
-        for _ in 0..frames {
-            listen.frame(&mut a, 1.0 / fps);
-            trace.frame(listen.played, &a, &driver).unwrap();
-            every.frame(listen.played, &a, &driver).unwrap();
-            last = Ear::of(&a);
-        }
-        let text = String::from_utf8(trace.finish().unwrap()).unwrap();
-        let lines: Vec<Vec<&str>> = text.lines().map(|line| line.split('\t').collect()).collect();
+    fn a_trace_has_a_row_for_each_stretch_of_music_drawn_or_not() {
+        let (lines, drivers, last) = traced(0.05, true);
         let names = &lines[0];
         assert_eq!(names[0], "t");
-        assert!(names.ends_with(&["refrain.line", "refrain.parts"]), "{names:?}");
-        assert!(names.contains(&"playing_drums") && names.contains(&"singing"));
+        assert!(
+            names.ends_with(&["refrain.unseen".into(), "refrain.drawn".into()]),
+            "{names:?}"
+        );
+        assert!(names.contains(&"playing_drums".into()) && names.contains(&"singing".into()));
         // A row at the first frame, and one each time another twentieth of
-        // a second has played: 21 in a second.
+        // a second has played, skipped or drawn: 21 in a second.
         let rows = &lines[1..];
         assert_eq!(rows.len(), 21);
         assert!(rows.iter().all(|row| row.len() == names.len()));
-        let t: Vec<f64> = rows.iter().map(|row| row[0].parse().unwrap()).collect();
-        assert_eq!(t[0], 1.0 / 60.0);
-        for (k, t) in t.iter().enumerate().skip(1) {
+        let column = |name: &str| names.iter().position(|n| n == name).unwrap();
+        let number = |row: &Vec<String>, name: &str| row[column(name)].parse::<f64>().unwrap();
+        assert_eq!(number(&rows[0], "t"), 1.0 / 60.0);
+        for (k, row) in rows.iter().enumerate().skip(1) {
+            let t = number(row, "t");
             assert!((t - 0.05 * k as f64).abs() < 1e-9, "row {k} at {t} s");
+            // The drivers heard the skipped half (warm), then were drawn.
+            let frame = (t * 60.0).round();
+            assert_eq!(number(row, "refrain.unseen"), frame.min(30.0), "row {k}");
+            assert_eq!(number(row, "refrain.drawn"), (frame - 30.0).max(0.0), "row {k}");
         }
-        // The values are the readout's, and the driver's, as they were.
-        let column = |name: &str| names.iter().position(|n| *n == name).unwrap();
+        assert_eq!((drivers.unseen, drivers.drawn), (30, 30));
+        // The values are the readout's as they were.
         let end = rows.last().unwrap();
-        assert_eq!(end[column("tempo")].parse::<f32>().unwrap(), last.tempo);
-        assert_eq!(end[column("lock")].parse::<f32>().unwrap(), last.lock);
+        assert_eq!(number(end, "tempo") as f32, last.tempo);
+        assert_eq!(number(end, "lock") as f32, last.lock);
         assert_eq!(end[column("live")], "1");
         assert_eq!(end[column("through")].is_empty(), last.through.is_none());
-        assert_eq!((end[names.len() - 2], end[names.len() - 1]), ("1.5", "2"));
+        // Not warm: the drivers hear none of the skipped half.
+        let (_, cold, _) = traced(0.05, false);
+        assert_eq!((cold.unseen, cold.drawn), (0, 30));
         // And with no time between them, a row every frame.
-        let text = String::from_utf8(every.finish().unwrap()).unwrap();
-        assert_eq!(text.lines().count(), 1 + frames);
+        assert_eq!(traced(0.0, true).0.len(), 1 + 60);
     }
 
     #[test]
-    fn traces_of_several_takes_are_named_by_take() {
+    fn a_driver_keeps_the_names_it_traced_first() {
+        let a = Analysis::new();
+        let mut trace = Trace::new(Vec::new(), 0.0, "refrain");
+        let mut drivers = Counted {
+            fickle: true,
+            ..Counted::default()
+        };
+        trace.frame(800, &a, &drivers.trace()).unwrap();
+        drivers.drawn = 2;
+        let error = trace.frame(1600, &a, &drivers.trace()).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+        assert!(error.to_string().contains("later"), "{error}");
+    }
+
+    #[test]
+    fn takes_are_traced_to_files_of_their_own() {
         assert_eq!(trace_path("out/ear.tsv", None), "out/ear.tsv");
         assert_eq!(trace_path("out/ear.tsv", Some("groove")), "out/ear.groove.tsv");
         assert_eq!(trace_path("ear", Some("kick")), "ear.kick");
+        // Each take of a run of several by a name of its own; one alone, or
+        // the moments of a sheet taken together, by none.
+        let named = |sheet: Sheet, n: usize| {
+            let names: Vec<_> = (0..n).map(|i| take_label(Some(sheet), i).unwrap()).collect();
+            let mut different = names.clone();
+            different.sort();
+            different.dedup();
+            assert_eq!(different.len(), n, "{names:?}");
+        };
+        named(Sheet::Palettes, palette::PALETTES.len());
+        named(Sheet::Voices, VOICES.len());
+        named(Sheet::Presets, PRESETS.len());
+        assert_eq!(take_label(None, 0), None);
+        assert_eq!(take_label(Some(Sheet::Times { cols: 2, rows: 2 }), 3), None);
         assert_eq!(
             Hear::NAMES.map(Hear::named),
-            [Hear::Ahead, Hear::Live, Hear::File].map(Some)
+            [Hear::Ahead, Hear::Demo, Hear::File, Hear::Live, Hear::Mic].map(Some)
         );
         assert_eq!(Hear::named("later"), None);
+    }
+
+    #[test]
+    fn system_audio_stops_coming_in_a_silence() {
+        // Two seconds of the demo, then two of silence, then the demo again.
+        let mut music = vec![0.0f32; RATE as usize * 2 * 6];
+        DemoSynth::new(RATE).render(&mut music);
+        music[RATE as usize * 4..RATE as usize * 8].fill(0.0);
+        let mut surveys = Surveys::default();
+        for hear in [Hear::Live, Hear::Mic] {
+            play(hear, 60.0, 6 * 60, Some(&music), &mut surveys, |t, _, listen| {
+                let played = listen.played;
+                // (Nothing comes from the first frame wholly silent to the
+                // last, for system audio.)
+                let silent = match hear {
+                    Hear::Live => played.clamp(2 * RATE as u64, 4 * RATE as u64) - 2 * RATE as u64,
+                    _ => 0,
+                };
+                assert_eq!(listen.tap.written(), played - silent, "{hear:?} at {t:.3} s");
+            });
+        }
+    }
+
+    #[test]
+    fn music_keeps_time_with_the_picture_at_any_frame_rate() {
+        for fps in [30.0, 60.0, 120.0, 144.0, 240.0] {
+            // Sixteen seconds of frames play sixteen seconds of music, each
+            // frame its share.
+            let frames = (16.0 * fps) as usize;
+            assert_eq!(played_by(frames, fps), 16 * RATE as u64, "{fps}");
+            let share = (RATE as f32 / fps).floor() as u64;
+            for frame in 0..frames {
+                let n = played_by(frame + 1, fps) - played_by(frame, fps);
+                assert!(n == share || n == share + 1, "{fps}: frame {frame} has {n}");
+            }
+        }
+        // (As shots have always had it where a frame's share is whole.)
+        assert!((0..960).all(|frame| played_by(frame + 1, 60.0) - played_by(frame, 60.0) == 800));
+        let a = Analysis::new();
+        let mut listen = Listen::new(Hear::Ahead, true, None, 144.0, 2304, None, None, &a);
+        let mut b = Analysis::new();
+        for _ in 0..2304 {
+            listen.frame(&mut b, 1.0 / 144.0);
+        }
+        assert_eq!(listen.played, 16 * RATE as u64);
+    }
+
+    #[test]
+    fn the_demo_is_played_as_a_file_of_whole_passes() {
+        // (Fifty-two bars of four beats at 124 a minute.)
+        assert!((DemoSynth::pass() - 52.0 * 4.0 * 60.0 / 124.0).abs() < 1e-9);
+        let one = (DemoSynth::pass() * RATE as f64).round() as usize;
+        let two = (DemoSynth::pass() * 2.0 * RATE as f64).round() as usize;
+        assert_eq!(demo_file(Some(0), 10).len(), one * 2);
+        assert_eq!(demo_file(Some(0), one as u64).len(), one * 2);
+        assert_eq!(demo_file(Some(0), one as u64 + 1).len(), two * 2);
     }
 }

@@ -80,17 +80,28 @@ Headless rendering (no window, no audio device):
   --silent             render without audio (the idle animation)
   --track <file>       render to this sound file instead of the demo track,
                        from its start (so --skip counts from there)
-  --hear <how>         how the music is heard: ahead (the default: as the app
-                       plays the demo track, with its hits known a moment
-                       ahead), live (as the app hears system audio or a
-                       microphone: nothing known ahead, and a new song told
-                       by ear) or file (as the app plays a file, heard
-                       through first: its beat, bars and parts known from
-                       its first second; the demo track is one pass of its
-                       sections long, or as long as the shot)
+  --hear <how>         how the music is heard: ahead (the default, as shots
+                       always have: as the app plays the demo track, with
+                       its hits known a moment ahead, but with no song said
+                       to begin unless --ui ear), demo (exactly as the app
+                       plays the demo track), file (as the app plays a file,
+                       which it hears through beside it, learning its beat
+                       and then, at its end, its parts; the demo track is
+                       played as a file of whole passes of its sections),
+                       live (as the app hears system audio: nothing known
+                       ahead, a new song told by ear, and nothing at all
+                       while the music is silent) or mic (as live, but the
+                       silence keeps coming, as from a microphone); every
+                       frame is given its music at once
+  --survey-speed <x>   how many times faster than it plays --hear file hears
+                       the file through (default 20, about the app's pace on
+                       a fast computer; done: all of it before it plays)
   --warm               let the presets that have a driver hear the music
                        skipped before the capture too (without it, they
-                       start hearing at the first frame drawn)
+                       start hearing at the first frame drawn; Marcus's Duel
+                       and Refrain always hear it in the app); the drivers
+                       only, not the picture's clock or what a preset's
+                       picture keeps from frame to frame
   --trace <file.tsv>   write down what the ear believes as the music plays,
                        a row every --trace-every seconds of it, from its
                        start (the skipped music included): the readout's
@@ -165,8 +176,11 @@ pub struct Opts {
     pub solo: Option<usize>,
     /// Render to this sound file instead of the demo track.
     pub track: Option<String>,
-    /// How the music is heard: as the demo track, a file or system audio.
+    /// How the music is heard: as the demo track, a file, system audio or a
+    /// microphone; and how many times faster than it plays a file is heard
+    /// through beside it (infinite: before it plays).
     pub hear: shot::Hear,
+    pub survey_speed: f32,
     /// Drivers hear the music skipped before the capture too.
     pub warm: bool,
     /// Write what the ear believes here, a row every `trace_every` seconds
@@ -223,6 +237,7 @@ fn parse() -> Result<Opts, String> {
         solo: None,
         track: None,
         hear: shot::Hear::Ahead,
+        survey_speed: shot::SURVEY_SPEED,
         warm: false,
         trace: None,
         trace_every: 0.05,
@@ -309,6 +324,16 @@ fn parse() -> Result<Opts, String> {
                 let v = value("--hear")?;
                 let how = shot::Hear::named(&v);
                 o.hear = how.ok_or(format!("--hear: '{v}' is not one of {}", shot::Hear::NAMES.join(", ")))?;
+            }
+            "--survey-speed" => {
+                let v = value("--survey-speed")?;
+                o.survey_speed = match v.as_str() {
+                    "done" => f32::INFINITY,
+                    _ => number("--survey-speed", v)?,
+                };
+                if o.survey_speed.is_nan() || o.survey_speed <= 0.0 {
+                    return Err("--survey-speed: must be above 0, or done".into());
+                }
             }
             "--warm" => o.warm = true,
             "--trace" => o.trace = Some(value("--trace")?),
