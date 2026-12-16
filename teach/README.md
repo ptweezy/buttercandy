@@ -339,8 +339,9 @@ The beat grid says how likely its count is to be in step with the music
 (`Grid::hold`), however plain the beat is just then. That takes no net,
 only some thirty numbers in `src/audio/grid.rs` (`BELIEF`): how often a
 count is lost and found, and what each thing a look says for or against it
-is worth. `hold.py` fits them to songs whose beats are known. The presets
-are not given it yet (`HOLD_KNOWN`).
+is worth. `hold.py` fits them to songs whose beats are known. The grid goes
+by it where it carries the bars to twice or half the tempo; the presets are
+not given it yet (`HOLD_KNOWN`).
 
 1. **The grid writes out what every look said of its count**, and whether
    the count was right there. `songs.tsv` in a folder of its own names the

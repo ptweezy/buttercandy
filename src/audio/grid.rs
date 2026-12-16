@@ -506,13 +506,12 @@ const OUT_OF_STEP: f32 = 0.3;
 pub const HOLD_KNOWN: bool = false;
 /// Music repeats at twice and at half its tempo too, and as it thickens
 /// and thins one or the other stands out, so the grid goes over from one to
-/// the other. Whether, where it does so while the count is in step, it
-/// takes the bars with it: the beats are the same music's, counted every
-/// other one or with one more between each two, so where a bar began one
-/// still begins. (Where it does not, all that fell on which beat is
-/// forgotten there, and for the next bars whichever beat looks most like
-/// the first begins one.)
-const CARRIES: bool = false;
+/// the other. Where it does so while the count is in step, it takes the
+/// bars with it: the beats are the same music's, counted every other one
+/// or with one more between each two, so where a bar began one still
+/// begins. (Before, all that fell on which beat was forgotten there, and
+/// for the next bars whichever beat looked most like the first began one.)
+const CARRIES: bool = true;
 
 /// The pulse net's word on the beat (pulse.bin): how many beats a minute
 /// it takes the music at (0 for no word) and how sure it is of that,
