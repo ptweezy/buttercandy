@@ -75,3 +75,55 @@ pub fn for_preset(id: &str) -> Option<Box<dyn Driver>> {
         _ => None,
     }
 }
+
+/// Let the `drivers` (by preset: none where one has none) hear `dt` seconds
+/// of the music in `analysis` of which nothing is drawn: those of the presets
+/// `shown`, and every driver that listens. (`Renderer::hear`)
+pub fn hear_undrawn(
+    drivers: &mut [Option<Box<dyn Driver>>],
+    shown: impl Fn(usize) -> bool,
+    analysis: &Analysis,
+    dt: f32,
+) {
+    for (preset, driver) in drivers.iter_mut().enumerate() {
+        if let Some(driver) = driver
+            && (shown(preset) || driver.listens())
+        {
+            driver.update(analysis, dt);
+            // (Nothing was drawn, so what the preset's shader keeps has seen
+            // none of this: it starts afresh when it is drawn.)
+            if shown(preset) {
+                driver.resend();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_was_heard_undrawn_is_drawn_afresh() {
+        // Jawbreaker's shader keeps the picture from frame to frame, and its
+        // driver says when that is no longer the one before (`uDrive[9].y`):
+        // in the first frame of all, and no more while every frame is drawn.
+        let a = Analysis::new();
+        let dt = 1.0 / 60.0;
+        let mut drivers = [for_preset("jawbreaker")];
+        let drawn = |drivers: &mut [Option<Box<dyn Driver>>]| {
+            let driver = drivers[0].as_mut().unwrap();
+            driver.update(&a, dt);
+            (driver.params()[9][1], driver.take_data().is_some())
+        };
+        assert_eq!(drawn(&mut drivers), (1.0, true));
+        assert_eq!(drawn(&mut drivers).0, 0.0);
+        // The shader has seen none of the frames its driver heard undrawn,
+        // so the first drawn after them says so, with the table in full.
+        for _ in 0..30 {
+            hear_undrawn(&mut drivers, |_| true, &a, dt);
+        }
+        assert_eq!(drawn(&mut drivers), (1.0, true));
+        assert_eq!(drawn(&mut drivers).0, 0.0);
+    }
+}

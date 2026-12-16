@@ -314,26 +314,44 @@ Retina copy), laid out by [packaging/macos/dmg.json](packaging/macos/dmg.json).
 
 A shot hears the music as the app plays its demo track, with the hits known a
 moment ahead, except that no song is said to begin unless `--ui ear` draws the
-readout; `--hear demo` hears it exactly as the app plays the demo. `--hear
-file` hears it as the app plays a file, which it hears through beside the
-music, some twenty times faster than it plays (`--survey-speed`, or `done`
-for a file heard through before it plays): the beat is known once that finds
-it, and the kinds of part once it has heard the whole file. `--hear live`
-hears it as the app hears system audio, knowing nothing ahead, telling a new
-song by ear, and given nothing at all while the music is silent; `--hear mic`
-as it hears a microphone, which keeps giving sound through a silence. Every
-frame is given its music at once, never in the larger pieces a sound device
-can give. `--warm` lets the presets that have a driver hear the skipped music
-too; Marcus's Duel and Refrain hear all of it in the app, so shots of them
-want it at any `--skip`. It warms the drivers only, not the picture's clock or
-what a preset's picture keeps from one frame to the next. `--trace ear.tsv`
-writes down what the ear believed every `--trace-every 0.05` seconds of the
-music, skipped or not: the readout's values, what it sensed beyond the beat,
-the notes and the form, and the driver's own numbers. `--unknowing` senses
-nothing beyond the beat, the notes and the form, to show what a preset draws
-without it, and `--sense ear.tsv` takes that from a trace written before
-instead, row by row as the music's time comes to each, or from a table made up
-like one: a column `t`, in seconds, and one for each value it gives.
+readout. `--hear` has it heard as the app hears it from one of its sources:
+
+- `--hear demo`: exactly as the app plays the demo.
+- `--hear file`: as the app plays a file, which it hears through beside the
+  music, some twenty times faster than it plays (`--survey-speed`, or `done`
+  for a file heard through before it plays). The beat is known once that finds
+  it, and the kinds of part once it has heard the whole file. Nothing is known
+  past the file's end, and a shot plays silence after it, where the app goes
+  on to the next file, or to the same one again.
+- `--hear live`: as the app hears system audio, knowing nothing ahead and
+  telling a new song by ear. Where the music is exactly silent for a second
+  and a half or more, its player is taken to have stopped, and nothing comes
+  at all. A shorter silence is the music's own, and comes with it.
+- `--hear mic`: as the app hears a microphone, which is the same but that
+  every silence comes.
+
+Every frame is given its music at once, never in the larger pieces a sound
+device can give. And a shot starts with its music, as an app that was only
+just opened does. One that is open already has turned its ear up in the quiet
+before a song, and hears the song's first three seconds as louder: to see a
+song begin there, put eight seconds of silence before it.
+
+`--warm` lets the presets that have a driver hear the skipped music too;
+Marcus's Duel and Refrain hear all of it in the app, so shots of them want it
+at any `--skip`. It warms the drivers only, not the picture's clock or what a
+preset's picture keeps from one frame to the next.
+
+`--trace ear.tsv` writes down what the ear believed every `--trace-every 0.05`
+seconds of the music, skipped or not: the readout's values, what it sensed
+beyond the beat, the notes and the form, and the driver's own numbers.
+`--unknowing` senses nothing beyond the beat, the notes and the form, to show
+what a preset draws without it, and `--sense ear.tsv` takes that from a trace
+written before instead. Each row holds until the music's time comes to the
+next, so a trace to be played back wants `--trace-every 0`, a row for every
+frame. `--sense` also takes a table made up like a trace: a column `t`, in
+seconds, one for each value it gives, and `knows`, which tells the drivers
+that ask which of them are known (the bits in
+[sense.rs](src/audio/sense.rs), in hexadecimal).
 
 ## How it works
 

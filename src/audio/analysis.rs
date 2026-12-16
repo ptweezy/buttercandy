@@ -1545,6 +1545,13 @@ impl Analysis {
         self.source = source;
     }
 
+    /// What whoever plays the music has said of it: where it comes from,
+    /// and whether its songs are told by ear.
+    #[cfg(test)]
+    pub fn said(&self) -> (super::Source, bool) {
+        (self.source, self.by_ear)
+    }
+
     /// With the grid telling of songs by its own rules as well as the mind
     /// (to measure the two together).
     #[cfg(test)]

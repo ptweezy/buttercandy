@@ -86,13 +86,16 @@ Headless rendering (no window, no audio device):
                        to begin unless --ui ear), demo (exactly as the app
                        plays the demo track), file (as the app plays a file,
                        which it hears through beside it, learning its beat
-                       and then, at its end, its parts; the demo track is
-                       played as a file of whole passes of its sections),
-                       live (as the app hears system audio: nothing known
-                       ahead, a new song told by ear, and nothing at all
-                       while the music is silent) or mic (as live, but the
-                       silence keeps coming, as from a microphone); every
-                       frame is given its music at once
+                       and then, at its end, its parts, and knows no further
+                       than its end, after which a shot plays silence; the
+                       demo track is played as a file of whole passes of its
+                       sections), live (as the app hears system audio:
+                       nothing known ahead, a new song told by ear, and
+                       nothing at all where the music's player would have
+                       stopped: where it is exactly silent for a second and a
+                       half or more) or mic (as live, but every silence
+                       comes, as from a microphone); every frame is given its
+                       music at once
   --survey-speed <x>   how many times faster than it plays --hear file hears
                        the file through (default 20, about the app's pace on
                        a fast computer; done: all of it before it plays)
@@ -109,15 +112,17 @@ Headless rendering (no window, no audio device):
                        the form, and the driver's own numbers where the
                        preset has one; with several takes, one file each
   --trace-every <secs> time between the rows of --trace (default 0.05; 0 for
-                       every frame)
+                       every frame, as --sense wants a trace to play back)
   --unknowing          sense nothing of the music beyond its beat, its notes
                        and its form (to see what a preset shows without)
   --sense <file.tsv>   take what is sensed beyond the beat, the notes and
                        the form from a --trace written before, row by row as
                        the music's time comes to each, instead of sensing
                        it; or from a table made up like one: a column t, in
-                       seconds, and one for each value it gives (the rest
-                       stay unknown)
+                       seconds, one for each value it gives (the rest stay
+                       unknown), and knows, the bits of those that are known,
+                       for the drivers that ask; what the ear would never
+                       give is refused
   --preset-file <wgsl> render this preset file instead of the built-in preset
                        of the same name (or the one given with --preset);
                        a compile error is printed and exits non-zero

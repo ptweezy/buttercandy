@@ -22,6 +22,7 @@
 - In music from system audio or a microphone, a new song is noticed far more often, even when one runs straight into the next, and a pause is no longer taken for one.
 - Snares and hi-hats are heard far better in real music, even under a whole band.
 - In Marcus's Duel, the fighters bow to each other when a new song begins.
+- Pictures taken from the command line (`--shot`) can hear the music as if from system audio, a microphone or a file (`--hear`), and write down what was heard (`--trace`).
 
 ## 1.0.4
 
