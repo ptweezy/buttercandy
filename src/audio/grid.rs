@@ -65,6 +65,11 @@ const LEAST: usize = 200;
 /// minute.
 const SHORTEST: usize = 30;
 const LONGEST: usize = 120;
+/// How many places the comb of the beats is laid from, at the most: one
+/// for each sample of a beat. (Where the music repeats after two beats and
+/// more may say that a beat is a little longer than the longest looked
+/// for.)
+const OFFSETS: usize = LONGEST + 2;
 /// Lags the autocorrelation is taken to: four beats of the slowest tempo.
 const LAGS: usize = 4 * LONGEST + 2;
 /// The beat period music is most often played at, in samples (120 beats a
@@ -233,11 +238,37 @@ pub struct Told {
     pub said_for: f32,
     /// The form net's word, at the hop it is taken (see `Form::advise`).
     pub form: Option<super::form::Said>,
+    /// Whether nobody heard it: it only keeps those after it in their
+    /// places (`missed_after`).
+    pub missed: bool,
 }
 
 #[cfg(test)]
 impl Told {
     pub const NUMBERS: usize = 40 + super::form::Said::NUMBERS;
+
+    /// What stands in a list of hops for one that was never heard, after
+    /// `before`: the same sound going on, and nothing new in it. (A grid
+    /// told it stands still, as the analyzer's own did.)
+    pub fn missed_after(before: Option<&Self>) -> Self {
+        let mut none = [0.0; Self::NUMBERS];
+        // (Nothing is -1.)
+        for i in [10, 11, 12, 14, 15, 40] {
+            none[i] = -1.0;
+        }
+        let none = Self::of(&none);
+        Self {
+            flux: none.flux,
+            kick: None,
+            snare: None,
+            chord: None,
+            hat: None,
+            note: None,
+            form: None,
+            missed: true,
+            ..*before.unwrap_or(&none)
+        }
+    }
 
     /// As numbers (nothing is -1), and from them.
     pub fn numbers(&self) -> [f32; Self::NUMBERS] {
@@ -247,7 +278,7 @@ impl Told {
         out[10] = self.kick.unwrap_or(-1.0);
         out[11] = self.snare.unwrap_or(-1.0);
         out[12] = self.chord.unwrap_or(-1.0);
-        out[13] = self.live as u8 as f32;
+        out[13] = (self.live as u8 + 2 * self.missed as u8) as f32;
         out[14] = self.hat.unwrap_or(-1.0);
         out[15] = self.note.unwrap_or(-1.0);
         out[16..28].copy_from_slice(&self.classes);
@@ -294,7 +325,7 @@ impl Told {
             kick: some(n[10]),
             snare: some(n[11]),
             chord: some(n[12]),
-            live: n[13] > 0.5,
+            live: n[13] % 2.0 > 0.5,
             hat: some(n[14]),
             note: some(n[15]),
             classes: std::array::from_fn(|i| n[16 + i]),
@@ -313,7 +344,52 @@ impl Told {
             },
             said_for: n[39],
             form: (n[40] >= 0.0).then(|| super::form::Said::from(&n[40..])),
+            missed: n[13] > 1.5,
         }
+    }
+}
+
+/// Music a little slower than the slowest beat that is looked for
+/// (`LONGEST`) is counted at its own pace: where it repeats at two beats
+/// and more says how long one is, and that may be past the longest.
+#[test]
+fn a_beat_slower_than_fifty_a_minute_is_counted() {
+    for beat in [1.2, 1.2075] {
+        let mut grid = Grid::new();
+        let mut counted = Vec::new();
+        for hop in 0..12_000 {
+            let since = (hop as f64 * 0.005) % beat;
+            let new = (since < 0.005) as u8 as f32;
+            let told = Hop {
+                flux: [new; 5],
+                level: [0.01 + 0.5 * (-8.0 * since as f32).exp(); 5],
+                classes: [0.1; 12],
+                hits: [new, 0.0],
+                live: true,
+                said: Said::default(),
+                said_for: 0.0,
+            };
+            // (The pulse net has heard it too: else it may be counted in
+            // three to two beats.)
+            let said = Said {
+                tempo: 60.0 / beat as f32,
+                tempo_sure: 0.9,
+                beat: (since / beat) as f32,
+                beat_sure: 0.9,
+                ..Said::default()
+            };
+            grid.advise_beat(said, 0.0);
+            grid.hear(&told, 0.005);
+            if hop % 2000 == 1999 {
+                counted.push(grid.beats());
+            }
+        }
+        // (Over the last twenty seconds of the minute.)
+        let each = 20.0 / (counted[5] - counted[3]);
+        assert!(
+            (each / beat - 1.0).abs() < 0.015,
+            "{beat} s a beat, counted at {each:.3} s"
+        );
     }
 }
 
@@ -706,9 +782,13 @@ pub struct Grid {
 }
 
 impl Grid {
-    /// Advance by `dt` seconds on what was told at a hop.
+    /// Advance by `dt` seconds on what was told at a hop. (One that nobody
+    /// heard leaves the grid where it was.)
     #[cfg(test)]
     pub fn tell(&mut self, told: &Told, dt: f32) {
+        if told.missed {
+            return;
+        }
         self.advise(told.first);
         self.advise_beat(told.said, told.said_for);
         self.hear(&told.hop(), dt);
@@ -826,7 +906,7 @@ impl Grid {
             peaks: [0.0; 5],
             flat: vec![0.0; SPAN],
             acf: vec![0.0; LAGS + 1],
-            comb: vec![0.0; LONGEST + 2],
+            comb: vec![0.0; OFFSETS],
             raw: vec![0.0; LONGEST + 1],
             salience: vec![0.0; LONGEST + 1],
             struck: [vec![0.0; SPAN], vec![0.0; SPAN]],
@@ -1324,6 +1404,14 @@ impl Grid {
         self.songs
     }
 
+    /// How much of the newest of what it has heard the grid goes by, in
+    /// seconds: ten at most, and once it has begun again, what it kept then
+    /// and what it has heard since. (When a song has just been told, that
+    /// is what it takes to be the new song's.)
+    pub fn goes_by(&self) -> f32 {
+        self.filled as f32 / RATE as f32
+    }
+
     /// Whoever plays the music says that what sounds next is another song
     /// (a file has been loaded): it is one from its first sound, silence
     /// before it or none.
@@ -1381,16 +1469,17 @@ impl Grid {
 
     /// Another song has begun a moment ago, with no silence before it:
     /// so says the mind (mind.rs), which hears a change of song in the
-    /// sound itself. It is counted, unless a song was told in the last
-    /// `HEARD` seconds (the same one, told here by the silence before it or
-    /// by its tempo), and the music is heard afresh from about where the
-    /// song began, as after a change of tempo.
-    pub fn another_song(&mut self) {
-        if self.time - self.told_at < HEARD {
+    /// sound itself; or so it said, `waited` seconds ago. It is counted,
+    /// unless a song was told in the `HEARD` seconds before it said so (the
+    /// same one, told here by the silence before it or by its tempo), and
+    /// the music is heard afresh from about where the song began, as after
+    /// a change of tempo.
+    pub fn another_song(&mut self, waited: f32) {
+        if self.time - (waited as f64) - self.told_at < HEARD {
             return;
         }
         self.told_song();
-        self.begin_again(SINCE);
+        self.begin_again(SINCE + (waited * RATE as f32).round() as usize);
         self.lead_anew();
     }
 
@@ -1812,7 +1901,8 @@ impl Grid {
                 let of = |j: i64| near[j.clamp(0, n as i64 - 1) as usize];
                 of(i as i64) * (1.0 - f) + of(i as i64 + 1) * f
             };
-            let mut agreed = [0.0f32; LONGEST + 1];
+            // (One for each place the comb is laid from.)
+            let mut agreed = [0.0f32; OFFSETS];
             let late = (LATE as f64) * RATE;
             for (phi, agreed) in agreed.iter_mut().enumerate().take(offsets) {
                 let (mut s, mut all, mut w) = (0.0, 0.0, 1.0);

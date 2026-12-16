@@ -54,11 +54,12 @@ pub struct Heard {
 }
 
 /// Play a song through an analyzer as a display of `fps` frames a second
-/// does: `each` sees the analyzer after every frame, with how far into the
-/// song that is, in seconds. With `known`, the music is known ahead as it
-/// is when a file is played here: after each frame the analyzer is told
-/// what the scorer (ahead.rs) heard of the song about where it has heard
-/// to. (Presets' drivers are tested with it too.)
+/// does: `each` sees the analyzer after every frame, updated and followed
+/// as the app does it, with how far into the song that is, in seconds.
+/// With `known`, the music is known ahead as it is when a file is played
+/// here: after each frame the analyzer is told what the scorer (ahead.rs)
+/// heard of the song about where it has heard to. (Presets' drivers are
+/// tested with it too.)
 pub fn play(track: &Track, fps: f32, known: bool, mut each: impl FnMut(f64, &Analysis)) {
     use super::ahead::{self, Ahead, REACH};
     let tap = Tap::new();
@@ -89,6 +90,20 @@ pub fn play(track: &Track, fps: f32, known: bool, mut each: impl FnMut(f64, &Ana
         super::resample::Resampler::new(RATE, rate).process(&track.audio, &mut brought);
     }
     let audio = if rate == RATE { &track.audio } else { &brought };
+    // (Through the capture condition `BUTTERCANDY_CAPTURE` names, if it
+    // names one: music from elsewhere, so not known ahead.)
+    if let Some(c) = super::capture::from_env() {
+        assert!(
+            !known,
+            "music the app plays itself is not heard through a capture condition"
+        );
+        super::capture::hand_over(&c, audio, rate, &mut a, fps, |a, t| {
+            // (Followed each frame, as below.)
+            a.follow(None);
+            each(t, a);
+        });
+        return;
+    }
     tap.set_rate(rate);
     let hits = known.then(|| ahead::score(audio, rate, a.sensitivity, a.reactivity));
     let total = audio.len() / 2;
@@ -102,13 +117,15 @@ pub fn play(track: &Track, fps: f32, known: bool, mut each: impl FnMut(f64, &Ana
         tap.push_interleaved(&audio[played * 2..until * 2], 2);
         played = until;
         a.update(Some(&tap), 1.0 / fps);
-        // (What is sensed of the music, as the app gathers it each frame.
-        // A copy: what is heard is the same without it.)
-        a.gather_sense();
         if let Some(hits) = &hits {
             let now = tap.written();
             a.ahead = Some(Ahead::of(hits, 1, now, now + (REACH * rate as f64) as u64, rate));
         }
+        // (Followed each frame, as the app does (app.rs): that is where
+        // each part has its word on the frame, and where what is sensed is
+        // gathered. With nothing known of the song from having heard it
+        // through before, as of music from elsewhere.)
+        a.follow(None);
         each(until as f64 / rate as f64, &a);
     }
 }
@@ -691,7 +708,8 @@ fn songs() -> Vec<&'static str> {
 /// The band heard at `fps`, as its scores are kept (scores.rs): with
 /// the sample rate it is brought to first, how the mind is asked, how
 /// reactive the analyzer is and which songs, where those are set, after
-/// commas (a song's own scores add `/` and its name).
+/// commas (a song's own scores add `/` and its name). What is named here,
+/// the rows' condition does not name again (`scores::BY_THE_BAND`).
 fn band_set(fps: f32) -> String {
     let mut set = format!("band@{fps}");
     for (name, says) in [

@@ -12,10 +12,24 @@ impl Analysis {
     /// A look at the music, where the analyzer has a mind (after it).
     pub(super) fn hear_roles(&mut self, _look: &Look) {}
 
-    /// Another song has begun.
-    pub(super) fn begin_song_roles(&mut self) {}
+    /// Another song began `ago` seconds back: what was heard since is the
+    /// new song's, to keep (see `begin_song_parts` in analysis.rs).
+    pub(super) fn begin_song_roles(&mut self, _ago: f32) {}
 
-    /// A note of the tune is confirmed: its pitch (Hz, 0 where it could not
-    /// be told; `note_pitch`) and when, in seconds of music heard.
-    pub(super) fn hear_note(&mut self, _pitch: f32, _at: f64) {}
+    /// A note is confirmed, where the analyzer has a mind (so not in a
+    /// survey or the scorer ahead, where none of this is heard). `pitch` is
+    /// a MIDI note number with its fraction (60 is middle C, 69 the A
+    /// above it; an octave is 12), or 0 where it could not be told; `hard`
+    /// is how hard it was struck, 0..1 against the hardest lately; `at` is
+    /// when it was confirmed, in seconds of music heard (`Analysis::time`),
+    /// a few hundredths after it sounded. (Two confirmed in one hop have
+    /// the same `at`, the first struck handed on first.)
+    ///
+    /// The pitch is the first guess. A voice slides up to its note, and so
+    /// `note_pitch` follows it for `FOLLOW` longer: where it settled stands
+    /// there by then, the newest note's first, until four more have come.
+    ///
+    /// Called before the hop's look is heard, and before another song that
+    /// is told in the same hop: that song's `begin_song_roles` follows.
+    pub(super) fn hear_note(&mut self, _pitch: f32, _hard: f32, _at: f64) {}
 }

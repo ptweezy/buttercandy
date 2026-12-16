@@ -129,8 +129,10 @@ pub struct Track {
     pub truth: Truth,
     /// Every note the band played, as it was written: when, how long, its
     /// pitch, how hard, which instrument and where, and the part it plays.
-    /// (What a measure needs to know of a song beyond `truth`, it reads
-    /// here, in its own file. Empty for a recording.)
+    /// In the order they were written, not in that of time: a bar's bass
+    /// line may stand before its drums. (What a measure needs to know of a
+    /// song beyond `truth`, it reads here, in its own file. Empty for a
+    /// recording.)
     #[allow(dead_code)]
     pub(super) notes: Vec<(Note, Role)>,
 }

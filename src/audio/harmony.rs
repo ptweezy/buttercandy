@@ -88,6 +88,11 @@ const LEAD: f32 = 0.03;
 /// net's word on the key takes to count in full (seconds): it hears the
 /// last 25 seconds, so for a while it still hears the song before.
 const RAMP: f32 = 20.0;
+/// How long what a key is found in is kept, moment by moment, and how long
+/// a moment is (seconds): another song is told some time after it began, and
+/// its key is found in all that was heard of it.
+const KEPT: f32 = 20.0;
+const MOMENT: f32 = 0.05;
 /// How far the harmony net's teaching softens the chord and the key marked
 /// (teach/teach_chords.py): it is taught to be this much less than certain,
 /// with that much shared out among all it can answer. So it says less than
@@ -168,6 +173,22 @@ pub struct Harmony {
     song_was: Option<Chord>,
     since_song: f32,
     ramp: bool,
+    /// What its key was found in lately (`KEPT` seconds of music), and the
+    /// moment under way.
+    lately: std::collections::VecDeque<Moment>,
+    moment: Moment,
+}
+
+/// What a key is found in, summed up over a moment of music: when it ended
+/// (by the harmony's clock) and how long it lasted, the chroma, how much of
+/// a tune there was (0..1), and the net's word on each key.
+#[derive(Clone, Default)]
+struct Moment {
+    at: f32,
+    dt: f32,
+    chroma: [f32; 12],
+    tuned: f32,
+    keys: [f32; 24],
 }
 
 /// A key followed through the music: the chroma over the last half minute
@@ -239,6 +260,8 @@ impl Harmony {
             song_was: None,
             since_song: 0.0,
             ramp: false,
+            lately: std::collections::VecDeque::with_capacity((KEPT / MOMENT) as usize + 1),
+            moment: Moment::default(),
         }
     }
 
@@ -271,16 +294,23 @@ impl Harmony {
         true
     }
 
-    /// Another song has begun: the key heard song by song starts over, and
-    /// the key it was in, if it was known, is the one its next key is told
-    /// from. Where the song began with no silence before it, the harmony
-    /// net's word on the key builds up over its first `RAMP` seconds
-    /// (`ramp`).
-    pub fn begin_song(&mut self, ramp: bool) {
+    /// Another song began `ago` seconds back: the key heard song by song
+    /// starts over, with what has been heard since, and the key it was in,
+    /// if it was known, is the one its next key is told from. Where the song
+    /// began with no silence before it, the harmony net's word on the key
+    /// builds up over its first `RAMP` seconds (`ramp`).
+    pub fn begin_song(&mut self, ago: f32, ramp: bool) {
         self.song_was = (self.by_song.sure >= KNOWN).then_some(self.by_song.key);
         self.by_song.begin_again();
-        self.since_song = 0.0;
-        self.ramp = ramp;
+        (self.since_song, self.ramp) = (0.0, ramp);
+        let from = self.clock - ago;
+        let lately = std::mem::take(&mut self.lately);
+        for moment in lately.iter().filter(|m| m.at - m.dt >= from) {
+            self.since_song = moment.at - from;
+            self.hear_song(moment, KEY_WORD);
+        }
+        self.lately = lately;
+        self.since_song = ago;
     }
 
     /// Take the harmony net's word (chords.bin: a net taught on pieces
@@ -399,24 +429,15 @@ impl Harmony {
         self.since_song += dt;
         self.key_age += dt;
         if music {
-            let ramp = if self.ramp {
-                (self.since_song / RAMP).min(1.0)
-            } else {
-                1.0
+            let heard = Moment {
+                at: self.clock,
+                dt,
+                chroma: *chroma,
+                tuned,
+                keys: self.told_keys,
             };
-            let told = self
-                .by_song
-                .follow(chroma, tuned, key_word * ramp, &self.told_keys, dt, self.clock);
-            if let Some(change) = told {
-                self.key_age = self.clock - change.began;
-                // (The song's first key is told from the last song's, with
-                // no step; a change of key within the song, by its step.)
-                (self.key_before, self.key_step) = if change.first {
-                    (self.song_was, 0)
-                } else {
-                    (Some(change.before), step(change.before, self.by_song.key))
-                };
-            }
+            self.hear_song(&heard, key_word);
+            self.keep(&heard);
         }
         (self.song_key, self.song_key_sure) = (self.by_song.key, self.by_song.sure);
         let shown = if self.keys_by_song {
@@ -425,6 +446,57 @@ impl Harmony {
             &self.through
         };
         (self.key, self.key_sure) = (shown.key, shown.sure);
+    }
+
+    /// Finds the song's key in a moment more of it, the net's word on each
+    /// key weighing `key_word` at the most: after a song that began with no
+    /// silence before it, it builds up over its first `RAMP` seconds.
+    fn hear_song(&mut self, heard: &Moment, key_word: f32) {
+        let ramp = if self.ramp {
+            (self.since_song / RAMP).min(1.0)
+        } else {
+            1.0
+        };
+        let told = self.by_song.follow(
+            &heard.chroma,
+            heard.tuned,
+            key_word * ramp,
+            &heard.keys,
+            heard.dt,
+            heard.at,
+        );
+        if let Some(change) = told {
+            self.key_age = self.clock - change.began;
+            // (The song's first key is told from the last song's, with no
+            // step; a change of key within the song, by its step.)
+            (self.key_before, self.key_step) = if change.first {
+                (self.song_was, 0)
+            } else {
+                (Some(change.before), step(change.before, self.by_song.key))
+            };
+        }
+    }
+
+    /// Keeps what a key is found in, a moment at a time, for a song that is
+    /// told some time after it began.
+    fn keep(&mut self, heard: &Moment) {
+        let m = &mut self.moment;
+        let (before, now) = (m.tuned * m.dt, heard.tuned * heard.dt);
+        let tune = (before + now).max(1e-9);
+        for (c, h) in m.chroma.iter_mut().zip(&heard.chroma) {
+            *c = (*c * before + h * now) / tune;
+        }
+        (m.at, m.dt, m.keys) = (heard.at, m.dt + heard.dt, heard.keys);
+        m.tuned = (before + now) / m.dt.max(1e-9);
+        if m.dt < MOMENT - 1e-4 {
+            return;
+        }
+        while self.lately.front().is_some_and(|m| self.clock - m.at > KEPT)
+            || self.lately.len() == self.lately.capacity()
+        {
+            self.lately.pop_front();
+        }
+        self.lately.push_back(std::mem::take(&mut self.moment));
     }
 }
 
@@ -694,7 +766,7 @@ mod tests {
         let mut h = Harmony::new();
         progression(&mut h, 0, 8);
         assert!(h.song_key_sure > KNOWN, "sure {}", h.song_key_sure);
-        h.begin_song(false);
+        h.begin_song(0.0, false);
         // I IV V I in E flat, a second a chord.
         for root in [3, 8, 10, 3] {
             hear(
@@ -711,13 +783,36 @@ mod tests {
     }
 
     #[test]
+    fn a_song_told_late_is_heard_from_its_start() {
+        let (c, e_flat) = (Chord { root: 0, minor: false }, Chord { root: 3, minor: false });
+        let mut h = Harmony::new();
+        progression(&mut h, 0, 8);
+        // I IV V I in E flat, a second a chord, before the song is told.
+        for root in [3, 8, 10, 3] {
+            hear(
+                &mut h,
+                &chroma(&[(root, 1.0), ((root + 4) % 12, 0.8), ((root + 7) % 12, 0.9)]),
+                0.0,
+                1.0,
+            );
+        }
+        assert_eq!(h.song_key, c, "{}", h.song_key.name());
+        h.begin_song(4.0, false);
+        hear(&mut h, &chroma(&[(3, 1.0), (7, 0.8), (10, 0.9)]), 0.0, 0.02);
+        assert_eq!(h.song_key, e_flat, "{}", h.song_key.name());
+        assert_eq!((h.key_before, h.key_step), (Some(c), 0));
+        // It began to lead in the song, not before it.
+        assert!(h.key_age > 2.0 && h.key_age < 4.1, "age {}", h.key_age);
+    }
+
+    #[test]
     fn a_few_chords_do_not_unseat_a_known_key() {
         let mut h = Harmony::new();
         progression(&mut h, 0, 8);
         let key = h.song_key;
         // A break is taken for a new song, and the same one goes on from
         // another chord: F, G, A minor and E minor, two seconds each.
-        h.begin_song(false);
+        h.begin_song(0.0, false);
         for notes in [[5, 9, 0], [7, 11, 2], [9, 0, 4], [4, 7, 11]] {
             let chord = chroma(&[(notes[0], 1.0), (notes[1], 0.8), (notes[2], 0.9)]);
             for _ in 0..120 {

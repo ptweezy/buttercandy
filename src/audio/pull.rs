@@ -427,9 +427,13 @@ impl Default for Pull {
 }
 
 impl Pull {
-    /// Another song has begun: nothing is expected of it yet.
-    fn begin_song(&mut self) {
-        (self.known, self.next, self.surprise, self.per_bar) = (false, 0.0, 0.0, 0.0);
+    /// Another song began at `from` (by the analyzer's clock): nothing is
+    /// expected of it yet, and it has not come home.
+    fn begin_song(&mut self, from: f64) {
+        // (The chord that has settled last is the song's first, which
+        // follows none, if it began in the song.)
+        self.known &= self.settled_since >= from;
+        (self.next, self.surprise, self.per_bar) = (0.0, 0.0, 0.0);
         (self.home_at, self.home_strength) = (f64::NEG_INFINITY, 0.0);
         *self.followed = Followed::new();
         self.beats = Beats::new();
@@ -563,14 +567,16 @@ impl Analysis {
         self.pull.hear(&self.chords, looked, &count, self.time);
     }
 
-    /// Another song has begun: the key heard song by song starts over, and
-    /// so does what is expected of the harmony. The harmony net's word on
-    /// the key counts in full at once where a silence came before the song,
-    /// and builds up otherwise: it still hears the song before.
-    pub(super) fn begin_song_pull(&mut self) {
+    /// Another song began `ago` seconds back: the key heard song by song
+    /// starts over, and so does what is expected of the harmony, both with
+    /// what has been heard since (see `begin_song_parts` in analysis.rs).
+    /// The harmony net's word on the key counts in full at once where a
+    /// silence came before the song, and builds up otherwise: it still hears
+    /// the song before.
+    pub(super) fn begin_song_pull(&mut self, ago: f32) {
         let after_a_silence = self.grid.after_a_silence();
-        self.chords.begin_song(!after_a_silence);
-        self.pull.begin_song();
+        self.chords.begin_song(ago, !after_a_silence);
+        self.pull.begin_song(self.time - ago as f64);
     }
 
     /// A frame of the picture, `dt` seconds long, with what is `known` of
@@ -783,8 +789,8 @@ mod tests {
             p.play(Some(C), 4.0, true);
         }
         assert!(p.pull.homes > 0 && p.pull.home_at.is_finite());
-        p.harmony.begin_song(false);
-        p.pull.begin_song();
+        p.harmony.begin_song(0.0, false);
+        p.pull.begin_song(p.time);
         assert_eq!(p.pull.home_at, f64::NEG_INFINITY);
         // (The chord of the song before is no chord to come home from.)
         let homes = p.pull.homes;
@@ -792,6 +798,26 @@ mod tests {
         p.play(Some(C), 4.0, true);
         assert_eq!(p.pull.homes, homes);
         assert_eq!(p.pull.surprise, 0.0);
+    }
+
+    #[test]
+    fn a_song_told_late_keeps_its_first_chord() {
+        for told_at_once in [true, false] {
+            let mut p = Player::new();
+            for _ in 0..4 {
+                p.play(Some(G), 4.0, true);
+                p.play(Some(C), 4.0, true);
+            }
+            // Another song begins on F, two seconds before it is told; or
+            // it is told at once, and F was the last chord of the one before.
+            p.play(Some(F), 4.0, true);
+            let ago = if told_at_once { 0.0 } else { 2.1 };
+            p.harmony.begin_song(ago, true);
+            p.pull.begin_song(p.time - ago as f64);
+            // Its next chord follows F, or follows none.
+            p.play(Some(A_MINOR), 2.0, true);
+            assert_eq!(p.pull.surprise == 0.0, told_at_once, "{}", p.pull.surprise);
+        }
     }
 
     #[test]

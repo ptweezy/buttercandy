@@ -424,9 +424,23 @@ impl Mind {
         (self.armed, self.told, self.sure_for) = (false, 0.0, 0);
     }
 
+    /// For a test that says when another song begins: a mind that is as
+    /// good as certain that one has, or that none has, whatever it hears.
+    #[cfg(test)]
+    pub fn certain(&mut self, another: bool) {
+        self.net.answer.bias[answer::ANOTHER] = if another { 1e3 } else { -1e3 };
+    }
+
+    /// Whether it has been unsure of a new song since it last told of one
+    /// (or was told of one, `told_already`): half as sure as it must be to
+    /// tell of one, or less.
+    pub fn unsure_since(&self) -> bool {
+        self.armed
+    }
+
     /// Take in a look. Twice a second the answers are made anew, and then
     /// this is whether another song has begun: the mind is sure of one,
-    /// and has not said so of this one already.
+    /// and has not said so of this one already. (It says so once.)
     pub fn see(&mut self, look: &Look) -> bool {
         self.looks[self.seen % CHUNK] = *look;
         let made = self.same.hear(look);
@@ -660,8 +674,17 @@ impl Default for Mind {
 impl super::analysis::Analysis {
     /// Whether the mind's word that another song has begun is told to the
     /// grid just now (where the mind is asked where songs begin at all).
+    /// Asked at each look while such a word waits. One held back here is
+    /// not lost: it is told once this allows it, as having begun that much
+    /// longer ago (`Grid::another_song`), unless the mind has been unsure of
+    /// it by then, or the grid has told of a song by itself.
     pub(super) fn tell_allowed(&self) -> bool {
-        true
+        // (A test may hold every one back.)
+        #[cfg(test)]
+        let held = self.tells_held;
+        #[cfg(not(test))]
+        let held = false;
+        !held
     }
 }
 
