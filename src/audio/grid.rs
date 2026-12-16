@@ -233,11 +233,37 @@ pub struct Told {
     pub said_for: f32,
     /// The form net's word, at the hop it is taken (see `Form::advise`).
     pub form: Option<super::form::Said>,
+    /// Whether nobody heard it: it only keeps those after it in their
+    /// places (`missed_after`).
+    pub missed: bool,
 }
 
 #[cfg(test)]
 impl Told {
     pub const NUMBERS: usize = 40 + super::form::Said::NUMBERS;
+
+    /// What stands in a list of hops for one that was never heard, after
+    /// `before`: the same sound going on, and nothing new in it. (A grid
+    /// told it stands still, as the analyzer's own did.)
+    pub fn missed_after(before: Option<&Self>) -> Self {
+        let mut none = [0.0; Self::NUMBERS];
+        // (Nothing is -1.)
+        for i in [10, 11, 12, 14, 15, 40] {
+            none[i] = -1.0;
+        }
+        let none = Self::of(&none);
+        Self {
+            flux: none.flux,
+            kick: None,
+            snare: None,
+            chord: None,
+            hat: None,
+            note: None,
+            form: None,
+            missed: true,
+            ..*before.unwrap_or(&none)
+        }
+    }
 
     /// As numbers (nothing is -1), and from them.
     pub fn numbers(&self) -> [f32; Self::NUMBERS] {
@@ -247,7 +273,7 @@ impl Told {
         out[10] = self.kick.unwrap_or(-1.0);
         out[11] = self.snare.unwrap_or(-1.0);
         out[12] = self.chord.unwrap_or(-1.0);
-        out[13] = self.live as u8 as f32;
+        out[13] = (self.live as u8 + 2 * self.missed as u8) as f32;
         out[14] = self.hat.unwrap_or(-1.0);
         out[15] = self.note.unwrap_or(-1.0);
         out[16..28].copy_from_slice(&self.classes);
@@ -294,7 +320,7 @@ impl Told {
             kick: some(n[10]),
             snare: some(n[11]),
             chord: some(n[12]),
-            live: n[13] > 0.5,
+            live: n[13] % 2.0 > 0.5,
             hat: some(n[14]),
             note: some(n[15]),
             classes: std::array::from_fn(|i| n[16 + i]),
@@ -313,6 +339,7 @@ impl Told {
             },
             said_for: n[39],
             form: (n[40] >= 0.0).then(|| super::form::Said::from(&n[40..])),
+            missed: n[13] > 1.5,
         }
     }
 }
@@ -706,9 +733,13 @@ pub struct Grid {
 }
 
 impl Grid {
-    /// Advance by `dt` seconds on what was told at a hop.
+    /// Advance by `dt` seconds on what was told at a hop. (One that nobody
+    /// heard leaves the grid where it was.)
     #[cfg(test)]
     pub fn tell(&mut self, told: &Told, dt: f32) {
+        if told.missed {
+            return;
+        }
         self.advise(told.first);
         self.advise_beat(told.said, told.said_for);
         self.hear(&told.hop(), dt);

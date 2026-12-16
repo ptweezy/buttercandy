@@ -12,6 +12,9 @@ use std::io::Write;
 /// table `BUTTERCANDY_SCORES` names (if it names one). The value is kept
 /// whole, not rounded as it is printed.
 pub fn row(test: &str, set: &str, name: &str, value: f64) {
+    // (First of all: a score is refused where a condition is named and
+    // nothing was heard through it.)
+    let condition = super::capture::heard_as();
     let Some(path) = std::env::var_os("BUTTERCANDY_SCORES") else {
         return;
     };
@@ -20,7 +23,6 @@ pub fn row(test: &str, set: &str, name: &str, value: f64) {
     } else {
         "chosen"
     };
-    let condition = std::env::var("BUTTERCANDY_CAPTURE").unwrap_or_else(|_| "clean".to_string());
     let line = format!("{test}\t{set}\t{half}\t{condition}\t{name}\t{value}\n");
     std::fs::OpenOptions::new()
         .create(true)

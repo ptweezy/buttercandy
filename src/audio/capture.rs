@@ -13,9 +13,9 @@
 //!   once (its time through the air is taken out: a listener beside the
 //!   microphone hears the music that much later too), and every stage is
 //!   aligned, so a song's marks stay where they were and every scorer works
-//!   unchanged. Only the
-//!   handing over is late, as a sound card's is, and `feed` says how far
-//!   into the music the analyzer has been given.
+//!   unchanged. Only the handing over is late, as a sound card's is: `feed`
+//!   says where in the music the picture stands, and keeps what is told of
+//!   each hop and each look in step with the music.
 //! - **Everything is deterministic.** A named condition's dice come from its
 //!   name (or its twin's) and the piece's seed; its room from its name
 //!   alone, so that every piece is heard in the same room.
@@ -36,12 +36,16 @@
 //! `a` reads `20 log10 a`. A noise set against the music is set by
 //! A-weighted power, roughly as loud as the ear finds it.
 
+use std::collections::BTreeSet;
 use std::f32::consts::{FRAC_1_SQRT_2, LN_10, PI, TAU};
 use std::ops::Range;
+use std::sync::Mutex;
 
 use super::Source;
-use super::analysis::Analysis;
+use super::analysis::{Analysis, PACE};
 use super::band::Rng;
+use super::grid::Told;
+use super::looks::{EARLY, EVERY, FLUX, MEASURES, WIDTH};
 use super::resample::Resampler;
 use super::ring::Tap;
 
@@ -51,7 +55,7 @@ pub use streams::*;
 /// The simulator's version. Raise it whenever what a condition makes of the
 /// music changes while its definition stays the same, so that sound kept
 /// from an older simulator (a cache) is refused.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 
 /// Mixed into the dice of every condition drawn for teaching, so that no
 /// teaching draw repeats a measuring one.
@@ -107,15 +111,17 @@ pub const BATTERY: [&str; 12] = [
     "clean", "rate44", "blocks", "volume", "dings", "system", "room", "living", "phone", "desk", "party", "headset",
 ];
 
-/// Named conditions reported apart: `system` with silence handed over as
-/// zeros (loopback that does not stall), and `living` through the strong
-/// noise suppression some systems put on a microphone. Each rolls its
-/// twin's dice, so that only what sets it apart differs.
-pub const APART: [&str; 2] = ["system-zeros", "suppressed"];
+/// Named conditions reported apart: `blocks` with no frame of the picture
+/// late, `system` with a stopped player's silence handed over as zeros
+/// (loopback that does not stall), and `living` through the strong noise
+/// suppression some systems put on a microphone. Each rolls its twin's
+/// dice, so that only what sets it apart differs.
+pub const APART: [&str; 3] = ["blocks-smooth", "system-zeros", "suppressed"];
 
 /// Whose dice a condition rolls: its own, or its twin's.
 fn twin(name: &str) -> &str {
     match name {
+        "blocks-smooth" => "blocks",
         "system-zeros" => "system",
         "suppressed" => "living",
         _ => name,
@@ -158,6 +164,7 @@ pub fn named(name: &str) -> Option<Condition> {
         "clean" => {}
         "rate44" => c.deliver.rate = 44_100,
         "blocks" => c.deliver = blocks,
+        "blocks-smooth" => c.deliver = Deliver { slow: false, ..blocks },
         "volume" => c.events.volume = true,
         "dings" => c.events.dings = true,
         "system" | "system-zeros" => {
@@ -328,6 +335,46 @@ pub fn stamp_for(value: Option<&str>) -> Option<(String, Vec<u8>)> {
     Some((name, stamp))
 }
 
+/// The conditions something has been heard through, in this run of the
+/// tests.
+static THROUGH: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+/// Notes that something is heard through the condition named `name` (or is
+/// read from where it was kept, heard through it before).
+pub fn heard_through(name: &str) {
+    let mut through = THROUGH.lock().unwrap_or_else(|e| e.into_inner());
+    if !through.contains(name) {
+        through.insert(name.into());
+    }
+}
+
+/// What a score is heard as: `clean`, or what `BUTTERCANDY_CAPTURE` names
+/// once something has been heard through it. A measure that does not know
+/// the switch (it feeds an analyzer for itself) has heard the music clean,
+/// and may not keep its scores as heard through a condition.
+pub fn heard_as() -> String {
+    let through = THROUGH.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    named_as(std::env::var("BUTTERCANDY_CAPTURE").ok().as_deref(), &through)
+}
+
+/// `heard_as`, for a value of `BUTTERCANDY_CAPTURE` and what has been heard
+/// through.
+fn named_as(value: Option<&str>, through: &BTreeSet<String>) -> String {
+    match value.map(str::trim) {
+        None | Some("" | "clean") => "clean".into(),
+        Some(name) => {
+            // (A stream's microphone is named after the `@`.)
+            let by = name.rsplit('@').next().unwrap_or(name);
+            assert!(
+                through.contains(by),
+                "nothing was heard through BUTTERCANDY_CAPTURE={name}, only through {through:?}: this measure does \
+                 not know the switch (it must hear through judge::play or capture::hand_over)"
+            );
+            name.into()
+        }
+    }
+}
+
 /// A piece of music's seed, from its samples: so a song is heard through a
 /// condition alike in every measure, wherever it stands in whatever list.
 pub fn seed_of(music: &[f32]) -> u64 {
@@ -386,6 +433,7 @@ impl Condition {
     /// What the analyzer would be given of `music` (interleaved stereo at
     /// `rate`) under this condition, for the piece seeded `seed`.
     pub fn apply(&self, music: &[f32], rate: u32, seed: u64) -> Captured {
+        heard_through(&self.name);
         let frames = music.len() / 2;
         let mut spans = vec![Span {
             from: 0.0,
@@ -762,8 +810,8 @@ pub struct Block {
     pub frames: usize,
     /// When it is handed over, seconds into the music.
     pub arrives: f64,
-    /// Whether it is handed over at all (loopback sends nothing while the
-    /// system is silent).
+    /// Whether it is handed over at all (loopback may send nothing once the
+    /// player has stopped).
     pub sent: bool,
 }
 
@@ -823,10 +871,17 @@ pub struct Deliver {
     /// Whether frames of the picture come late now and then: 0.3 s about
     /// every 20 s, and 1 s about every 2 min.
     pub slow: bool,
-    /// Whether blocks of silence are not handed over at all, as Windows
-    /// loopback sends nothing while the system is silent.
+    /// Whether nothing is handed over once the player has stopped, as
+    /// Windows loopback sends nothing while nothing plays: from the first
+    /// block of a silence of `STOPPED` seconds.
     pub stall: bool,
 }
+
+/// How long a silence lasts where the player has stopped, at the least,
+/// seconds. One that is running hands over the silence in its music, and
+/// the music must not close up over it: the longest inside 220 songs is
+/// 1.4 s of nothing but zeros.
+pub const STOPPED: f64 = 1.5;
 
 /// How big the blocks are.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -855,15 +910,22 @@ impl Deliver {
     /// The blocks `audio` is handed over in, and the frames of the picture
     /// that come late.
     fn schedule(&self, audio: &[f32], channels: usize, rng: &mut Rng) -> (Vec<Block>, Vec<(f64, f32)>) {
-        let rate = self.rate as f64;
-        let frames = audio.len() / channels;
+        let blocks = self.cut(audio, channels, rng);
+        // (Drawn after the blocks, which are then the same without them.)
         let slow = if self.slow {
-            slow_frames(frames as f64 / rate, rng)
+            slow_frames((audio.len() / channels) as f64 / self.rate as f64, rng)
         } else {
             Vec::new()
         };
+        (blocks, slow)
+    }
+
+    /// `audio` cut into the blocks it is handed over in.
+    fn cut(&self, audio: &[f32], channels: usize, rng: &mut Rng) -> Vec<Block> {
+        let rate = self.rate as f64;
+        let frames = audio.len() / channels;
         let size = match self.blocks {
-            Blocks::Ideal => return (Vec::new(), slow),
+            Blocks::Ideal => return Vec::new(),
             Blocks::Seconds(s) => (s as f64 * rate).round() as usize,
             Blocks::Drawn => match rng.below(4) {
                 0 => (0.01 * rate).round() as usize,
@@ -875,6 +937,11 @@ impl Deliver {
         .max(1);
         let period = size as f64 / rate;
         let delay = rng.within(self.delay.0, self.delay.1) as f64;
+        let stopped = if self.stall {
+            silences(audio, channels, (STOPPED * rate).round() as usize)
+        } else {
+            Vec::new()
+        };
         let mut blocks = Vec::with_capacity(frames / size + 1);
         let (mut start, mut last) = (0, 0.0f64);
         while start < frames {
@@ -882,10 +949,7 @@ impl Deliver {
             let done = (start + n) as f64 / rate;
             let wander = rng.within(-self.jitter, self.jitter) as f64 * period;
             let arrives = (done + delay + wander).max(done + 0.0005).max(last);
-            let sent = !self.stall
-                || audio[start * channels..(start + n) * channels]
-                    .iter()
-                    .any(|&v| v != 0.0);
+            let sent = !stopped.iter().any(|s| s.start <= start && start + n <= s.end);
             blocks.push(Block {
                 start,
                 frames: n,
@@ -894,8 +958,25 @@ impl Deliver {
             });
             (start, last) = (start + n, arrives);
         }
-        (blocks, slow)
+        blocks
     }
+}
+
+/// Where `audio` (`channels` to a frame) is nothing but zeros for `least`
+/// frames or more.
+fn silences(audio: &[f32], channels: usize, least: usize) -> Vec<Range<usize>> {
+    let mut found = Vec::new();
+    let mut from = None;
+    for (i, frame) in audio.chunks_exact(channels).enumerate() {
+        if frame.iter().all(|&v| v == 0.0) {
+            from.get_or_insert(i);
+        } else if let Some(from) = from.take() {
+            found.push(from..i);
+        }
+    }
+    found.extend(from.map(|from| from..audio.len() / channels));
+    found.retain(|s: &Range<usize>| s.len() >= least);
+    found
 }
 
 /// When frames of the picture come late, in `secs` of music: 0.3 s every
@@ -985,18 +1066,61 @@ pub fn turns(c: &Captured, fps: f32) -> Vec<Turn> {
 }
 
 /// Hand `c` over to the analyzer as the app does, at `fps` frames of the
-/// picture a second: `each` sees the analyzer after every frame, with how
-/// far into the music it has been given (seconds).
+/// picture a second: `each` sees the analyzer after every frame, with where
+/// in the music the picture then stands (seconds). That is as far as the
+/// analyzer has heard, and on from there by the picture's own clock until
+/// the next block comes: the count it shows, and how old it says each hit
+/// is, are by that clock. What it keeps of every hop and every look
+/// (`Analysis::told`, `looks`) is kept in step with the music (`line_up`).
 pub fn feed(c: &Captured, a: &mut Analysis, fps: f32, mut each: impl FnMut(&mut Analysis, f64)) {
     let tap = Tap::new();
     tap.set_rate(c.rate);
-    let channels = c.channels.max(1);
+    let (rate, channels) = (c.rate as f64, c.channels.max(1));
+    let (mut kept, mut stands) = ([0; 2], 0.0f64);
     for turn in turns(c, fps) {
         for r in &turn.push {
             tap.push_interleaved(&c.audio[r.start * channels..r.end * channels], channels);
         }
         a.update(Some(&tap), turn.dt);
-        each(a, turn.heard);
+        let now = turn.heard - (tap.written() as f64 - a.heard_to() as f64) / rate;
+        line_up(a, now - (a.est - a.fed as f64).max(0.0) / rate, &mut kept);
+        // (In a silence that stalls, the clock may come a hair behind what
+        // it has shown.)
+        stands = stands.max(now);
+        each(a, stands);
+    }
+}
+
+/// Keeps what `a` keeps of every hop and every look in step with the music,
+/// `heard` seconds into it: a measure takes the time of each from its place
+/// in the list, and a teacher its marks. They fall behind where the sound
+/// came in while a frame of the picture was late and was let go, for the
+/// first moment after a player has stopped, and at 44.1 kHz all along: a
+/// hop there is 221 samples, 5.011 ms, which is half a second in four
+/// minutes. What is short is made up by hops that nobody heard
+/// (`Told::missed_after`) and looks like them: the sound before going on,
+/// with nothing new in it. `kept` is how many of each there were before
+/// this frame.
+fn line_up(a: &mut Analysis, heard: f64, kept: &mut [usize; 2]) {
+    let due = (heard / PACE + 1e-6) as usize;
+    if let Some(told) = &mut a.told {
+        let short = due.saturating_sub(told.len());
+        if short > 0 {
+            let missed = Told::missed_after(told[..kept[0]].last());
+            told.splice(kept[0]..kept[0], std::iter::repeat_n(missed, short));
+        }
+        kept[0] = told.len();
+    }
+    if let Some(looks) = &mut a.looks {
+        // (To the nearest look: the one at hand is not whole yet.)
+        let short = ((due + EVERY / 2) / EVERY).saturating_sub(looks.len() + 1);
+        if short > 0 {
+            let mut like = looks[..kept[1]].last().copied().unwrap_or([0.0; WIDTH]);
+            like[FLUX..MEASURES].fill(0.0);
+            like[EARLY..].fill(0.0);
+            looks.splice(kept[1]..kept[1], std::iter::repeat_n(like, short));
+        }
+        kept[1] = looks.len();
     }
 }
 
@@ -2977,8 +3101,7 @@ mod tests {
 
     use super::*;
     use crate::audio::band::{self, RATE};
-    use crate::audio::grid::Told;
-    use crate::audio::looks::Look;
+    use crate::audio::looks::{HITS, Look};
     use crate::audio::{real, teach};
 
     /// The first `seconds` of a band song.
@@ -3053,6 +3176,91 @@ mod tests {
                 looks(&teach::looks_of(&audio, RATE)),
                 "{name}: the looks"
             );
+        }
+    }
+
+    /// What is kept of every hop and every look stands where it sounded,
+    /// whatever the rate of the device and however late a frame comes.
+    #[test]
+    fn hops_and_looks_keep_step_with_the_music() {
+        let music = excerpt("house", 40.0);
+        let kept = |heard: &Captured| {
+            let mut a = Analysis::new();
+            (a.told, a.looks) = (Some(Vec::new()), Some(Vec::new()));
+            feed(heard, &mut a, 100.0, |_, _| {});
+            (a.told.take().unwrap(), a.looks.take().unwrap())
+        };
+        // When a kick was told (hops), and the looks that hold one.
+        let kicks = |told: &[Told]| -> Vec<usize> {
+            let found = told.iter().enumerate().filter(|(_, hop)| hop.kick.is_some());
+            found.map(|(i, _)| i).collect()
+        };
+        let struck = |looks: &[Look]| -> Vec<usize> {
+            let found = looks.iter().enumerate().filter(|(_, look)| look[HITS] > 0.0);
+            found.map(|(i, _)| i).collect()
+        };
+        let (told, looks) = kept(&clean().apply(&music, RATE, 0));
+        assert!(told.iter().all(|hop| !hop.missed));
+        for name in ["rate44", "blocks", "system"] {
+            let mut heard = named(name).unwrap().apply(&music, RATE, 3);
+            if name != "rate44" {
+                heard.slow = vec![(8.0, 1.0), (15.0, 0.3)];
+            }
+            let (there, seen) = kept(&heard);
+            assert!(there.len().abs_diff(told.len()) <= 2, "{name}: {} hops", there.len());
+            assert!(seen.len().abs_diff(looks.len()) <= 1, "{name}: {} looks", seen.len());
+            let missed = there.iter().filter(|hop| hop.missed).count() as f64 * PACE;
+            assert!(missed <= 1.0, "{name}: {missed} s missed");
+            // After the late frames, the kicks are where they were.
+            let late = |all: &[usize], from: usize| all.iter().copied().filter(|&i| i >= from).collect::<Vec<_>>();
+            for (a, b, from, near) in [
+                (kicks(&told), kicks(&there), 4000, 3),
+                (struck(&looks), struck(&seen), 400, 1),
+            ] {
+                let (a, b) = (late(&a, from), late(&b, from));
+                let same = a.iter().filter(|&&i| b.iter().any(|&j| i.abs_diff(j) <= near)).count();
+                assert!(
+                    a.len() >= 30 && 10 * same >= 9 * a.len(),
+                    "{name}: {same} of {} kicks",
+                    a.len()
+                );
+                assert!(
+                    b.len() <= a.len() + a.len() / 10,
+                    "{name}: {} kicks, not {}",
+                    b.len(),
+                    a.len()
+                );
+            }
+            // And a kept hop comes back as it was, missed or not.
+            let back: Vec<Told> = there.iter().map(|hop| Told::of(&hop.numbers())).collect();
+            assert!(
+                there
+                    .iter()
+                    .zip(&back)
+                    .all(|(a, b)| (a.missed, a.live, a.kick, a.level) == (b.missed, b.live, b.kick, b.level))
+            );
+        }
+    }
+
+    /// Between one block and the next the picture's clock runs on, and the
+    /// time it is at is told by that clock: in steps of a frame, not of a
+    /// block.
+    #[test]
+    fn the_time_runs_on_between_blocks() {
+        let mut c = named("blocks-smooth").unwrap();
+        (c.deliver.blocks, c.deliver.jitter) = (Blocks::Seconds(0.04), 0.0);
+        let heard = c.apply(&excerpt("rock", 6.0), RATE, 1);
+        let mut times = Vec::new();
+        feed(&heard, &mut Analysis::new(), 240.0, |_, t| times.push(t));
+        assert!(times.windows(2).all(|w| w[1] >= w[0]));
+        let steps = times.windows(2).skip(240).filter(|w| w[1] - w[0] > 0.0);
+        let longest = steps.map(|w| w[1] - w[0]).fold(0.0, f64::max);
+        assert!(longest < 0.008, "a step of {longest:.4} s");
+        // (Never past what has sounded: the block's own length and the
+        // device's delay after it.)
+        for (n, &t) in times.iter().enumerate() {
+            let now = (n + 1) as f64 / 240.0;
+            assert!(t <= now && (n < 240 || t >= now - 0.11), "{t} at {now}");
         }
     }
 
@@ -3558,9 +3766,11 @@ mod tests {
     }
 
     #[test]
-    fn loopback_stalls_in_silence() {
+    fn loopback_stalls_where_the_player_has_stopped() {
+        // (Stopped for two seconds; and silent for one, which is music.)
         let mut music = excerpt("house", 12.0);
         music[2 * 4 * RATE as usize..2 * 6 * RATE as usize].fill(0.0);
+        music[2 * 8 * RATE as usize..2 * 9 * RATE as usize].fill(0.0);
         let quiet = |name: &str| Condition {
             events: Events {
                 volume: false,
@@ -3571,35 +3781,34 @@ mod tests {
         let heard = quiet("system").apply(&music, RATE, 1);
         let (rate, channels) = (heard.rate as f64, heard.channels);
         let total = heard.audio.len() / channels;
-        // A block is not sent where, and only where, all of it is silence.
-        for b in &heard.blocks {
-            let silent = heard.audio[b.start * channels..(b.start + b.frames) * channels]
-                .iter()
-                .all(|&v| v == 0.0);
-            assert_eq!(b.sent, !silent, "{}", b.start);
-        }
-        // That is most of the two seconds made silent (the codec spreads
-        // the music a little into them), and only where the music is silent
-        // (as it is at this song's start).
+        // The blocks that are not sent are the two seconds, from the first
+        // that is all silence to the last (the codec spreads the music a
+        // little into them).
         let unsent: Vec<&Block> = heard.blocks.iter().filter(|b| !b.sent).collect();
-        let inside: usize = unsent
+        let (first, last) = (unsent[0], unsent[unsent.len() - 1]);
+        assert!(unsent.windows(2).all(|w| w[0].start + w[0].frames == w[1].start));
+        let (from, to) = (first.start as f64 / rate, (last.start + last.frames) as f64 / rate);
+        assert!(
+            (4.0..4.1).contains(&from) && (5.9..=6.0).contains(&to),
+            "{from} to {to}"
+        );
+        let silent = |b: &Block| {
+            heard.audio[b.start * channels..(b.start + b.frames) * channels]
+                .iter()
+                .all(|&v| v == 0.0)
+        };
+        assert!(unsent.iter().all(|b| silent(b)));
+        for b in heard
+            .blocks
             .iter()
-            .filter(|b| b.start as f64 >= 4.0 * rate && (b.start + b.frames) as f64 <= 6.0 * rate)
-            .map(|b| b.frames)
-            .sum();
-        assert!(inside as f64 > 1.8 * rate, "{} s not sent", inside as f64 / rate);
-        for b in &unsent {
-            let at = |frame: usize| (frame as f64 / rate * RATE as f64) as usize;
-            let (from, to) = (
-                at(b.start) + 64,
-                at(b.start + b.frames).saturating_sub(64).min(music.len() / 2),
-            );
-            assert!(
-                from >= to || music[2 * from..2 * to].iter().all(|&v| v == 0.0),
-                "{}",
-                b.start
-            );
+            .filter(|b| b.start + b.frames == first.start || b.start == last.start + last.frames)
+        {
+            assert!(!silent(b), "all of the silence, and at once");
         }
+        // The second of silence in the music is handed over as it is.
+        let passed = heard.blocks.iter().filter(|b| silent(b) && b.sent);
+        let passed: usize = passed.filter(|b| b.start as f64 >= 8.0 * rate).map(|b| b.frames).sum();
+        assert!(passed as f64 > 0.8 * rate, "{} s of silence sent", passed as f64 / rate);
         // What is not sent is not handed over, though the music comes past it.
         let silent: usize = unsent.iter().map(|b| b.frames).sum();
         let (mut pushed, mut was) = (0, 0.0);
@@ -3908,6 +4117,24 @@ mod tests {
         if std::env::var_os("BUTTERCANDY_CAPTURE").is_none() {
             assert!(from_env().is_none());
         }
+        // A score is kept as heard through what something was heard
+        // through, and through nothing else.
+        let through = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<BTreeSet<String>>();
+        for (value, names, kept) in [
+            (None, &[][..], "clean"),
+            (Some("clean"), &[], "clean"),
+            (Some("living"), &["living"], "living"),
+            (Some("life@living"), &["living"], "life@living"),
+            (Some("life"), &["life"], "life"),
+        ] {
+            assert_eq!(named_as(value, &through(names)), kept);
+        }
+        for (value, names) in [("living", &[][..]), ("living", &["blocks"]), ("life@living", &["life"])] {
+            assert!(
+                std::panic::catch_unwind(|| named_as(Some(value), &through(names))).is_err(),
+                "{value} was not heard, only {names:?}"
+            );
+        }
         // One key for each definition, and a new one for any change.
         let keys: HashSet<u64> = battery().iter().chain(&apart()).map(Condition::digest).collect();
         assert_eq!(keys.len(), BATTERY.len() + APART.len());
@@ -3935,6 +4162,14 @@ mod tests {
                 .all(|(a, b)| (a.start, a.frames, a.arrives) == (b.start, b.frames, b.arrives))
         );
         assert!(system.blocks.iter().any(|b| !b.sent) && zeros.blocks.iter().all(|b| b.sent));
+        // (Long enough for a frame to be late.)
+        let long = excerpt("rock", 30.0);
+        let [blocks, smooth] = ["blocks", "blocks-smooth"].map(|name| named(name).unwrap().apply(&long, RATE, 2));
+        assert_eq!(
+            (bits(&blocks.audio), &blocks.blocks),
+            (bits(&smooth.audio), &smooth.blocks)
+        );
+        assert!(!blocks.slow.is_empty() && smooth.slow.is_empty());
         let (living, suppressed) = (named("living").unwrap(), named("suppressed").unwrap());
         let mut plain = suppressed.clone();
         plain.mic.as_mut().unwrap().suppress = Suppress::Off;
