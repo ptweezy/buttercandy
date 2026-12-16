@@ -3136,7 +3136,7 @@ mod tests {
                 .unwrap();
             assert_eq!(loudest, 0, "{}", c.name);
             assert!((nearest[0] - 1.0).abs() < 0.1, "{}: {}", c.name, nearest[0]);
-            for (p, h) in paths.iter().enumerate() {
+            for h in &paths {
                 // The room has gone quiet by the end.
                 let total: f32 = h.iter().map(|v| v * v).sum();
                 let end: f32 = h[h.len() * 19 / 20..].iter().map(|v| v * v).sum();
@@ -3146,18 +3146,27 @@ mod tests {
                     c.name,
                     10.0 * (end / total).log10()
                 );
-                // And it rings as built in every octave.
-                for (band, &hz) in OCTAVES.iter().enumerate() {
-                    let (rings, built) = (ring_time(std::slice::from_ref(h), hz, RATE), room.rt60[band]);
-                    let said = format!(
-                        "{} ({}, path {p}) at {hz} Hz rings {rings:.3} s, built for {built}",
-                        c.name, room.name
-                    );
-                    println!("{said}");
-                    let off = (rings / built - 1.0).abs();
-                    if off > worst.0 {
-                        worst = (off, said);
-                    }
+            }
+            // And it rings as built in every octave, measured from the
+            // condition's own paths together (each alone printed too: in a
+            // low octave of a small room, one path's ringing is only a few
+            // dozen cycles long and reads up to a fifth off by chance).
+            for (band, &hz) in OCTAVES.iter().enumerate() {
+                let (rings, built) = (ring_time(&paths, hz, RATE), room.rt60[band]);
+                let each: Vec<String> = paths
+                    .iter()
+                    .map(|h| format!("{:.3}", ring_time(std::slice::from_ref(h), hz, RATE)))
+                    .collect();
+                let said = format!(
+                    "{} ({}) at {hz} Hz rings {rings:.3} s (each path {}), built for {built}",
+                    c.name,
+                    room.name,
+                    each.join(", ")
+                );
+                println!("{said}");
+                let off = (rings / built - 1.0).abs();
+                if off > worst.0 {
+                    worst = (off, said);
                 }
             }
         }
