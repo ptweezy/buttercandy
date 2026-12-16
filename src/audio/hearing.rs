@@ -46,6 +46,16 @@ const BESIDE: usize = 12;
 /// six where the window is as long as a slow device makes it; of music, at
 /// least eight.)
 const TONE: f32 = 7.0;
+/// Real rooms have tones of their own (a fan that whines, a charger), and
+/// many stand out further than that: by 8 to 16 decibels in the first one
+/// that was listened to. Where all of a second lies so far under the music
+/// (`FAR`), they may stand out by so much and it is the room all the same,
+/// for as long as nothing plainer sounds. Not for now (`WITH_LINES`; a test
+/// may turn it on or off: `BUTTERCANDY_ROOM_LINES`): it has still to be
+/// measured.
+const LINES: f32 = 17.0;
+const FAR: f32 = 22.0;
+const WITH_LINES: bool = false;
 /// How far from its mean over those blocks each of the grid's bands may be
 /// in any block of a steady sound, in decibels, with what they all do
 /// together taken out: about half as much again as steady noise ever is.
@@ -93,6 +103,16 @@ enum Rooms {
     All,
 }
 
+/// Whether a room may have tones of its own.
+fn with_lines() -> bool {
+    #[cfg(test)]
+    {
+        std::env::var("BUTTERCANDY_ROOM_LINES").map_or(WITH_LINES, |v| v != "0")
+    }
+    #[cfg(not(test))]
+    WITH_LINES
+}
+
 impl Rooms {
     fn usual() -> Self {
         #[cfg(test)]
@@ -129,6 +149,7 @@ struct Block {
 /// Hearing row).
 pub struct Hearing {
     rooms: Rooms,
+    lines: bool,
     /// How wide the bins are of the microphone a room is heard through, Hz
     /// (none where what sounds comes through none).
     through: Option<f32>,
@@ -152,6 +173,8 @@ pub struct Hearing {
     alone: bool,
     alone_for: f32,
     stirred: usize,
+    /// How far a tone must stand out not to be the room's own.
+    tone: f32,
     /// How loud it was, in decibels, once the microphone had turned it up.
     settled: f32,
     /// How loud the room was in each band in the last few blocks in which
@@ -167,6 +190,7 @@ impl Default for Hearing {
     fn default() -> Self {
         Self {
             rooms: Rooms::usual(),
+            lines: with_lines(),
             through: None,
             sum: Block::default(),
             hops: 0,
@@ -178,6 +202,7 @@ impl Default for Hearing {
             alone: false,
             alone_for: 0.0,
             stirred: 0,
+            tone: TONE,
             settled: 0.0,
             room: [0.0; 5],
             floor: 0.0,
@@ -285,16 +310,17 @@ impl Hearing {
         // (Of the room, there may be less than a second yet.)
         let second = self.blocks.len().min(SECOND);
         if self.alone || second == SECOND {
-            let tone = self.tone(second);
+            let tone = self.plainest(second);
             let level = db(self.lately(second, |block| block.all));
-            if tone >= TONE && second == SECOND {
+            let plain = tone >= if self.alone { self.tone } else { TONE };
+            if plain && second == SECOND {
                 self.music = level.max(self.music - FORGETS * BLOCK as f32 * pace);
             }
             if self.alone && self.alone_for < SETTLES {
                 self.settled = level;
             }
             let swollen = level > self.settled + SWELLS && level > self.music_less(NEAR);
-            if self.alone && (tone >= TONE || swollen) {
+            if self.alone && (plain || swollen) {
                 self.alone = false;
                 return;
             }
@@ -315,9 +341,15 @@ impl Hearing {
             if too_few || self.blocks.len() < blocks {
                 continue;
             }
-            let quietest = self.last(blocks).map(|block| block.all).fold(f32::INFINITY, f32::min);
-            if db(quietest) <= self.music_less(under) && self.steady(blocks) && self.tone(blocks) < TONE {
+            let levels = self.last(blocks).map(|block| db(block.all));
+            let (least, most) = levels.fold((f32::INFINITY, f32::NEG_INFINITY), |(least, most), level| {
+                (least.min(level), most.max(level))
+            });
+            let far = self.lines && self.music.is_finite() && most <= self.music_less(FAR);
+            let tone = if far && blocks >= SECOND { LINES } else { TONE };
+            if least <= self.music_less(under) && self.steady(blocks) && self.plainest(blocks) < tone {
                 (self.alone, self.stirred) = (true, 0);
+                self.tone = if far { LINES } else { TONE };
                 self.alone_for = (blocks * BLOCK) as f32 * pace;
                 // (What sounded before them says nothing of the room.)
                 self.blocks.drain(..self.blocks.len() - blocks);
@@ -348,7 +380,7 @@ impl Hearing {
 
     /// How far the plainest tone of the last `n` blocks stands over the
     /// sound about it, in decibels.
-    fn tone(&mut self, n: usize) -> f32 {
+    fn plainest(&mut self, n: usize) -> f32 {
         self.spectrum.clear();
         self.spectrum.resize(self.blocks[0].bins.len(), 0.0);
         for block in self.blocks.iter().skip(self.blocks.len().saturating_sub(n)) {
@@ -415,6 +447,8 @@ impl Analysis {
         // (What was heard through another microphone says nothing of this one.)
         if hearing.through != through {
             *hearing = Hearing {
+                rooms: hearing.rooms,
+                lines: hearing.lines,
                 through,
                 ..Default::default()
             };
@@ -569,6 +603,42 @@ mod tests {
         hear(&caught("living", &[music, wind].concat()), |a, t| {
             assert!(t < 2.0 || a.idle < 0.1, "{} idle at {t} s", a.idle);
         });
+    }
+
+    /// A room whose fan whines is the room too, where it lies far enough
+    /// under the music.
+    #[test]
+    fn a_room_may_have_tones_of_its_own() {
+        let stream = [song("pop", 8, 8), nothing(6), song("pop", 16, 3)].concat();
+        let mut caught = caught("clean", &stream);
+        // Noise, 50 dB under full scale; and two tones, 9 and 12 dB over
+        // what it has in a bin of the spectrum.
+        let loud = 10f32.powf(-50.0 / 20.0);
+        let mut rng = band::Rng(7);
+        for (i, frame) in caught.audio.chunks_exact_mut(2).enumerate() {
+            let tone = |hz: f64, over: f32| {
+                let wave = (std::f64::consts::TAU * hz * i as f64 / RATE as f64).sin() as f32;
+                wave * loud * (6.0f32 / 4096.0).sqrt() * 10f32.powf(over / 20.0)
+            };
+            let room = 3f32.sqrt() * loud * rng.noise() + tone(1500.0, 9.0) + tone(6050.0, 12.0);
+            frame.iter_mut().for_each(|v| *v += room);
+        }
+        for lines in [false, true] {
+            let mut a = Analysis::new();
+            a.hearing.lines = lines;
+            a.heard_by(Source::Mic);
+            let (mut most, mut pause) = (0.0f32, [1.0f32, 0.0]);
+            capture::feed(&caught, &mut a, 60.0, |a, t| match t {
+                2.0..8.0 | 14.5.. => most = most.max(a.idle),
+                10.0..13.9 => pause = [pause[0].min(a.idle), pause[1].max(a.idle)],
+                _ => {}
+            });
+            assert!(most < 0.05, "the music was {most} idled through");
+            match lines {
+                true => assert!(pause[0] > 0.5, "the pause was heard as something ({} idle)", pause[0]),
+                false => assert!(pause[1] < 0.5, "the room was told with tones in it"),
+            }
+        }
     }
 
     /// Where the microphone turns the room up until it is as loud as the
