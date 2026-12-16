@@ -1,0 +1,186 @@
+//! The drums through a microphone, measured: what is told of them where
+//! there are none, and what there was to tell them by, written out so that
+//! another net, or another way to take its word, can be tried on recordings
+//! heard once. (How well they are heard where they are marked is
+//! `real_drums`, real.rs.)
+//!
+//! - `hits_without_drums`: the hits told a minute in sound that has no
+//!   drums in it: a guitar alone, a voice, a piano, somebody talking.
+//!   `BUTTERCANDY_FROM` names a folder of folders of recordings, one for
+//!   each kind.
+//! - `write_drum_hearing`: every hop of the drum recordings as the drums'
+//!   ears had it (`Noted`, drums.rs), written to `BUTTERCANDY_TO`.
+
+use std::path::PathBuf;
+
+use super::super::analysis::Analysis;
+use super::super::band::{self, RATE};
+use super::super::drums::{FRAMES, NOTED, Noted};
+use super::super::real::{self, each};
+use super::super::ring::Tap;
+use super::super::{capture, player, scores, teach, train};
+
+/// How much of each recording without drums is heard, seconds.
+const HEARD: usize = 60;
+
+/// Plays stereo music at `RATE` to an analyzer as the app would hear it
+/// through the condition `BUTTERCANDY_CAPTURE` names, as reactive as the
+/// app is set to begin with, and returns what was noted of every hop.
+fn noted(audio: &[f32]) -> Vec<Noted> {
+    NOTED.set(Some(Vec::new()));
+    let mut a = Analysis::new();
+    a.reactivity = 0.5;
+    if let Some(c) = capture::from_env() {
+        capture::hand_over(&c, audio, RATE, &mut a, 60.0, |_, _| {});
+    } else {
+        let tap = Tap::new();
+        for frame in audio.chunks(2 * RATE as usize / 60) {
+            tap.push_interleaved(frame, 2);
+            a.update(Some(&tap), 1.0 / 60.0);
+        }
+    }
+    NOTED.take().unwrap_or_default()
+}
+
+/// The folder `name` names.
+fn folder(name: &str) -> PathBuf {
+    PathBuf::from(std::env::var_os(name).unwrap_or_else(|| panic!("{name} names a folder")))
+}
+
+#[test]
+#[ignore = "a measurement, not a check; needs BUTTERCANDY_FROM"]
+fn hits_without_drums() {
+    let from = folder("BUTTERCANDY_FROM");
+    let mut kinds: Vec<PathBuf> = std::fs::read_dir(&from)
+        .unwrap_or_else(|e| panic!("{}: {e}", from.display()))
+        .filter_map(|entry| Some(entry.ok()?.path()))
+        .filter(|path| path.is_dir())
+        .collect();
+    kinds.sort();
+    for kind in &kinds {
+        let name = kind.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        let pieces = teach::sounds_in(kind);
+        let told = each(&pieces, |piece| -> Result<(f64, [usize; 3]), String> {
+            let mut audio = player::decode(&kind.join(piece), RATE)?;
+            audio.truncate(2 * HEARD * RATE as usize);
+            let seconds = (audio.len() / 2) as f64 / RATE as f64;
+            let hops = noted(&audio);
+            Ok((seconds, [0, 1, 2].map(|v| hops.iter().filter(|h| h.told[v]).count())))
+        });
+        for (piece, why) in pieces
+            .iter()
+            .zip(&told)
+            .filter_map(|(p, t)| Some((p, t.as_ref().err()?)))
+        {
+            println!("{}: {why}", piece.display());
+        }
+        let heard: Vec<(f64, [usize; 3])> = told.into_iter().flatten().collect();
+        let minutes = heard.iter().map(|h| h.0).sum::<f64>() / 60.0;
+        let rate = [0, 1, 2].map(|v| heard.iter().map(|h| h.1[v]).sum::<usize>() as f64 / minutes);
+        println!(
+            "{name:10} {:3} recordings, {minutes:5.1} min | told a minute: kicks {:5.1}, snares {:5.1}, hats {:5.1}",
+            heard.len(),
+            rate[0],
+            rate[1],
+            rate[2]
+        );
+        for (voice, rate) in ["kicks", "snares", "hats"].into_iter().zip(rate) {
+            scores::row("hits_without_drums", name, &format!("{voice}, a minute"), rate);
+        }
+    }
+}
+
+/// A hop as it is written: when it ended, what was told, what the net made
+/// of it, what the kick's detector had to go by, and the net's look.
+fn numbers(hop: &Noted) -> Vec<f32> {
+    let mut out = vec![hop.at as f32];
+    out.extend(hop.told.map(|told| told as u8 as f32));
+    out.extend(hop.likely);
+    out.push(hop.near);
+    out.extend(hop.new.iter().chain(&hop.all));
+    let f = &hop.frame;
+    let parts: [&[f32]; 5] = [&f.short, &f.slow, &f.long, &f.noise, &f.low_noise];
+    out.extend(parts.iter().flat_map(|part| part.iter()));
+    out
+}
+
+/// Writes every hop of the drum recordings (`BUTTERCANDY_SETS`,
+/// `BUTTERCANDY_PLACES`) as they are heard through `BUTTERCANDY_CAPTURE`, to
+/// `BUTTERCANDY_TO`: `<set>/<name>.hops` (`bchops01`, how many numbers a
+/// hop has and how many hops there are, 32 bits each, then the numbers),
+/// and `<set>/<name>.hits`, a line for each marked hit (when, which drum,
+/// how hard; `other` for a tom or a crash).
+#[test]
+#[ignore = "writes what there is to tell the drums by; needs the recordings and BUTTERCANDY_TO"]
+fn write_drum_hearing() {
+    let to = folder("BUTTERCANDY_TO");
+    let only = std::env::var("BUTTERCANDY_SETS").unwrap_or_default();
+    for set in real::SETS {
+        if !only.is_empty() && !only.split(',').any(|o| o == set) {
+            continue;
+        }
+        let dir = to.join(set);
+        std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
+        let pieces = real::wanted(set);
+        let hops = each(&pieces, |piece| {
+            let track = piece.track().unwrap_or_else(|e| panic!("{}: {e}", piece.name));
+            let hops = noted(&track.audio);
+            let rows: Vec<Vec<f32>> = hops.iter().map(numbers).collect();
+            let mut bytes = b"bchops01".to_vec();
+            bytes.extend((rows.first().map_or(0, Vec::len) as u32).to_le_bytes());
+            bytes.extend((rows.len() as u32).to_le_bytes());
+            bytes.extend(rows.iter().flatten().flat_map(|n| n.to_le_bytes()));
+            let write = |ending: &str, bytes: &[u8]| {
+                let path = dir.join(format!("{}.{ending}", piece.name));
+                std::fs::write(&path, bytes).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            };
+            write("hops", &bytes);
+            let t = &track.truth;
+            let voices = [("kick", &t.kicks), ("snare", &t.snares), ("hat", &t.hats)];
+            let mut hits: Vec<(f64, &str, f32)> = voices
+                .iter()
+                .flat_map(|(voice, hits)| hits.iter().map(move |&(at, hard)| (at, *voice, hard)))
+                .chain(t.other.iter().map(|&at| (at, "other", 1.0)))
+                .collect();
+            hits.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let lines: String = hits
+                .iter()
+                .map(|(at, voice, hard)| format!("{at:.4}\t{voice}\t{hard}\n"))
+                .collect();
+            write("hits", lines.as_bytes());
+            rows.len()
+        });
+        println!(
+            "{set}: {} recordings, {} hops",
+            pieces.len(),
+            hops.iter().sum::<usize>()
+        );
+    }
+}
+
+/// What is noted is what was told and shown: as many hops as the sound has,
+/// each with the net's own look, and nothing once nobody asks.
+#[test]
+fn every_hop_is_noted_where_it_is_asked_for() {
+    let track = band::song("rock");
+    let audio = &track.audio[..2 * 4 * RATE as usize];
+    let hops = noted(audio);
+    assert!(
+        (hops.len() as i64 - 800).abs() <= 2,
+        "{} hops in four seconds",
+        hops.len()
+    );
+    assert!(hops.windows(2).all(|w| w[1].at > w[0].at) && (hops.last().unwrap().at - 4.0).abs() < 0.02);
+    let shown = train::looks(&train::mono(audio), RATE);
+    for (i, hop) in hops.iter().enumerate().skip(FRAMES) {
+        let far = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        assert!(far(&hop.frame.short, &shown[i].short) < 1e-3, "hop {i}");
+        assert!(far(&hop.frame.long, &shown[i].long) < 1e-3, "hop {i}");
+    }
+    assert!(
+        (0..3).all(|v| hops.iter().any(|h| h.told[v])),
+        "a kick, a snare and a hat"
+    );
+    assert!(NOTED.take().is_none(), "nothing is kept once it has been taken");
+    assert_eq!(numbers(&hops[0]).len(), 8 + 2 * hops[0].new.len() + teach::FRAME);
+}

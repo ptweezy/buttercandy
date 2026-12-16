@@ -121,13 +121,20 @@ fn sounds(dir: &Path, under: &Path, only: Option<&str>, found: &mut Vec<PathBuf>
     }
 }
 
+/// Every sound file under `dir`, as a path from it, in order.
+pub fn sounds_in(dir: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    sounds(dir, Path::new(""), None, &mut found);
+    found
+}
+
 /// Refuses to write looks into `to` unless it holds looks heard as they are
 /// asked for now. Heard through a capture condition (`BUTTERCANDY_CAPTURE`,
 /// `draw` among them), the folder is stamped with it in a file `CAPTURE`
 /// (one with no stamp must be new or empty); heard with none, it must have
 /// no stamp. So looks heard otherwise are never mixed in with these, nor
 /// written over them.
-fn stamped(to: &Path) {
+pub(super) fn stamped(to: &Path) {
     let file = to.join("CAPTURE");
     match (capture::kept_as(), std::fs::read(&file).ok()) {
         (None, None) => {}
@@ -293,6 +300,21 @@ fn write_sound() {
     );
 }
 
+/// A piece of music (stereo, at `rate`) as the one channel the drum net's
+/// looks are taken of: as it is, or as it comes through the condition
+/// `BUTTERCANDY_CAPTURE` names (`draw` draws one for each piece), at the same
+/// rate whatever the device's own, so that the looks of the two are in step.
+pub fn one_channel(audio: &[f32], rate: u32) -> Vec<f32> {
+    let Some(mut c) = capture::for_teaching(audio) else {
+        return super::train::mono(audio);
+    };
+    c.deliver.rate = rate;
+    let heard = c.apply(audio, rate, capture::seed_of(audio));
+    let channels = heard.channels as f32;
+    let mean = |frame: &[f32]| frame.iter().sum::<f32>() / channels;
+    heard.audio.chunks_exact(heard.channels).map(mean).collect()
+}
+
 /// A `.frames` file's bytes: what the drum net is shown of a piece of
 /// music heard at `rate`, hop by hop (drums.rs). Each look's numbers in
 /// the order: the bands of the short look, the same slowed, the long
@@ -321,6 +343,12 @@ pub const FRAME: usize = 2 * drums::SHORT + drums::LONG + drums::NOISE + drums::
 /// file in three is heard at 44.1 kHz and the rest at 48 kHz, as devices
 /// run at either (which, goes by the file's place in the list).
 ///
+/// `BUTTERCANDY_LIST` names a file of those to hear, one to a line, each a
+/// path under `BUTTERCANDY_FROM`. They keep the places they have among all,
+/// so each is heard at the rate it has been heard at before. And
+/// `BUTTERCANDY_CAPTURE` names a condition they are heard through
+/// (capture.rs; `draw` draws one for each), in step with the clean looks.
+///
 /// A `.frames` file is as a `.looks` file is, with `bcframe1` at its
 /// head and two hundred looks to the second.
 #[test]
@@ -334,7 +362,13 @@ fn write_drum_frames() {
         .unwrap_or(1);
     let mut found = Vec::new();
     sounds(&from, Path::new(""), only.as_deref(), &mut found);
-    let found: Vec<(usize, PathBuf)> = found.into_iter().enumerate().step_by(every.max(1)).collect();
+    let mut found: Vec<(usize, PathBuf)> = found.into_iter().enumerate().step_by(every.max(1)).collect();
+    if let Some(list) = std::env::var_os("BUTTERCANDY_LIST") {
+        let list = std::fs::read_to_string(list).expect("BUTTERCANDY_LIST names a file");
+        let list: std::collections::HashSet<&Path> = list.lines().map(Path::new).collect();
+        found.retain(|(_, song)| list.contains(song.as_path()));
+    }
+    stamped(&to);
     let out = |song: &Path| {
         let mut name = song.as_os_str().to_owned();
         name.push(".frames");
@@ -350,7 +384,8 @@ fn write_drum_frames() {
     let results = each(&found, |(i, song)| -> Result<f64, String> {
         let rate = if i % 3 == 0 { 44_100 } else { 48_000 };
         let audio = player::decode(&from.join(song), rate)?;
-        let frames = super::train::looks(&super::train::mono(&audio), rate);
+        let mono = one_channel(&audio, rate);
+        let frames = super::train::looks(&mono, rate);
         let bytes = frames_written(&frames, rate);
         let path = out(song);
         if let Some(dir) = path.parent() {

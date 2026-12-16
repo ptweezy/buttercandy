@@ -30,6 +30,9 @@
 //!   and the sung melody's pitch marked.
 //!
 //! `BUTTERCANDY_SETS=<set>[,<set>...]` hears only those sets,
+//! `BUTTERCANDY_PLACES=even` (or `odd`) only the drum recordings at such
+//! places in their set's list (the first is at 0), so that something can be
+//! chosen on one half and heard on the other,
 //! `BUTTERCANDY_EACH=1` prints every recording's own line, and
 //! `BUTTERCANDY_FPS` is the display's frame rate (60 if not given).
 //! `BUTTERCANDY_CAPTURE=<condition>` hears every recording as it would
@@ -126,6 +129,19 @@ pub fn pieces(set: &'static str) -> Vec<Piece> {
 
 pub const SETS: [&str; 3] = ["idmt", "mdb-drums", "mdb-mix"];
 
+/// The recordings of a set of drums that are to be heard: those there are,
+/// or with `BUTTERCANDY_PLACES` the half of them it names.
+pub(super) fn wanted(set: &'static str) -> Vec<Piece> {
+    let odd = match std::env::var("BUTTERCANDY_PLACES").as_deref() {
+        Err(_) | Ok("") => None,
+        Ok("even") => Some(0),
+        Ok("odd") => Some(1),
+        Ok(other) => panic!("BUTTERCANDY_PLACES={other}: even or odd"),
+    };
+    let half = |(i, piece)| odd.is_none_or(|odd| i % 2 == odd).then_some(piece);
+    pieces(set).into_iter().enumerate().filter_map(half).collect()
+}
+
 /// The text between `<tag>` and `</tag>`.
 pub(super) fn between<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
     let from = text.find(&format!("<{tag}>"))? + tag.len() + 2;
@@ -135,7 +151,7 @@ pub(super) fn between<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
 
 impl Piece {
     /// The hits marked in it.
-    fn truth(&self) -> Truth {
+    pub(super) fn truth(&self) -> Truth {
         let text = std::fs::read_to_string(&self.marks).unwrap_or_default();
         let mut truth = Truth::default();
         let mut mark = |at: f64, what: &str| match what {
@@ -281,7 +297,7 @@ pub(super) fn drums_scored(test: &str, way: &str, hear: impl Fn(&Piece, &Track) 
         if !only.is_empty() && !only.split(',').any(|o| o == set) {
             continue;
         }
-        let pieces = pieces(set);
+        let pieces = wanted(set);
         if pieces.is_empty() {
             println!("{set}: not there (looked in {})", root().display());
             continue;

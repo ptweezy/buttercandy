@@ -118,13 +118,14 @@ pub const BATTERY: [&str; 12] = [
 /// dice, so that only what sets it apart differs.
 pub const APART: [&str; 3] = ["blocks-smooth", "system-zeros", "suppressed"];
 
-/// Whose dice a condition rolls: its own, or its twin's.
+/// Whose dice a condition rolls: its own, or its twin's (one without some
+/// of its parts, the whole one's).
 fn twin(name: &str) -> &str {
-    match name {
+    match name.split("-no-").next().unwrap_or(name) {
         "blocks-smooth" => "blocks",
         "system-zeros" => "system",
         "suppressed" => "living",
-        _ => name,
+        name => name,
     }
 }
 
@@ -147,8 +148,54 @@ pub fn clean() -> Condition {
     }
 }
 
-/// A named condition (the battery's, or one reported apart).
+/// A named condition with some of its parts turned off, to tell which of
+/// them costs what: "living-no-agc", "living-no-room-no-noise". The others
+/// are as they were, and so are its dice (`twin`). The parts:
+/// - `speaker`: it plays the music as it is, from where it stood;
+/// - `limiter`: the speaker's, or its compressor;
+/// - `room`: the speaker is heard with nothing around it;
+/// - `noise`: what else sounds, and the microphone's own hiss;
+/// - `agc`: the gain control;
+/// - `mic`: what the microphone's response takes from the sound;
+/// - `lowcut` and `topcut`: what the speaker and the microphone take from
+///   the low end and from the top.
+fn without(name: &str) -> Option<Condition> {
+    let (whole, parts) = name.split_once("-no-")?;
+    let mut c = Condition {
+        name: name.into(),
+        ..named(whole)?
+    };
+    for part in parts.split("-no-") {
+        let (speaker, mic) = (c.speaker.as_mut(), c.mic.as_mut());
+        match part {
+            "speaker" => speaker.map(|s| (s.curve, s.squeeze) = (Vec::new(), None)),
+            "limiter" => speaker.map(|s| s.squeeze = None),
+            "room" => c.room.take().map(|_| ()),
+            "noise" => {
+                c.noise.clear();
+                mic.map(|m| m.hiss = -200.0)
+            }
+            "agc" => mic.map(|m| m.agc = None),
+            "mic" => mic.map(|m| m.curve.clear()),
+            "lowcut" | "topcut" => {
+                let cut = if part == "lowcut" { Shape::High } else { Shape::Low };
+                for curve in [speaker.map(|s| &mut s.curve), mic.map(|m| &mut m.curve)] {
+                    curve?.retain(|f| f.shape != cut);
+                }
+                Some(())
+            }
+            _ => None,
+        }?;
+    }
+    Some(c)
+}
+
+/// A named condition (the battery's, or one reported apart), or one of
+/// them without some of its parts (`without`).
 pub fn named(name: &str) -> Option<Condition> {
+    if name.contains("-no-") {
+        return without(name);
+    }
     let blocks = Deliver {
         blocks: Blocks::Drawn,
         jitter: 0.3,
@@ -4254,6 +4301,45 @@ mod tests {
         moved.distance += 0.01;
         assert_ne!(moved.digest(), c("living").digest());
         assert_eq!(c("living").digest(), c("living").digest());
+    }
+
+    #[test]
+    fn a_condition_is_heard_without_some_of_its_parts() {
+        let c = |name: &str| named(name).unwrap();
+        let living = c("living");
+        let mut plain = living.clone();
+        plain.name = "living-no-agc".into();
+        plain.mic.as_mut().unwrap().agc = None;
+        assert_eq!(c("living-no-agc"), plain);
+        plain.name = "living-no-agc-no-room".into();
+        plain.room = None;
+        assert_eq!(c("living-no-agc-no-room"), plain);
+        // The cuts are the passes of the speaker and the microphone, and a
+        // speaker that takes nothing from the sound still stands there.
+        let curves = |c: &Condition| [c.speaker.clone().unwrap().curve, c.mic.clone().unwrap().curve].concat();
+        assert!(curves(&c("living-no-lowcut")).iter().all(|f| f.shape != Shape::High));
+        assert!(curves(&c("living-no-topcut")).iter().all(|f| f.shape != Shape::Low));
+        assert_eq!(curves(&c("living-no-lowcut-no-topcut")).len(), 2);
+        let bare = c("living-no-speaker").speaker.unwrap();
+        assert!(bare.curve.is_empty() && bare.squeeze.is_none() && bare.mono);
+        assert!(c("living-no-noise").noise.is_empty() && c("living-no-mic").mic.unwrap().curve.is_empty());
+        // Its dice are the whole one's: with the gain control off, the rest
+        // is the same to the bit.
+        let music = excerpt("rock", 4.0);
+        let mut off = living.clone();
+        off.mic.as_mut().unwrap().agc = None;
+        let (a, b) = (off.apply(&music, RATE, 2), c("living-no-agc").apply(&music, RATE, 2));
+        assert_eq!(bits(&a.audio), bits(&b.audio));
+        // What is no part of one names nothing, nor what it does not have.
+        for name in [
+            "living-no-",
+            "living-no-window",
+            "system-no-room",
+            "clean-no-speaker",
+            "nowhere-no-agc",
+        ] {
+            assert!(named(name).is_none(), "{name}");
+        }
     }
 
     #[test]

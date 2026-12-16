@@ -362,6 +362,36 @@ pub struct Heed {
     pub least: [f32; 3],
 }
 
+/// What there was to tell the drums by at one hop of the music, and what
+/// was told: kept where a measure asks for it (trials/drums.rs), to try
+/// another net, or another way to take its word, on music heard once.
+#[cfg(test)]
+#[derive(Clone, Copy)]
+pub struct Noted {
+    /// How far into the music the hop ends, in seconds.
+    pub at: f64,
+    /// Which drums were told at it: the kick, the snare, the hat.
+    pub told: [bool; 3],
+    pub likely: [f32; 3],
+    /// How near the kick's own detector came to a hit.
+    pub near: f32,
+    /// The new sound and all the sound between the edges of `LOWS`.
+    pub new: [f32; LOWS.len() - 1],
+    pub all: [f32; LOWS.len() - 1],
+    /// What the net is shown of this hop.
+    pub frame: Frame,
+}
+
+/// Where the low end is looked at closely for `Noted`, Hz.
+#[cfg(test)]
+pub const LOWS: [f32; 8] = [30.0, 60.0, 90.0, 150.0, 250.0, 500.0, 2000.0, 14_000.0];
+
+#[cfg(test)]
+thread_local! {
+    /// What was noted on this thread since somebody asked (`Some`).
+    pub static NOTED: std::cell::RefCell<Option<Vec<Noted>>> = const { std::cell::RefCell::new(None) };
+}
+
 /// The drums as they are heard, hop by hop.
 pub struct Drums {
     ear: Ear,
@@ -399,6 +429,32 @@ impl Drums {
     /// How many of the newest samples a hop's look takes.
     pub fn window(&self) -> usize {
         self.ear.window()
+    }
+
+    /// Notes down a hop, if a test has asked for it: `told` says which
+    /// drums were, `band` how much of some spectrum lies between two
+    /// frequencies.
+    #[cfg(test)]
+    pub fn note(
+        &self,
+        at: f64,
+        told: [bool; 3],
+        near: f32,
+        new: impl Fn(f32, f32) -> f32,
+        all: impl Fn(f32, f32) -> f32,
+    ) {
+        NOTED.with_borrow_mut(|noted| {
+            let Some(noted) = noted else { return };
+            noted.push(Noted {
+                at,
+                told,
+                likely: self.likely,
+                near,
+                new: std::array::from_fn(|i| new(LOWS[i], LOWS[i + 1])),
+                all: std::array::from_fn(|i| all(LOWS[i], LOWS[i + 1])),
+                frame: self.recent[(self.looks - 1) % FRAMES],
+            });
+        });
     }
 
     /// Hear a hop more (see [`Ear::look`]). Returns each drum struck, and

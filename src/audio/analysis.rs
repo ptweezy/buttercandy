@@ -2076,6 +2076,21 @@ impl Analysis {
                 onset.strike(strength);
             }
         }
+        #[cfg(test)]
+        {
+            let within = |v: &[f32], lo: f32, hi: f32| {
+                let k0 = ((lo / bin_hz).round() as usize).clamp(1, last);
+                let k1 = ((hi / bin_hz).round() as usize).clamp(k0 + 1, last);
+                v[k0..k1].iter().map(|m| m * m).sum::<f32>().sqrt()
+            };
+            self.drums.note(
+                self.heard as f64 / self.rate as f64,
+                std::array::from_fn(|v| self.onsets[v].count > counted[v]),
+                self.onsets[0].nearness(),
+                |lo, hi| within(&self.rise, lo, hi),
+                |lo, hi| within(&self.mags, lo, hi),
+            );
+        }
 
         // A note: partials arriving in the mids, more than lately. (The
         // bass note's ladder is found first: its overtones are no note.)
