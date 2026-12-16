@@ -20,6 +20,13 @@
 //! - `capture_floor`, through a microphone: the room in a pause.
 //! - `capture_gaps`: whether a song is told after a gap, and how soon its
 //!   beat is had, by how long the gap lasts.
+//! - `capture_heard`: the beat, the bars and the pauses in what a real
+//!   microphone heard, where there is a recording of it to measure with and
+//!   not for the repository to hold (`BUTTERCANDY_HEARD=<folder>`: `whole.wav`,
+//!   all of it; `songs.tsv`, which of RWC's songs begins when in it and for
+//!   how long it plays, in seconds; and `cut/<way>/<song>.wav`, each song by
+//!   itself as it was `heard`, as it was played, `clean`, and through our
+//!   conditions by their names).
 //! - `capture_late`: how late the beat and the hits are shown against what
 //!   the listener hears, for a sound card's delays.
 //! - `real_singing`: whether singing is told where people sing.
@@ -43,11 +50,12 @@ use std::path::PathBuf;
 use std::sync::{Condvar, Mutex};
 
 use super::{Analysis, RATE, band, each, player, real, tells};
-use crate::audio::band::Rng;
+use crate::audio::analysis::PACE;
+use crate::audio::band::{Rng, Truth};
 use crate::audio::capture::{self, Captured, Change, Condition, Join, Kind, Life, Lived, Span, Stream, Suppress, Who};
 use crate::audio::changes::{self, EARLY, WITHIN, early, frames, seconds};
 use crate::audio::judge::{self, f_measure};
-use crate::audio::{ring::Tap, scores, teach};
+use crate::audio::{Source, ring::Tap, scores, teach};
 
 /// The frames of the picture a second these hear at, but for
 /// `capture_late`.
@@ -1312,6 +1320,146 @@ fn capture_gaps() {
             keep(test, music, &format!("told after {gap:.1} s %"), told);
             scores::row(test, music, &format!("beats F after {gap:.1} s"), f);
         }
+    }
+}
+
+/// What a real microphone heard of songs played aloud to it, beside the
+/// songs themselves and what we make of them: how well the beat and the bars
+/// are counted in each by itself, each way; and in the recording as a whole,
+/// how soon each stretch of quiet is heard as one and for how much of it,
+/// for how much of the songs nothing is heard, and how each song fares
+/// after the quiet.
+#[test]
+#[ignore = "needs a recording; prints a table"]
+fn capture_heard() {
+    let test = "capture_heard";
+    let Some(folder) = std::env::var_os("BUTTERCANDY_HEARD").map(PathBuf::from) else {
+        println!("BUTTERCANDY_HEARD names no folder");
+        return;
+    };
+    let songs = std::fs::read_to_string(folder.join("songs.tsv")).expect("songs.tsv");
+    let songs: Vec<(&str, f64, f64)> = songs
+        .lines()
+        .filter_map(|line| {
+            let mut of = line.split('\t');
+            Some((of.next()?, of.next()?.parse().ok()?, of.next()?.parse().ok()?))
+        })
+        .collect();
+    let marked = real::rwc();
+    // What is marked in a song, for as long as it plays.
+    let truth = |song: &str, lasts: f64| {
+        let (_, _, marks) = marked.iter().find(|of| of.0 == song).expect("one of RWC's songs");
+        let text = std::fs::read_to_string(&marks[0]).expect("its beats");
+        let beats: Vec<Vec<f64>> = real::table(&text, ';').filter(|beat| beat[0] < lasts).collect();
+        Truth {
+            seconds: lasts,
+            beats: beats.iter().map(|beat| beat[0]).collect(),
+            downbeats: beats.iter().filter(|beat| beat[1] == 1.0).map(|beat| beat[0]).collect(),
+            meter: beats.iter().map(|beat| beat[1] as usize).max().unwrap_or(4),
+            ..Truth::default()
+        }
+    };
+    let recorded = |path: PathBuf| {
+        player::decode(&path, RATE).ok().map(|audio| Captured {
+            audio,
+            channels: 2,
+            rate: RATE,
+            blocks: Vec::new(),
+            spans: Vec::new(),
+            slow: Vec::new(),
+            clipped: 0.0,
+        })
+    };
+
+    println!("each by itself      pieces |  as is best |   x1   x2  x.5 3:2,3:4 2:3,4:3 | meter bar 1 | after never |");
+    for way in ["clean", "heard", "living", "room", "phone", "desk"] {
+        let kept: Vec<real::Kept> = each(&songs, |&(song, _, lasts)| {
+            let audio = recorded(folder.join("cut").join(way).join(format!("{song}.wav")))?;
+            let mut a = Analysis::new();
+            a.told = Some(Vec::new());
+            a.heard_by(if way == "clean" { Source::System } else { Source::Mic });
+            capture::feed(&audio, &mut a, 100.0, |_, _| {});
+            // (The quiet after it is not the song's.)
+            let mut told = a.told.take()?;
+            told.truncate((lasts / PACE) as usize);
+            Some(real::kept(&truth(song, lasts), &told))
+        })
+        .into_iter()
+        .flatten()
+        .collect();
+        if !kept.is_empty() {
+            real::beats_row(test, way, way, &kept.iter().collect::<Vec<_>>());
+            let apart = kept.iter().map(|k| format!(" {:.0}", 100.0 * k.time.beats));
+            println!("    F of each:{}", apart.collect::<String>());
+        }
+    }
+
+    let whole = recorded(folder.join("whole.wav")).expect("whole.wav");
+    let end = whole.audio.len() as f64 / 2.0 / RATE as f64;
+    // (Any condition with a microphone, for its sound to be taken as one's.)
+    let seen = see_heard(&capture::named("living").expect("a condition"), &whole);
+    let nothing = |from: f64, to: f64| {
+        let of = within(&seen.frames, from, to);
+        percent(of.iter().filter(|f| f.1 == Said::Nothing).count(), of.len()).unwrap_or(0.0)
+    };
+    println!("\nthe whole: quiet    lasts | heard as nothing after | from 1.5 s in");
+    let ends = songs.iter().map(|&(_, at, lasts)| at + lasts);
+    let begins = songs.iter().map(|&(_, at, _)| at).chain([end]);
+    let mut heard = 0;
+    for (i, (from, to)) in std::iter::once(0.0).chain(ends).zip(begins).enumerate() {
+        let of = within(&seen.frames, from, to);
+        let after = of.iter().find(|f| f.1 == Said::Nothing).map(|f| f.0 - from);
+        let share = nothing(from + 1.5, to);
+        heard += (share >= 50.0) as usize;
+        println!(
+            "quiet {:<2}          {:7.1} s | {:>22} | {share:5.1}%",
+            i + 1,
+            to - from,
+            after.map_or_else(|| "never".into(), |s| format!("{s:.1} s"))
+        );
+        scores::row(test, &format!("quiet/{}", i + 1), "as nothing from 1.5 s in %", share);
+    }
+    scores::row(test, "quiet", "stretches heard as nothing", heard as f64);
+    println!("\nthe whole: song     told after | beats F, first 10 s    all | heard as nothing");
+    let mut sums = [0.0; 3];
+    for &(song, at, lasts) in &songs {
+        let marks: Vec<f64> = truth(song, lasts).beats.iter().map(|t| at + t).collect();
+        let counted: Vec<f64> = seen
+            .beats
+            .iter()
+            .copied()
+            .filter(|&t| t >= at && t < at + lasts)
+            .collect();
+        let told = seen
+            .tells
+            .iter()
+            .find(|&&t| t >= at - 1.0 && t < at + 10.0)
+            .map(|t| t - at);
+        let of = [
+            100.0 * early(&marks, &seen.beats, at),
+            100.0 * f_measure(&marks, &counted, 0.07),
+            nothing(at + 2.0, at + lasts),
+        ];
+        println!(
+            "{song:19} {:>10} | {:18.1} {:6.1} | {:5.2}%",
+            told.map_or_else(|| "not told".into(), |s| format!("{s:.1} s")),
+            of[0],
+            of[1],
+            of[2]
+        );
+        for (sum, of) in sums.iter_mut().zip(of) {
+            *sum += of / songs.len() as f64;
+        }
+    }
+    println!(
+        "{:19} {:>10} | {:18.1} {:6.1} | {:5.2}%",
+        "all", "", sums[0], sums[1], sums[2]
+    );
+    for (name, value) in ["beats F, first 10 s", "beats F", "music as nothing %"]
+        .into_iter()
+        .zip(sums)
+    {
+        scores::row(test, "whole", name, value);
     }
 }
 
