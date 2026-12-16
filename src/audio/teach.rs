@@ -16,6 +16,12 @@
 //! folder with its parts beside it), and `BUTTERCANDY_RATE=<hertz>` hears
 //! them at that sample rate (48000 if not given).
 //!
+//! Where `BUTTERCANDY_CAPTURE` names a capture condition (capture.rs), the
+//! songs are heard through it, and a file `CAPTURE` in the folder says so:
+//! no others are ever written among them. With `draw`, each song is heard
+//! through a room, a speaker and a microphone drawn for it alone, as
+//! `DRAWN.tsv` says beside them (a line for each song, in no order).
+//!
 //! `write_sound`, told the same two folders, writes each song out as the
 //! app decodes it (a `.wav` at 44100 hertz, in stereo), for the outside
 //! nets that mark a song's beats, chords and players (`teach/README.md`):
@@ -174,12 +180,25 @@ fn write_looks() {
         found.len()
     );
     let done = std::sync::atomic::AtomicUsize::new(0);
+    // (Where each song draws a condition of its own, which one is kept
+    // beside the looks: a line each, before the song's looks are there.)
+    let drawn = std::sync::Mutex::new(to.join("DRAWN.tsv"));
     let results = each(&found, |song| -> Result<f64, String> {
         let audio = player::decode(&from.join(song), rate)?;
         let looks = looks_of(&audio, rate);
         let path = out(song);
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        if let Some(c) = capture::for_teaching(&audio).filter(|c| c.salt == capture::TEACH_SALT) {
+            let line = format!("{}\t{}\t{c:?}\n", song.display(), c.name);
+            let file = drawn.lock().unwrap();
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&*file)
+                .and_then(|mut file| std::io::Write::write_all(&mut file, line.as_bytes()))
+                .map_err(|e| e.to_string())?;
         }
         // (Written whole or not at all: under another name first.)
         let unfinished = path.with_extension("part");
