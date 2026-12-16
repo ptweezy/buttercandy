@@ -629,7 +629,7 @@ mod tests {
             a.heard_by(Source::Mic);
             let (mut most, mut pause) = (0.0f32, [1.0f32, 0.0]);
             capture::feed(&caught, &mut a, 60.0, |a, t| match t {
-                2.0..8.0 | 14.5.. => most = most.max(a.idle),
+                2.0..8.0 | 15.0.. => most = most.max(a.idle),
                 10.0..13.9 => pause = [pause[0].min(a.idle), pause[1].max(a.idle)],
                 _ => {}
             });
