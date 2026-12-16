@@ -1381,6 +1381,12 @@ impl Grid {
         self.quiet >= LET_GO && !self.same
     }
 
+    /// Whether nothing has sounded for `LET_GO` seconds, whatever is to sound
+    /// next.
+    pub fn silent(&self) -> bool {
+        self.quiet >= LET_GO
+    }
+
     /// Whether the music has just sounded again after a silence of
     /// `LET_GO` or more that whoever plays it has not said was a pause.
     pub fn after_a_silence(&self) -> bool {
