@@ -25,6 +25,10 @@ use super::survey::Known;
 /// again in the silence itself, which this is to follow.
 const AFRESH: bool = false;
 
+/// Whether the harmony is told to come home only once the chord it came to
+/// has settled, a beat later, and not with the change itself.
+const HOME_SETTLED: bool = false;
+
 /// How long a beat lasts where the grid has no tempo (seconds).
 const NO_TEMPO_BEAT: f32 = 0.5;
 
@@ -426,11 +430,20 @@ impl Pull {
         let beat_began = self.beats.count(count);
         let in_beats = |at: f64| count.beats - (now - at) / count.period.max(1e-3) as f64;
 
-        // A change of chord told: from the chord that had settled, does it
-        // come home?
-        if harmony.changed.is_some() && self.known && sure >= KEY_KNOWN && self.home_from != self.settled_since {
+        // A chord settling is a change that counts.
+        let (known, from, since) = (self.known, self.settled, self.settled_since);
+        let settled = self.settle(harmony.chord, harmony.held, count.period, now);
+
+        // A change of chord: from the one that had settled, does it come
+        // home?
+        let arrives = if home_settled() {
+            settled
+        } else {
+            harmony.changed.is_some()
+        };
+        if arrives && known && sure >= KEY_KNOWN && self.home_from != since {
             let belief = harmony.chords_heard[harmony.chord.index()];
-            let weight = homeward(self.settled, harmony.chord, key);
+            let weight = homeward(from, harmony.chord, key);
             if weight > 0.0 && belief >= BELIEVED {
                 self.home_at = now - harmony.held as f64;
                 // (More strongly on the first beat of a bar.)
@@ -438,13 +451,11 @@ impl Pull {
                 let place = (in_beats(self.home_at) - count.first as f64).rem_euclid(bar);
                 let on_first = count.lock >= HELD && place.min(bar - place) <= 0.25;
                 self.home_strength = weight * belief * if on_first { 1.0 } else { 0.6 };
-                self.home_from = self.settled_since;
+                self.home_from = since;
                 self.homes += 1;
             }
         }
 
-        // A chord settling: a change that counts.
-        let settled = self.settle(harmony.chord, harmony.held, count.period, now);
         if settled {
             self.surprise = 0.0;
             if self.known {
@@ -488,6 +499,17 @@ fn afresh() -> bool {
     }
     #[cfg(not(test))]
     AFRESH
+}
+
+/// Whether the harmony comes home once settled (a test may say).
+fn home_settled() -> bool {
+    #[cfg(test)]
+    {
+        static SAID: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *SAID.get_or_init(|| std::env::var("BUTTERCANDY_HOME_SETTLED").map_or(HOME_SETTLED, |v| v != "0"))
+    }
+    #[cfg(not(test))]
+    HOME_SETTLED
 }
 
 impl Analysis {
