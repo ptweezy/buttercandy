@@ -1096,10 +1096,16 @@ pub fn feed(c: &Captured, a: &mut Analysis, fps: f32, mut each: impl FnMut(&mut 
 /// hop there is 221 samples, 5.011 ms, which is half a second in four
 /// minutes. What is short is made up by hops that nobody heard
 /// (`Told::missed_after`) and looks like them: the sound before going on,
-/// with nothing new in it. `kept` is how many of each there were before
-/// this frame.
+/// with nothing new in it. And the silence that is heard until the first
+/// block comes (up to a tenth of a second) is left out. `kept` is how many
+/// of each there were before this frame.
 fn line_up(a: &mut Analysis, heard: f64, kept: &mut [usize; 2]) {
     let due = (heard / PACE + 1e-6) as usize;
+    if due == 0 {
+        a.told.iter_mut().for_each(|told| told.truncate(kept[0]));
+        a.looks.iter_mut().for_each(|looks| looks.truncate(kept[1]));
+        return;
+    }
     if let Some(told) = &mut a.told {
         let short = due.saturating_sub(told.len());
         if short > 0 {
