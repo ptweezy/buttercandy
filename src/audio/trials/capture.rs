@@ -30,6 +30,10 @@
 //! is named for whose voices talk in it: voices made in code, singers
 //! saying their words, or interviews. `BUTTERCANDY_HELD` hears the other
 //! half of each, as in real.rs, and the held voices.
+//!
+//! `BUTTERCANDY_SPEECH=<folder>` hears other recordings of talk between the
+//! songs, and nothing else: what there is of it on one machine, and not for
+//! the repository to list. Half of each recording is the held half's.
 
 use std::collections::HashSet;
 use std::panic::AssertUnwindSafe;
@@ -217,17 +221,20 @@ struct Streams<'a> {
     most: usize,
 }
 
+/// The set of whole songs as they are lived with.
+const LIVED: &str = "rwc-p as lived, made voices";
+
 /// The sets heard, each named for whose voices talk in it: whole songs as
 /// they are lived with; the same songs, and half-minutes, with far more
 /// happening, so that each thing that can happen does often enough to
-/// count; and half-minutes between real people talking (if there are any):
-/// singers, and then interviews.
-fn sets(people: &[Vec<Vec<f32>>; 2]) -> Vec<Streams<'_>> {
+/// count; and half-minutes between real people talking (if there are any).
+/// Where talk is given (`BUTTERCANDY_SPEECH`), only those between it.
+fn sets(people: &[People]) -> Vec<Streams<'_>> {
     let who = who();
     let often = Life { who, ..Life::OFTEN };
     let mut sets = vec![
         Streams {
-            name: "rwc-p as lived, made voices",
+            name: LIVED,
             music: "rwc-p",
             life: Life { who, ..Life::LIVED },
             to_a_stream: 3,
@@ -251,22 +258,22 @@ fn sets(people: &[Vec<Vec<f32>>; 2]) -> Vec<Streams<'_>> {
             most: usize::MAX,
         },
     ];
-    let real = [("ballroom, singers talking", 48), ("ballroom, interviews", 112)];
-    for ((name, most), people) in real.into_iter().zip(people) {
-        if !people.is_empty() {
-            sets.push(Streams {
-                name,
-                music: "ballroom",
-                life: Life {
-                    ways: [0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
-                    people,
-                    ..often
-                },
-                to_a_stream: 16,
-                times: 1,
-                most,
-            });
-        }
+    if people.iter().any(|(name, ..)| *name == GIVEN) {
+        sets.clear();
+    }
+    for (name, most, said) in people.iter().filter(|(_, _, said)| !said.is_empty()) {
+        sets.push(Streams {
+            name,
+            music: "ballroom",
+            life: Life {
+                ways: [0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+                people: said,
+                ..often
+            },
+            to_a_stream: 16,
+            times: 1,
+            most: *most,
+        });
     }
     if let Some(times) = std::env::var("BUTTERCANDY_ORDERS").ok().and_then(|n| n.parse().ok()) {
         sets.truncate(1);
@@ -275,22 +282,35 @@ fn sets(people: &[Vec<Vec<f32>>; 2]) -> Vec<Streams<'_>> {
     sets
 }
 
-/// The recordings of real people talking that are on this machine, as they
-/// are laid into streams: singers saying their words, and interviews.
-fn people() -> [Vec<Vec<f32>>; 2] {
-    capture::real_talk(who()).map(|takes| {
+/// Real people talking: what the set of streams is called that they talk
+/// in, between how many half-minutes of music, and what each of their
+/// recordings holds.
+type People = (&'static str, usize, Vec<Vec<f32>>);
+
+/// The set that hears the talk `BUTTERCANDY_SPEECH` names.
+const GIVEN: &str = "ballroom, given talk";
+
+/// The recordings of real people talking that are on this machine: singers
+/// saying their words, and interviews; or the talk that is given.
+fn people() -> Vec<People> {
+    let of = |name, most, takes: Vec<capture::Take>| {
         let said = each(&takes, capture::said_in);
         if said.is_empty() {
-            println!(
-                "real people talking: not there (looked in {})",
-                capture::teaching_sets().display()
-            );
+            println!("{name}: not there (looked in {})", capture::teaching_sets().display());
         }
         for (take, said) in takes.iter().zip(&said) {
             println!("{}: {:.0} s of talk", take.name, said.len() as f64 / RATE as f64);
         }
-        said
-    })
+        (name, most, said)
+    };
+    if let Some(takes) = capture::given_talk(who()) {
+        return vec![of(GIVEN, 112, takes)];
+    }
+    let [singers, interviews] = capture::real_talk(who());
+    vec![
+        of("ballroom, singers talking", 48, singers),
+        of("ballroom, interviews", 112, interviews),
+    ]
 }
 
 /// The streams of a set laid from `n` pieces: the seed of each, and which
@@ -860,7 +880,7 @@ fn state_of_streams() {
     let test = "capture_state";
     let people = people();
     // (As it is lived, little happens that this asks about.)
-    for set in sets(&people).iter().skip(1) {
+    for set in sets(&people).iter().filter(|set| set.name != LIVED) {
         let pieces = changes::set(set.music, held() as usize);
         if pieces.is_empty() {
             println!("{}: not there (looked in {})", set.music, real::root().display());
@@ -1718,8 +1738,7 @@ mod tests {
 
     #[test]
     fn every_piece_is_heard_as_often_and_in_a_stream() {
-        let nobody = [const { Vec::new() }; 2];
-        let set = &sets(&nobody)[0];
+        let set = &sets(&[])[0];
         let all = orders(set, 50);
         let mut count = [0; 50];
         for (_, order) in &all {
