@@ -47,6 +47,9 @@ const STEP: f64 = 0.01;
 const HELD: f32 = 0.3;
 const RUN: usize = 16;
 const STEADY: f64 = 0.06;
+/// How many beats either side of a moment of a song heard through the
+/// grid's having had hold of it says that the count is held there too.
+const THROUGH: usize = 32;
 /// How many beats later the song's beginning is written again, for good,
 /// the grid having had hold of the music that much longer.
 const AGAIN: i64 = 48;
@@ -161,10 +164,16 @@ fn time(beats: &[f64], held: &[f32], seconds: f64, bar: impl Fn(usize) -> (usize
         return None;
     }
     let (meter, first) = bar(i);
+    // (Heard through, the count is held wherever the grid had hold of it
+    // within some bars of here: where the beat only grew less plain for a
+    // while, it went on.)
+    let about = &held[i.saturating_sub(THROUGH)..(i + THROUGH + 1).min(held.len())];
+    let hold = if about.iter().any(|&h| h >= HELD) { 1.0 } else { held[i] };
     Some(grid::Known {
         beats: count,
         period: period as f32,
         lock: held[i],
+        hold,
         meter,
         first,
     })
@@ -780,6 +789,27 @@ mod tests {
         shown.take(&song);
         assert_eq!(shown.at(30.0), song.at(30.0));
         assert!(shown.at(30.0).is_some());
+    }
+
+    /// Where the beat only grows less plain for some bars, the count of a
+    /// song heard through is held; and not where the grid never had it.
+    #[test]
+    fn the_count_is_held_through_a_songs_quieter_bars() {
+        let beats: Vec<f64> = (0..200).map(|i| 0.5 * i as f64).collect();
+        let held: Vec<f32> = (0..200)
+            .map(|i| match i {
+                60..100 => 0.1,
+                0..160 => 0.8,
+                _ => 0.05,
+            })
+            .collect();
+        let at = |beat: f64| {
+            let known = time(&beats, &held, 0.5 * beat, |_| (4, 0)).unwrap();
+            (known.lock, known.hold)
+        };
+        assert_eq!(at(30.5), (0.8, 1.0));
+        assert_eq!(at(80.5), (0.1, 1.0));
+        assert_eq!(at(195.5), (0.05, 0.05));
     }
 
     #[test]

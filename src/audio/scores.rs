@@ -15,15 +15,16 @@ use std::io::Write;
 /// The switches (but for `BUTTERCANDY_`) that a row's condition leaves
 /// out: what it has already (`CAPTURE` before the rest, `HELD` as the
 /// half), and those that change no score: where rows are kept, and what
-/// was heard and what was told of it, whether each piece is printed too,
-/// and how many are heard at once.
-const LEFT_OUT: [&str; 8] = [
+/// was heard, what was told of it and each song told, whether each piece is
+/// printed too, and how many are heard at once.
+const LEFT_OUT: [&str; 9] = [
     "CAPTURE",
     "HELD",
     "SCORES",
     "CACHE",
     "CAPTURE_CACHE",
     "TELLINGS",
+    "TELLS",
     "EACH",
     "AT_ONCE",
 ];

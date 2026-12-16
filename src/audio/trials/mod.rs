@@ -14,6 +14,7 @@ mod phrase;
 mod presets;
 mod pull;
 mod roles;
+mod tells;
 
 use super::analysis::Analysis;
 use super::band::{self, RATE, Track};
