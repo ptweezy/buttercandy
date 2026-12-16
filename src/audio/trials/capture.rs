@@ -18,6 +18,8 @@
 //!   pause as nothing but the room, and how soon. Through a life, or for
 //!   single songs through any other condition (or none).
 //! - `capture_floor`, through a microphone: the room in a pause.
+//! - `capture_gaps`: whether a song is told after a gap, and how soon its
+//!   beat is had, by how long the gap lasts.
 //! - `capture_late`: how late the beat and the hits are shown against what
 //!   the listener hears, for a sound card's delays.
 //! - `real_singing`: whether singing is told where people sing.
@@ -42,7 +44,7 @@ use std::sync::{Condvar, Mutex};
 
 use super::{Analysis, RATE, band, each, player, real, tells};
 use crate::audio::band::Rng;
-use crate::audio::capture::{self, Captured, Change, Condition, Join, Kind, Life, Lived, Span, Stream, Who};
+use crate::audio::capture::{self, Captured, Change, Condition, Join, Kind, Life, Lived, Span, Stream, Suppress, Who};
 use crate::audio::changes::{self, EARLY, WITHIN, early, frames, seconds};
 use crate::audio::judge::{self, f_measure};
 use crate::audio::{ring::Tap, scores, teach};
@@ -936,33 +938,78 @@ fn state_of_streams() {
 
 /// How long music lasted (seconds), and for how long of it, from two
 /// seconds after its first sound to its last, it was said to be talk, and
-/// to be nothing.
-fn misheard(c: &Condition, audio: Vec<f32>) -> [f64; 3] {
+/// to be nothing; and for how long to be nothing where it could be heard.
+fn misheard(c: &Condition, audio: Vec<f32>) -> [f64; 4] {
     let (first, last) = changes::sounds(&audio);
     let seed = capture::seed_of(&audio);
-    let seen = see(c, audio, seed);
+    let seen = see(c, audio.clone(), seed);
     let of = within(&seen.frames, seconds(first) + 2.0, seconds(last));
-    let count = |what: Said| of.iter().filter(|f| f.1 == what).count() as f64 / FPS as f64;
-    [of.len() as f64 / FPS as f64, count(Said::Talk), count(Said::Nothing)]
+    let long = |what: &dyn Fn(&(f64, Said, f32)) -> bool| of.iter().filter(|f| what(f)).count() as f64 / FPS as f64;
+    let nothing = long(&|f| f.1 == Said::Nothing);
+    let heard = if nothing > 0.0 {
+        let stands = stands_out(c, &audio, seed);
+        long(&|f| f.1 == Said::Nothing && stands(f.0))
+    } else {
+        0.0
+    };
+    [long(&|_| true), long(&|f| f.1 == Said::Talk), nothing, heard]
+}
+
+/// Whether at a moment, or within half a second of it, the music can be
+/// heard over what else the microphone of `c` hears: over the room's noise
+/// and its own, it makes the sound a decibel louder or more (A-weighted).
+/// What has faded to less is not there to be heard. (Through no microphone
+/// all of it is.)
+fn stands_out(c: &Condition, audio: &[f32], seed: u64) -> impl Fn(f64) -> bool + use<> {
+    const PIECE: usize = 4096;
+    let mut plain = c.clone();
+    let mut out = Vec::new();
+    if let Some(mic) = &mut plain.mic {
+        // (As it is picked up, before the device turns it up or down.)
+        (mic.agc, mic.suppress, mic.clip) = (None, Suppress::Off, 0.0);
+        let hiss = std::mem::replace(&mut mic.hiss, -200.0);
+        let noise = std::mem::take(&mut plain.noise);
+        let one = |heard: Captured| -> Vec<f32> { heard.audio.iter().step_by(heard.channels).copied().collect() };
+        let music = one(plain.apply(audio, RATE, seed));
+        plain.noise = noise;
+        if let Some(mic) = &mut plain.mic {
+            mic.hiss = hiss;
+        }
+        let mut rest = one(plain.apply(audio, RATE, seed));
+        for (all, music) in rest.iter_mut().zip(&music) {
+            *all -= music;
+        }
+        let rate = plain.deliver.rate;
+        let least = capture::weighted(&rest, rate) - 6.0;
+        out.extend(music.chunks(PIECE).map(|piece| capture::weighted(piece, rate) >= least));
+    }
+    let a_second = plain.deliver.rate as f64 / PIECE as f64;
+    move |t| {
+        let at = |t: f64| ((t * a_second).max(0.0) as usize).min(out.len().saturating_sub(1));
+        out.is_empty() || out[at(t - 0.5)..=at(t + 0.5)].contains(&true)
+    }
 }
 
 fn state_of_songs() {
     let (test, c) = ("capture_state", condition());
-    println!("music                  songs  minutes | said to be talk, a minute | nothing");
-    let line = |name: &str, of: &[[f64; 3]]| {
+    println!("music                  songs  minutes | said to be talk, a minute | nothing | where it can be heard");
+    let line = |name: &str, of: &[[f64; 4]]| {
         if of.is_empty() {
             return;
         }
-        let sum = [0, 1, 2].map(|k| of.iter().map(|r| r[k]).sum::<f64>());
-        let (talk, nothing) = (60.0 * sum[1] / sum[0].max(1e-9), 100.0 * sum[2] / sum[0].max(1e-9));
+        let sum = [0, 1, 2, 3].map(|k| of.iter().map(|r| r[k]).sum::<f64>());
+        let share = |k: usize| 100.0 * sum[k] / sum[0].max(1e-9);
+        let (talk, nothing) = (0.6 * share(1), share(2));
         println!(
-            "{name:22} {:5} {:8.1} | {talk:21.2} s | {nothing:6.2}%",
+            "{name:22} {:5} {:8.1} | {talk:21.2} s | {nothing:6.2}% | {:6.2}%",
             of.len(),
-            sum[0] / 60.0
+            sum[0] / 60.0,
+            share(3)
         );
         scores::row(test, name, "minutes", sum[0] / 60.0);
         scores::row(test, name, "music as talk, s a minute", talk);
         scores::row(test, name, "music as nothing %", nothing);
+        scores::row(test, name, "music as nothing where it can be heard %", share(3));
     };
     for music in ["rwc-p", "ballroom"] {
         let pieces = changes::set(music, held() as usize);
@@ -988,7 +1035,7 @@ fn state_of_songs() {
         }
         heard.ok()
     });
-    let read = |kind: usize| -> Vec<[f64; 3]> {
+    let read = |kind: usize| -> Vec<[f64; 4]> {
         songs
             .iter()
             .zip(&of)
@@ -1003,7 +1050,7 @@ fn state_of_songs() {
     let mut least: Vec<(f64, &PathBuf)> = songs
         .iter()
         .zip(&of)
-        .filter_map(|((_, path), result)| result.map(|[all, _, nothing]| (100.0 * nothing / all.max(1e-9), path)))
+        .filter_map(|((_, path), result)| result.map(|[all, _, nothing, _]| (100.0 * nothing / all.max(1e-9), path)))
         .filter(|(share, _)| *share > 1.0)
         .collect();
     least.sort_by(|a, b| b.0.total_cmp(&a.0));
@@ -1185,6 +1232,86 @@ fn capture_floor() {
     );
     for (voice, rate) in ["kicks", "snares", "hats", "notes"].into_iter().zip(rate) {
         scores::row(test, "rwc-p", &format!("{voice}, a minute"), rate);
+    }
+}
+
+/// How a song fares that comes after a gap, by how long that lasts: whether
+/// it is told, and how well its beats are counted in its first ten seconds,
+/// beside those of the same song where it is the first to be heard. It
+/// comes after forty seconds of another, and in the gap a microphone hears
+/// the room. (`after_another` in real.rs asks this of a gap that the grid
+/// is told of; here it has to be heard.) Of the ballroom's, one in four.
+#[test]
+#[ignore = "needs the recordings; prints a table"]
+fn capture_gaps() {
+    const BEFORE: f64 = 40.0;
+    const LASTS: f64 = 12.0;
+    const GAPS: [f32; 4] = [0.6, 1.2, 2.0, 3.5];
+    let (test, c) = ("capture_gaps", condition());
+    println!("music      comes                | songs   told   after | beats F   beside the first of all");
+    for music in ["rwc-p", "ballroom"] {
+        let pieces = changes::set(music, held() as usize);
+        let n = pieces.len();
+        if n < 4 {
+            println!("{music}: not there (looked in {})", real::root().display());
+            continue;
+        }
+        let songs = (0..n).step_by(if music == "rwc-p" { 1 } else { 4 });
+        let many = songs.len();
+        let jobs: Vec<(Option<f32>, usize)> = std::iter::once(None)
+            .chain(GAPS.map(Some))
+            .flat_map(|gap| songs.clone().map(move |i| (gap, i)))
+            .collect();
+        // When each was told, and its beats' F.
+        let heard = each(&jobs, |&(gap, i)| {
+            let (song, other) = (read(&pieces[i]), read(&pieces[(i + n / 2 + 3) % n]));
+            let mut stream = Stream::new(who(), 0);
+            match gap {
+                Some(gap) => {
+                    stream.play(0, &other, 0, frames(BEFORE), &[]);
+                    stream.play(1, &song, 0, frames(LASTS), &[Join::Gap(gap)]);
+                }
+                // (The other song follows, for this one to be as loud in
+                // the room as it is after it.)
+                None => {
+                    stream.play(1, &song, 0, frames(LASTS), &[]);
+                    stream.play(0, &other, 0, frames(BEFORE), &[]);
+                }
+            }
+            let mut lived = stream.done();
+            if c.mic.is_some() {
+                lived.in_a_room();
+            }
+            let audio = std::mem::take(&mut lived.audio);
+            let seen = see(&c, audio, capture::seed_of(&song));
+            let from = lived.placed.iter().find(|p| p.song == 1).map_or(0.0, |p| p.at);
+            let change = told(&lived, &seen.tells).changes.first().and_then(|change| change.1);
+            (
+                gap.and(change),
+                100.0 * early(&lived.marks(1, &pieces[i].2), &seen.beats, from),
+            )
+        });
+        let (first, after) = heard.split_at(many);
+        let mean = |of: &mut dyn Iterator<Item = f64>| of.sum::<f64>() / many as f64;
+        let f = mean(&mut first.iter().map(|h| h.1));
+        println!("{music:9}  first of all         | {many:5}                | {f:7.1}");
+        scores::row(test, music, "beats F, first of all", f);
+        for (gap, of) in GAPS.iter().zip(after.chunks(many)) {
+            let when: Vec<f64> = of.iter().filter_map(|h| h.0).collect();
+            let told = percent(when.len(), many);
+            let f = mean(&mut of.iter().map(|h| h.1));
+            // (And how far chance goes: the standard error.)
+            let off = || of.iter().zip(first).map(|(after, first)| after.1 - first.1);
+            let less = mean(&mut off());
+            let chance = (mean(&mut off().map(|d| (d - less).powi(2))) / many as f64).sqrt();
+            println!(
+                "{music:9}  after a gap of {gap:.1} s | {many:5}  {:>5} {:>7} | {f:7.1}   {less:+.1} (+-{chance:.1})",
+                shown(told, 0, "%"),
+                shown(at(&when, 0.5), 1, " s"),
+            );
+            keep(test, music, &format!("told after {gap:.1} s %"), told);
+            scores::row(test, music, &format!("beats F after {gap:.1} s"), f);
+        }
     }
 }
 
