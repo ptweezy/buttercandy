@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use super::super::analysis::{Analysis, PACE};
-use super::super::band::{RATE, Track};
+use super::super::band::{self, RATE, Track};
 use super::super::ear::KIND_SURE;
 use super::super::form::{Form, KIND, KINDS, Said};
 use super::super::grid::{Grid, Told};
@@ -338,6 +338,72 @@ fn sections_are_asked_as_what_they_are() {
     assert_eq!((often, then), (100.0, 100.0 * 16.0 / 36.0));
     let (often, then) = named(&all, 0.5);
     assert_eq!((often, then), (100.0 * 16.0 / 36.0, 100.0));
+}
+
+/// What the follower as built makes of songs that `phrases_kept` kept, to
+/// hold its settings' fit against: for each file `<name>.at` in the folder
+/// `BUTTERCANDY_PHRASE_READS`, moments in seconds as 32-bit floats, the odds
+/// of the eight places at the first look from each on, as `<name>.odds`
+/// beside it. (A song is told of at its first sound.)
+#[test]
+#[ignore = "needs records of `phrases_kept` and moments to read them at; writes a file for each"]
+fn phrases_placed() {
+    let named = |name: &str| PathBuf::from(std::env::var_os(name).unwrap_or_else(|| panic!("{name} is not set")));
+    let (reads, records) = (named("BUTTERCANDY_PHRASE_READS"), named("BUTTERCANDY_PHRASE_OUT"));
+    let numbers = |path: &Path| -> Vec<f32> {
+        let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| f32::from_le_bytes(*b))
+            .collect()
+    };
+    let songs: Vec<PathBuf> = std::fs::read_dir(&reads)
+        .expect("a folder of moments")
+        .map(|entry| entry.expect("a file").path())
+        .filter(|path| path.extension().is_some_and(|e| e == "at"))
+        .collect();
+    each(&songs, |at| {
+        let name = at.file_stem().expect("a name").to_str().expect("a plain name");
+        let (at, record) = (numbers(at), numbers(&records.join(format!("{name}.heard"))));
+        let mut phrase = Phrase::default();
+        let (mut t, mut next, mut quiet, mut begun) = (0.0f32, 0, 0.0, false);
+        let mut odds = Vec::with_capacity(at.len() * 8);
+        for row in record[1..].chunks_exact(record[0] as usize) {
+            let dt = row[0] - t;
+            t = row[0];
+            let live = row[AT - 1] > 0.0;
+            quiet = if live { 0.0 } else { quiet + dt };
+            if live && !begun {
+                begun = true;
+                phrase.begin_song(FIRST_SOUND - dt);
+            }
+            phrase.hear(
+                &At {
+                    beats: row[1] as f64 + row[2] as f64,
+                    first: row[3] as usize,
+                    meter: row[4] as usize,
+                    lock: row[5],
+                    period: row[6],
+                    changes: row[11],
+                    told_late: row[12],
+                    drops: row[13],
+                    silent: quiet >= 1.0,
+                },
+                dt,
+            );
+            while next < at.len() && at[next] <= t {
+                odds.extend(phrase.odds().map(|o| o as f32));
+                next += 1;
+            }
+        }
+        keep(
+            &reads.join(format!("{name}.odds")),
+            &odds.iter().flat_map(|n| n.to_le_bytes()).collect::<Vec<u8>>(),
+        );
+    });
+    println!("{} songs followed", songs.len());
 }
 
 // ---- the lines of four and eight bars --------------------------------------
@@ -920,5 +986,78 @@ fn report(test: &str, set: &str, songs: &[Song]) {
     );
     for (score, value) in rows {
         scores::row(test, set, &score, value);
+    }
+}
+
+/// A song of the band's as the app hears music from elsewhere, after a
+/// silence and drawn `fps` times a second: whether the place told is the one
+/// the song is at, a quarter of a beat into each bar from its second part on
+/// (its place in a line of eight counted from where its part begins).
+fn band_counted(name: &str, fps: f32) -> Vec<bool> {
+    const SILENCE: f64 = 1.5;
+    let track = band::song(name);
+    let truth = &track.truth;
+    let line = |x: f64| truth.downbeats.iter().filter(|d| **d < x - 0.01).count();
+    let parts: Vec<usize> = truth.sections.iter().map(|(at, _)| line(*at)).collect();
+    let quarter = (truth.downbeats[1] - truth.downbeats[0]) / truth.meter as f64 / 4.0;
+    let mut bars = (parts[1]..truth.downbeats.len()).map(|bar| {
+        let part = parts.iter().rev().find(|p| **p <= bar).expect("a part");
+        (SILENCE + truth.downbeats[bar] + quarter, (bar - part) % 8)
+    });
+    let mut audio = vec![0.0f32; 2 * (SILENCE * RATE as f64) as usize];
+    audio.extend(&track.audio);
+    let (tap, mut a) = (Tap::new(), Analysis::new().mindful());
+    a.songs_by_ear(true);
+    let (mut played, mut next, mut right) = (0, bars.next(), Vec::new());
+    for frame in 1.. {
+        let until = (frame as f64 * RATE as f64 / fps as f64).round() as usize;
+        if 2 * until > audio.len() {
+            break;
+        }
+        tap.push_interleaved(&audio[2 * played..2 * until], 2);
+        played = until;
+        a.update(Some(&tap), 1.0 / fps);
+        a.follow(None);
+        if let Some((at, place)) = next
+            && until as f64 / RATE as f64 >= at
+        {
+            right.push(a.phrase.shown[0].floor() as usize == place);
+            next = bars.next();
+        }
+    }
+    right
+}
+
+/// The band's songs whose parts are whole lines of eight bars are counted in
+/// those lines: from the second part on, at nine bar lines in ten the place
+/// told is the one the song is at, however often the picture is drawn.
+#[test]
+fn the_band_s_phrases_are_counted() {
+    let plays: Vec<(&str, f32)> = ["rock", "pop"]
+        .iter()
+        .flat_map(|&name| [60.0, 144.0, 240.0].map(|fps| (name, fps)))
+        .collect();
+    let told = each(&plays, |&(name, fps)| share(band_counted(name, fps).into_iter()));
+    for ((name, fps), (right, bars)) in plays.iter().zip(told) {
+        println!("{name} at {fps}: {right:.0}% of {bars} bars");
+        assert!(
+            bars >= 16 && right >= 90.0,
+            "{name} at {fps} fps: {right:.0}% of {bars} bars"
+        );
+    }
+}
+
+/// The same of all its songs of more than one part, the waltz among them.
+#[test]
+#[ignore = "prints a table"]
+fn band_phrases() {
+    let songs: Vec<&str> = band::SONGS
+        .into_iter()
+        .filter(|name| band::song(name).truth.sections.len() > 1)
+        .collect();
+    let told = each(&songs, |name| share(band_counted(name, 60.0).into_iter()));
+    for (name, (right, bars)) in songs.iter().zip(told) {
+        println!("{name:8} {right:.0}% of {bars} bars");
+        scores::row("band_phrases", &format!("band/{name}"), "place of eight right %", right);
     }
 }

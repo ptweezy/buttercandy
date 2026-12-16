@@ -197,8 +197,19 @@ impl Sense {
     fn gather_arc(&mut self, _a: &Analysis) {}
 
     /// The bar's place in its line of four and eight, the kind of part,
-    /// how long it has played and which it is (phrase.rs, form.rs).
-    fn gather_phrase(&mut self, _a: &Analysis) {}
+    /// how long it has played and which it is (phrase.rs, form.rs): each
+    /// once it has been measured to be worth showing (`phrase::known`).
+    fn gather_phrase(&mut self, a: &Analysis) {
+        for &bit in super::phrase::known() {
+            match bit {
+                Sense::PHRASE => (self.phrase, self.part[3]) = (a.phrase.shown, a.phrase.phrases),
+                Sense::KIND => (self.part[0], self.part[1]) = (a.form.kind as f32, a.form.kind_sure),
+                Sense::PART_FOR => (self.part[2], self.part_no) = (a.form.part_for, a.form.part),
+                _ => continue,
+            }
+            self.knows |= bit;
+        }
+    }
 
     /// The harmony's tension and pull home, and the key changing (pull.rs,
     /// harmony.rs).

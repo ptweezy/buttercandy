@@ -26,7 +26,24 @@ use std::collections::VecDeque;
 use super::analysis::Analysis;
 use super::form::Form;
 use super::grid::Grid;
+#[cfg(test)]
+use super::sense::Sense;
 use super::survey::Known;
+
+/// Which of what is heard here has been measured to be worth showing (bits
+/// of `Sense::knows`: the lines, the kind of part, how long the part has
+/// played). None yet.
+const KNOWN: &[u64] = &[];
+
+/// `KNOWN`; or, where a test is to see what they would show
+/// (`BUTTERCANDY_PHRASE=1`), all of them.
+pub fn known() -> &'static [u64] {
+    #[cfg(test)]
+    if std::env::var("BUTTERCANDY_PHRASE").is_ok_and(|on| on == "1") {
+        return &[Sense::PHRASE, Sense::KIND, Sense::PART_FOR];
+    }
+    KNOWN
+}
 
 /// Places in a line of eight bars. The place in a line of four is the same
 /// place counted in fours.
@@ -41,21 +58,11 @@ const KEPT: f64 = 300.0;
 
 /// A beat longer or shorter than the one before it by more than this many
 /// times is counted at another level, and not at another tempo: each beat
-/// before it stands for as many of those after as the nearest of `LEVELS`.
+/// before it stands for as many of those after as one of `LEVELS` within
+/// `NEARLY` of that (in logs), or if none is, for as many as it lasted.
 const LEVEL: f64 = 1.2;
-const LEVELS: [f64; 11] = [
-    0.25,
-    1.0 / 3.0,
-    0.5,
-    2.0 / 3.0,
-    0.75,
-    1.0,
-    4.0 / 3.0,
-    1.5,
-    2.0,
-    3.0,
-    4.0,
-];
+const LEVELS: [f64; 8] = [0.25, 1.0 / 3.0, 0.5, 2.0 / 3.0, 1.5, 2.0, 3.0, 4.0];
+const NEARLY: f64 = 0.1;
 
 /// How far before a bar line a song's first sound may be, in bars, for that
 /// bar to be its first.
@@ -356,12 +363,8 @@ impl Phrase {
         for b in (first..n - 1).rev() {
             let jump = beats[b].long / beats[b + 1].long;
             if !(1.0 / LEVEL..=LEVEL).contains(&jump) {
-                let apart = |l: &f64| (l / jump).ln().abs();
-                level *= LEVELS
-                    .iter()
-                    .copied()
-                    .min_by(|a, b| apart(a).total_cmp(&apart(b)))
-                    .unwrap_or(1.0);
+                let near = |l: &f64| (l / jump).ln().abs() < NEARLY;
+                level *= LEVELS.iter().copied().find(near).unwrap_or(jump);
             }
             back[b] = back[b + 1] + level;
         }
@@ -533,6 +536,10 @@ impl Analysis {
         };
         let seconds = meter as f32 * grid.period();
         self.phrase.show(gone as f32, ahead, !same, seconds);
+        // (Of a song known, the frame has just been told the form's count
+        // of changes and of drops where the picture is. What the form
+        // itself tells is told of from there.)
+        self.phrase.seen = (self.form.changes, self.form.drops);
     }
 }
 

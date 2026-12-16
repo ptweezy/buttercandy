@@ -411,7 +411,9 @@ impl Ear {
     fn of_arc(&mut self, _a: &Analysis) {}
 
     /// The bar's place in its line, and the kind of part (phrase.rs).
-    fn of_phrase(&mut self, _a: &Analysis) {}
+    fn of_phrase(&mut self, a: &Analysis) {
+        (self.phrase, self.phrases) = (a.sense.phrase, a.sense.phrases());
+    }
 
     /// The key's change, the chord's belief and the harmony's pull
     /// (pull.rs, harmony.rs).
