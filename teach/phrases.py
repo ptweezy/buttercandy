@@ -37,8 +37,8 @@ to another part between them. Where nothing is known the place is -1.
 
 The songs that may teach, and their marks:
 
-  music  Parker's songs: bars by Beat This! (`marks/beats`), parts by
-         All-In-One (`marks/parts`), which marks only parts here
+  music  the private collection: bars by Beat This! (`marks/beats`), parts
+         by All-In-One (`marks/parts`), which marks only parts here
   fma    the Free Music Archive's songs, marked the same way (`marks/*/fma`)
   aam    AAM's songs: every beat and part as their makers wrote them down
          (`aam/annotations`), all in four; its parts are 4, 6, 8, 12 or 16
@@ -366,17 +366,18 @@ def known(teach: str, looks_path: str) -> np.ndarray | None:
 
 
 def held(teach: str) -> set[str]:
-    """Parker's songs that the round measures by (`held.txt`, named as
-    under `marks`): no lesson or fit of the phrase follower uses them."""
+    """The songs of the private collection that are kept to measure by
+    (`held.txt`, named as under `marks`): no lesson or fit of the phrase
+    follower uses them."""
     with open(os.path.join(teach, "held.txt")) as f:
         return {line.strip() for line in f if line.strip() and not line.startswith("#")}
 
 
 def teaching(teach: str, songs: list[tuple[str, str]]) -> set[str]:
-    """Of Parker's songs, (name, looks path), those a lesson would teach on:
-    not held.txt's, and not the tenth that lessons.halves keeps back of the
-    rest (in order of their looks). A lesson that splits its pieces itself
-    passes its own taught songs instead."""
+    """Of the private collection, (name, looks path), the songs a lesson would
+    teach on: not held.txt's, and not the tenth that lessons.halves keeps back
+    of the rest (in order of their looks). A lesson that splits its pieces
+    itself passes its own taught songs instead."""
     out = held(teach)
     rest = sorted((looks, name) for name, looks in songs if name not in out and os.path.exists(looks))
     kept = {name for _, name in rest[9::10]}
@@ -390,8 +391,8 @@ def lengths_of(song: Song) -> list[int]:
 
 def aam_weights(music: list[int], aam: list[int]) -> dict[int, float]:
     """How much an AAM part of each length in `WEIGHED` counts: as often as
-    a part of its length is among Parker's songs' (`music`, the lengths of
-    their parts counted in fours) against how often it is among AAM's, so
+    a part of its length is in the private collection (`music`, the lengths
+    of its parts counted in fours) against how often it is among AAM's, so
     that the lengths AAM's parts run to are not learned from it; scaled so
     that a bar of AAM counts 1 on the whole. `music` is to hold only the
     songs the lesson or fit is taught on (`teaching`): never held.txt's,
@@ -418,7 +419,7 @@ def weights(song: Song, by_length: dict[int, float], looks: int) -> np.ndarray:
 # --- The sets ---------------------------------------------------------------
 
 SETS = ("music", "fma", "aam")
-# Folders under marks/ that hold sets other than Parker's songs.
+# Folders under marks/ that hold sets other than the private collection.
 OTHERS = ("fma", "78s", "musopen", "musopen-dvd", "marine-band")
 
 
@@ -594,7 +595,7 @@ def summary(teach: str, sets: list[str], out: str | None, sides: bool) -> None:
         taught = teaching(teach, [(song, looks) for song, looks, _ in lengths["music"]])
         music = [n for song, _, of in lengths["music"] if song in taught for n in of]
         aam = [n for _, _, of in lengths["aam"] for n in of]
-        print(f"parts counted in fours, of 4, 8, 12 and 16 bars (Parker's: the {len(taught)} songs a lesson would teach on):")
+        print(f"parts counted in fours, of 4, 8, 12 and 16 bars (the private collection's: the {len(taught)} songs a lesson would teach on):")
         for name, of in (("music", music), ("aam", aam)):
             n = collections.Counter(x for x in of if x in WEIGHED)
             print(f"  {name:6}" + "  ".join(f"{k}: {100 * n[k] / max(sum(n.values()), 1):.1f}%" for k in WEIGHED))
