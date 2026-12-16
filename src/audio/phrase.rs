@@ -99,6 +99,9 @@ const WIDE: f64 = 0.5;
 const COMING: usize = 6;
 const SAID: f64 = SAID_OF as f64 * LOOK + WIDE + LOOK;
 
+/// The least chance the net's word leaves that a part began, or that none did.
+const EVER: f64 = 0.003;
+
 /// How sure of the lines they are shown at the most on bars other than the
 /// grid's own (the count shown led by the pulse net, or a song known).
 const OTHER: f32 = 0.5;
@@ -126,22 +129,26 @@ pub struct Settings {
     pub fade: f64,
     pub jolt: f64,
     /// How many times likelier what the form net has had of a bar line makes
-    /// it that a part began there: of the chance `x` it gives that,
-    /// `exp(a + b ln((x + 0.01) / 0.1))`. The `a` and the `b` of its words
-    /// since, and of its words before the line.
+    /// it that a part began there: `exp(a + b x)` of the log odds `x` it
+    /// gives that. The `a` and the `b` of its words since, and of its words
+    /// before the line.
     pub word: (f64, f64),
     pub coming: (f64, f64),
+    /// How often the grid's bars are the music's, `a + b lock`: where they
+    /// are not, the place told is right no more often than by chance.
+    pub trust: (f64, f64),
 }
 
 /// The settings, fitted on the songs that may teach (trials/phrase.rs).
 pub const FITTED: Settings = Settings {
-    begins: [0.992, 0.2, 0.052, 0.0109],
-    lean: 0.994,
-    leak: 0.00184,
-    fade: 0.0137,
-    jolt: 0.103,
-    word: (-0.495, 1.07),
-    coming: (-0.329, 1.06),
+    begins: [0.994, 0.205, 0.0552, 0.0111],
+    lean: 0.999,
+    leak: 0.00154,
+    fade: 0.0133,
+    jolt: 0.104,
+    word: (1.13, 0.758),
+    coming: (1.34, 0.76),
+    trust: (0.125, 0.675),
 };
 
 /// Which of `Settings::begins` is of each place.
@@ -223,9 +230,11 @@ const EVEN: [f64; PLACES] = [1.0 / PLACES as f64; PLACES];
 #[derive(Clone, Debug)]
 pub struct Phrase {
     settings: Settings,
-    /// Seconds heard, and whether nothing has sounded for a while.
+    /// Seconds heard, whether nothing has sounded for a while, and how
+    /// firmly the grid holds the beat.
     clock: f64,
     silent: bool,
+    lock: f64,
     /// When the song began, where that is known to the bar.
     began: Option<f64>,
     /// The grid's own beats since then, the one under way last, and its
@@ -265,6 +274,7 @@ impl Phrase {
             settings,
             clock: 0.0,
             silent: false,
+            lock: 0.0,
             began: None,
             beats: VecDeque::new(),
             count: i64::MIN,
@@ -310,6 +320,7 @@ impl Phrase {
     /// `at` of it.
     pub fn hear(&mut self, at: &At, dt: f32) {
         self.clock += dt as f64;
+        self.lock = at.lock as f64;
 
         // (Nothing is counted through a silence, and after it the music may
         // go on anywhere.)
@@ -477,7 +488,7 @@ impl Phrase {
             let on = near.take_while(|l| l.at <= at + WIDE);
             (self.settings.word, on.map(|l| l.began as f64).sum())
         };
-        (a + b * ((x + 0.01) / 0.1).ln()).exp()
+        (a + b * ((x + EVER) / ((1.0 - x).max(0.0) + EVER)).ln()).exp()
     }
 
     /// The odds of each place for each bar, from the line `from` to the last.
@@ -518,14 +529,18 @@ impl Phrase {
     }
 
     /// The likeliest place of the bar under way in its line of eight (of the
-    /// two in the likeliest place in a line of four), how sure of its place
-    /// in a line of four, and in a line of eight.
+    /// two in the likeliest place in a line of four), and how sure of its
+    /// place in a line of four, and in a line of eight: how often it is right
+    /// where the follower is as sure and the beat held as firmly.
     pub fn best(&self) -> (usize, f32, f32) {
         let odds = self.odds();
         let fours: [f64; 4] = std::array::from_fn(|m| odds[m] + odds[m + 4]);
         let m = (1..4).fold(0, |best, m| if fours[m] > fours[best] { m } else { best });
         let place = if odds[m + 4] > odds[m] { m + 4 } else { m };
-        (place, fours[m] as f32, odds[place] as f32)
+        let (least, more) = self.settings.trust;
+        let trust = (least + more * self.lock).clamp(0.0, 1.0);
+        let sure = |odds: f64, chance: f64| (chance + trust * (odds - chance)) as f32;
+        (place, sure(fours[m], 0.25), sure(odds[place], 0.125))
     }
 
     /// What is shown at a frame (`shown`): the bar under way with `gone` of
@@ -599,8 +614,9 @@ mod tests {
         leak: 0.002,
         fade: 0.1,
         jolt: 0.0,
-        word: (1.0, 2.0),
+        word: (2.0, 2.0),
         coming: (0.0, 0.0),
+        trust: (1.0, 0.0),
     };
 
     /// A grid that counts beats of `long` seconds from the first hop, in
@@ -699,7 +715,7 @@ mod tests {
             let mut phrase = begun();
             Music {
                 changes,
-                sure: 0.1,
+                sure: 0.3,
                 ..PLAIN
             }
             .heard(&mut phrase, 20.1);
@@ -808,6 +824,25 @@ mod tests {
         let sure = phrase.best().1;
         Music { held: 99.0, ..music }.heard(&mut phrase, 32.1);
         assert!(phrase.best().1 < sure - 0.1, "{sure} {:?}", phrase.best());
+    }
+
+    #[test]
+    fn it_is_no_surer_than_the_beat_is_held() {
+        let music = Music {
+            changes: &[8.0, 16.0],
+            ..PLAIN
+        };
+        let mut phrase = begun();
+        music.heard(&mut phrase, 20.1);
+        let (place, four, eight) = phrase.best();
+        // (The beat is held at 0.8.)
+        phrase.settings.trust = (0.1, 0.5);
+        let held = phrase.best();
+        assert_eq!(held.0, place);
+        assert!((held.1 - (0.25 + 0.5 * (four - 0.25))).abs() < 1e-6);
+        assert!((held.2 - (0.125 + 0.5 * (eight - 0.125))).abs() < 1e-6);
+        phrase.lock = 0.0;
+        assert!(phrase.best().1 < 0.35);
     }
 
     /// Worked out look by look from the last lines alone, the odds are what
