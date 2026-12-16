@@ -45,7 +45,7 @@ use super::Source;
 use super::analysis::{Analysis, PACE};
 use super::band::Rng;
 use super::grid::Told;
-use super::looks::{EARLY, EVERY, FLUX, MEASURES, WIDTH};
+use super::looks::{EARLY, EVERY, FLUX, Looker, MEASURES, WIDTH};
 use super::resample::Resampler;
 use super::ring::Tap;
 
@@ -1075,6 +1075,11 @@ pub fn feed(c: &Captured, a: &mut Analysis, fps: f32, mut each: impl FnMut(&mut 
     let (rate, channels) = (c.rate as f64, c.channels.max(1));
     let (mut kept, mut stands) = ([0; 2], 0.0f64);
     for turn in turns(c, fps) {
+        // (The first look that is kept starts with the music, not somewhere
+        // in the wait for its first block.)
+        if tap.written() == 0 && a.looks.is_some() {
+            a.looker = Looker::new();
+        }
         for r in &turn.push {
             tap.push_interleaved(&c.audio[r.start * channels..r.end * channels], channels);
         }
@@ -3104,7 +3109,7 @@ mod tests {
 
     use super::*;
     use crate::audio::band::{self, RATE};
-    use crate::audio::looks::{HITS, Look};
+    use crate::audio::looks::{BANDS, HITS, Look};
     use crate::audio::{real, teach};
 
     /// The first `seconds` of a band song.
@@ -3180,6 +3185,57 @@ mod tests {
                 "{name}: the looks"
             );
         }
+    }
+
+    /// Music that is only cut into blocks, none of it lost, is kept as it is
+    /// clean: every hop and every look in its own place, whatever a block's
+    /// length and its delay.
+    #[test]
+    fn music_only_cut_into_blocks_is_kept_in_its_place() {
+        let music = excerpt("house", 12.0);
+        let kept = |heard: &Captured| -> (Vec<f32>, Vec<f32>) {
+            let mut a = Analysis::new();
+            (a.told, a.looks) = (Some(Vec::new()), Some(Vec::new()));
+            feed(heard, &mut a, 100.0, |_, _| {});
+            let (told, looks) = (a.told.take().unwrap(), a.looks.take().unwrap());
+            assert!(told.iter().all(|hop| !hop.missed));
+            (
+                told.iter().map(|hop| hop.level.iter().sum()).collect(),
+                looks.iter().map(|look| look[..BANDS].iter().sum()).collect(),
+            )
+        };
+        // How unlike `a` the loudness `b` is, moved by some places.
+        fn unlike(a: &[f32], b: &[f32], by: isize) -> f32 {
+            let pairs = a.iter().enumerate();
+            let of = pairs.filter_map(|(i, x)| Some((x - b.get(i.checked_add_signed(by)?)?).abs()));
+            of.sum()
+        }
+        let (hops, looks) = kept(&clean().apply(&music, RATE, 0));
+        let mut sizes = Vec::new();
+        for piece in 0..12 {
+            let heard = named("blocks-smooth").unwrap().apply(&music, RATE, piece);
+            let size = heard.blocks[0].frames;
+            if sizes.contains(&size) {
+                continue;
+            }
+            sizes.push(size);
+            let (there, seen) = kept(&heard);
+            assert!(there.len().abs_diff(hops.len()) <= 2, "{size}: {} hops", there.len());
+            assert!(seen.len().abs_diff(looks.len()) <= 1, "{size}: {} looks", seen.len());
+            let moved = (-40..=40)
+                .min_by(|&x, &y| unlike(&hops, &there, x).total_cmp(&unlike(&hops, &there, y)))
+                .unwrap();
+            assert!(
+                moved.abs() <= 1,
+                "in blocks of {size}, the hops are kept {moved} places late"
+            );
+            let [before, here, after] = [-1, 0, 1].map(|by| unlike(&looks, &seen, by));
+            assert!(
+                3.0 * here < before.min(after),
+                "in blocks of {size}, the looks are off by {before}, {here}, {after}"
+            );
+        }
+        assert_eq!(sizes.len(), 4, "{sizes:?}");
     }
 
     /// What is kept of every hop and every look stands where it sounded,
