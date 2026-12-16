@@ -263,13 +263,15 @@ fn real_drums() {
         .ok()
         .and_then(|r| r.parse().ok())
         .unwrap_or(60.0);
-    drums_scored(|_, track| Some(judge::listen(track, fps)));
+    drums_scored("real_drums", "", |_, track| Some(judge::listen(track, fps)));
 }
 
 /// Each set's drums scored: the hits `hear` tells of each recording (none,
 /// if it has nothing to tell of it) against the hits marked in it. A line
-/// for each set, and with `BUTTERCANDY_EACH` one for each recording.
-pub(super) fn drums_scored(hear: impl Fn(&Piece, &Track) -> Option<judge::Heard> + Sync) {
+/// for each set, and with `BUTTERCANDY_EACH` one for each recording. Its
+/// rows (scores.rs) are kept as `test`'s, and where that hears the same
+/// recordings more than one `way`, each way's as a set's own: "idmt/given".
+pub(super) fn drums_scored(test: &str, way: &str, hear: impl Fn(&Piece, &Track) -> Option<judge::Heard> + Sync) {
     let only = std::env::var("BUTTERCANDY_SETS").unwrap_or_default();
     let every = std::env::var("BUTTERCANDY_EACH").is_ok();
     println!(
@@ -328,7 +330,12 @@ pub(super) fn drums_scored(hear: impl Fn(&Piece, &Track) -> Option<judge::Heard>
             ("hat F", 100.0 * hat.f1()),
             ("mean F", 100.0 * (kick.f1() + snare.f1() + hat.f1()) / 3.0),
         ] {
-            scores::row("real_drums", set, score, value);
+            let of = if way.is_empty() {
+                set.to_owned()
+            } else {
+                format!("{set}/{way}")
+            };
+            scores::row(test, &of, score, value);
         }
     }
 }
@@ -3324,7 +3331,7 @@ fn yardstick_drums() {
     let ways = std::env::var("BUTTERCANDY_YARDSTICK").unwrap_or_else(|_| "given,leveled".to_owned());
     for way in ways.split(',') {
         println!("{way}:");
-        drums_scored(|piece, _| {
+        drums_scored("yardstick_drums", way, |piece, _| {
             let path = dir.join(way).join(piece.set).join(format!("{}.hits", piece.name));
             Some(kept_hits(&std::fs::read_to_string(path).ok()?))
         });

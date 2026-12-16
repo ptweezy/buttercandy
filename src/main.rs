@@ -80,6 +80,49 @@ Headless rendering (no window, no audio device):
   --silent             render without audio (the idle animation)
   --track <file>       render to this sound file instead of the demo track,
                        from its start (so --skip counts from there)
+  --hear <how>         how the music is heard: ahead (the default, as shots
+                       always have: as the app plays the demo track, with
+                       its hits known a moment ahead, but with no song said
+                       to begin unless --ui ear), demo (exactly as the app
+                       plays the demo track), file (as the app plays a file,
+                       which it hears through beside it, learning its beat
+                       and then, at its end, its parts, and knows no further
+                       than its end, after which a shot plays silence; the
+                       demo track is played as a file of whole passes of its
+                       sections), live (as the app hears system audio:
+                       nothing known ahead, a new song told by ear, and
+                       nothing at all where the music's player would have
+                       stopped: where it is exactly silent for a second and a
+                       half or more) or mic (as live, but every silence
+                       comes, as from a microphone); every frame is given its
+                       music at once
+  --survey-speed <x>   how many times faster than it plays --hear file hears
+                       the file through (default 20, about the app's pace on
+                       a fast computer; done: all of it before it plays)
+  --warm               let the presets that have a driver hear the music
+                       skipped before the capture too (without it, they
+                       start hearing at the first frame drawn; Marcus's Duel
+                       and Refrain always hear it in the app); the drivers
+                       only, not the picture's clock or what a preset's
+                       picture keeps from frame to frame
+  --trace <file.tsv>   write down what the ear believes as the music plays,
+                       a row every --trace-every seconds of it, from its
+                       start (the skipped music included): the readout's
+                       values, what is sensed beyond the beat, the notes and
+                       the form, and the driver's own numbers where the
+                       preset has one; with several takes, one file each
+  --trace-every <secs> time between the rows of --trace (default 0.05; 0 for
+                       every frame, as --sense wants a trace to play back)
+  --unknowing          sense nothing of the music beyond its beat, its notes
+                       and its form (to see what a preset shows without)
+  --sense <file.tsv>   take what is sensed beyond the beat, the notes and
+                       the form from a --trace written before, row by row as
+                       the music's time comes to each, instead of sensing
+                       it; or from a table made up like one: a column t, in
+                       seconds, one for each value it gives (the rest stay
+                       unknown), and knows, the bits of those that are known,
+                       for the drivers that ask; what the ear would never
+                       give is refused
   --preset-file <wgsl> render this preset file instead of the built-in preset
                        of the same name (or the one given with --preset);
                        a compile error is printed and exits non-zero
@@ -147,6 +190,21 @@ pub struct Opts {
     pub solo: Option<usize>,
     /// Render to this sound file instead of the demo track.
     pub track: Option<String>,
+    /// How the music is heard: as the demo track, a file, system audio or a
+    /// microphone; and how many times faster than it plays a file is heard
+    /// through beside it (infinite: before it plays).
+    pub hear: shot::Hear,
+    pub survey_speed: f32,
+    /// Drivers hear the music skipped before the capture too.
+    pub warm: bool,
+    /// Sense nothing beyond the beat, the notes and the form; or take what
+    /// is sensed from this trace, or a table made up like one, instead.
+    pub unknowing: bool,
+    pub sense: Option<String>,
+    /// Write what the ear believes here, a row every `trace_every` seconds
+    /// of music.
+    pub trace: Option<String>,
+    pub trace_every: f32,
     pub logo_sheet: Option<String>,
     /// Save the app icon here, and exit.
     pub icon: Option<String>,
@@ -196,6 +254,13 @@ fn parse() -> Result<Opts, String> {
         motion: false,
         solo: None,
         track: None,
+        hear: shot::Hear::Ahead,
+        survey_speed: shot::SURVEY_SPEED,
+        warm: false,
+        unknowing: false,
+        sense: None,
+        trace: None,
+        trace_every: 0.05,
         logo_sheet: None,
         icon: None,
         tile: false,
@@ -275,6 +340,26 @@ fn parse() -> Result<Opts, String> {
                 o.solo = Some(voice.ok_or(format!("--solo: '{v}' is not one of {}", shot::VOICES.join(", ")))?);
             }
             "--track" => o.track = Some(value("--track")?),
+            "--hear" => {
+                let v = value("--hear")?;
+                let how = shot::Hear::named(&v);
+                o.hear = how.ok_or(format!("--hear: '{v}' is not one of {}", shot::Hear::NAMES.join(", ")))?;
+            }
+            "--survey-speed" => {
+                let v = value("--survey-speed")?;
+                o.survey_speed = match v.as_str() {
+                    "done" => f32::INFINITY,
+                    _ => number("--survey-speed", v)?,
+                };
+                if o.survey_speed.is_nan() || o.survey_speed <= 0.0 {
+                    return Err("--survey-speed: must be above 0, or done".into());
+                }
+            }
+            "--warm" => o.warm = true,
+            "--unknowing" => o.unknowing = true,
+            "--sense" => o.sense = Some(value("--sense")?),
+            "--trace" => o.trace = Some(value("--trace")?),
+            "--trace-every" => o.trace_every = number("--trace-every", value("--trace-every")?)?.max(0.0),
             "--logo-sheet" => o.logo_sheet = Some(value("--logo-sheet")?),
             "--icon" => o.icon = Some(value("--icon")?),
             "--tile" => o.tile = true,
