@@ -76,8 +76,8 @@ pub struct Sense {
     pub over_db: f32,
     pub delay_s: f32,
     pub clipping: f32,
-    /// How likely each level of the tempo is: as heard, twice, half, a
-    /// third more or less.
+    /// How likely it is that the beat felt is at half the pulse heard, at
+    /// it, at twice it, or at none of these.
     pub level_odds: [f32; 4],
     /// Which values are known (`Sense::HOLD` and the rest): set as each is
     /// measured to be worth showing.
@@ -445,7 +445,7 @@ impl Sense {
             "uTuneSpan\tuTuneArch\tuLeapAge\tuLeadNoteAge",
             "fall_in\tfall_sure\tpeaks\tsong_length\thome_n\tchord_belief\tchords_per_bar\tkey_drift",
             "song_for\tcame_in\tpart_no\tfloor_db\tover_db\tdelay_s\tclipping",
-            "level_odds.x1\tlevel_odds.x2\tlevel_odds.half\tlevel_odds.third\tknows\tunknowing",
+            "level_odds.half\tlevel_odds.x1\tlevel_odds.x2\tlevel_odds.none\tknows\tunknowing",
         ];
         rows.join("\t")
     }
