@@ -328,11 +328,11 @@ var<private> uPartFor: f32;
 // Not heard yet: always 0.
 // Lines of eight gone by in this part (hash it for a look per line).
 var<private> uPhrases: f32;
-// Not heard yet: always 0.
-// The harmony's tension, 0..1: high far from home.
+// The harmony's tension, 0..1: 0 at home and where no chord sounds, high far
+// from home. It eases up in under half a second and down in under a second.
 var<private> uTension: f32;
-// Not heard yet: always 0.
-// How sure it is that the chord changes on the coming beat, 0..1.
+// How likely the chord is to change on the coming beat, 0..1, told as each
+// beat begins. (One beat in four brings a change.)
 var<private> uChordNext: f32;
 // Not heard yet: always 10.
 // Seconds since the harmony came home, and how strongly, 0..1.
@@ -351,8 +351,8 @@ var<private> uKeyWasMinor: f32;
 // Not heard yet: always 0.
 // How far the key stepped, in semitones (-5 to 6).
 var<private> uKeyStep: f32;
-// Not heard yet: always 0.
-// How surprising the last change of chord was, 0..1.
+// How surprising the last change of chord was, 0..1. It stays until the
+// next, and is 0 for a song's first chord.
 var<private> uSurprise: f32;
 // Not heard yet: always 0.
 // How sure it is that something plays a lead, a pad, chords between the

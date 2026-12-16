@@ -2520,9 +2520,10 @@ mod tests {
         (Rect::new(w - 16.0 - 284.0, y, 284.0, ph), 24.0)
     }
 
-    /// The readout's rows, top to bottom: today's sixteen. A newer one is
-    /// not among them until what it says has been measured to be worth
-    /// showing: whoever turns its switch on puts its name in here.
+    /// The readout's rows, top to bottom: today's sixteen, and the pull of the
+    /// harmony. No other newer one is among them until what it says has been
+    /// measured to be worth showing: whoever turns its switch on puts its name
+    /// in here.
     #[test]
     fn the_ear_readout_has_todays_rows_in_their_order() {
         let shown = EAR_ROWS.iter().filter(|(_, on)| *on);
@@ -2541,6 +2542,7 @@ mod tests {
             "Feel",
             "Key",
             "Chord",
+            "Pull",
             "Energy",
             "Singing",
             "Playing",

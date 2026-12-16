@@ -205,30 +205,29 @@ impl Sense {
     /// how long it has played and which it is (phrase.rs, form.rs).
     fn gather_phrase(&mut self, _a: &Analysis) {}
 
-    /// The harmony's tension and pull home, and the key changing (pull.rs,
-    /// harmony.rs). Nothing before the harmony net has heard anything.
+    /// The harmony's tension, a chord about to change and how unexpected the
+    /// last one was (pull.rs), how much the chord is to be believed, and the
+    /// key changing (harmony.rs). Nothing before the harmony net has heard
+    /// anything.
     fn gather_pull(&mut self, a: &Analysis) {
         let (chords, pull) = (&a.chords, &a.pull);
         if !chords.answered() {
             return;
         }
-        // (Long ago, where it has not been.)
-        let ago = |seconds: f32| seconds.clamp(0.0, 10.0);
         self.chord_belief = chords.belief;
-        self.pull = [
-            pull.tension,
-            pull.next,
-            ago((a.time - pull.home_at) as f32),
-            pull.home_strength,
-        ];
-        self.home_n = pull.homes;
+        (self.pull[0], self.pull[1]) = (pull.tension, pull.next);
         self.chords_per_bar = pull.per_bar;
-        let was = chords
-            .key_before
-            .map_or(-1.0, |key| key.root as f32 + key.minor as u8 as f32 * 12.0);
-        self.key_change = [ago(chords.key_age), was, chords.key_step as f32, pull.surprise];
-        self.knows |=
-            Sense::BELIEF | Sense::TENSION | Sense::CHORD_NEXT | Sense::HOME | Sense::SURPRISE | Sense::KEY_CHANGE;
+        self.key_change[3] = pull.surprise;
+        self.knows |= Self::BELIEF | Self::TENSION | Self::CHORD_NEXT | Self::SURPRISE;
+        if super::harmony::KEY_CHANGE_KNOWN {
+            // (Long ago, where it has not changed.)
+            self.key_change[0] = chords.key_age.clamp(0.0, 10.0);
+            self.key_change[1] = chords
+                .key_before
+                .map_or(-1.0, |key| key.root as f32 + key.minor as u8 as f32 * 12.0);
+            self.key_change[2] = chords.key_step as f32;
+            self.knows |= Self::KEY_CHANGE;
+        }
     }
 
     /// Who plays the lead, a pad, chords or an arpeggio, and the shape of

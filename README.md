@@ -69,7 +69,9 @@ or a **microphone**.
   held chord, each with its pitch; spectral centroid; chroma (energy per
   pitch class) and the harmony's place on the circle of fifths; the tempo,
   the beat where the music has it, and bars of three or of four; the chord
-  and the key; the form of the song (which part of it is playing, whether it
+  and the key, how far from home the chord is, whether it is about to change
+  and how unexpected a change was;
+  the form of the song (which part of it is playing, whether it
   is building up, the beat coming back, and when another song begins); and
   where each pitch sits between the speakers, and how sharply. A music file
   is heard through as it is loaded, so its beats, its bars and its changes
@@ -443,6 +445,10 @@ the scenery. Also there:
 - another song: `uSongN`, how many songs have begun, and `uSongAge`, how
   long ago this one did. A song begins with its file, with the first sound
   after a silence, and where the music plainly becomes other music;
+- the pull of the harmony: `uTension`, how far from home the chord is, high
+  on the dominant and beyond the key; `uChordNext`, how likely the chord is
+  to change on the coming beat; and `uSurprise`, how unexpected the last
+  change was;
 - slow, structural signals for the scenery: `uEnergy` (breakdown or full),
   `uCentroid` (brightness), `uHarmony` (where the chord sits);
 - `prev(uv)`, the previous frame, for feedback;

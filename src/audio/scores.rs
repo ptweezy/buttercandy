@@ -115,10 +115,10 @@ fn a_row_says_which_switches_were_set() {
     // Whatever order they are set in, and whatever they say.
     let mut both = [
         ("BUTTERCANDY_SILENCE_RESTART", "0"),
-        ("BUTTERCANDY_CHORDS_AFRESH", "1"),
+        ("BUTTERCANDY_KEY_BELIEF", "1"),
         ("BUTTERCANDY_NET", "a\tb"),
     ];
-    let says = "clean,chords_afresh=1,net=a b,silence_restart=0";
+    let says = "clean,key_belief=1,net=a b,silence_restart=0";
     assert_eq!(of("rwc-p", &both), says);
     both.reverse();
     assert_eq!(of("rwc-p", &both), says);

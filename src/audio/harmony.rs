@@ -84,6 +84,9 @@ const KEYS_BY_SONG: bool = false;
 /// harmony net to say what sounds, or the one the notes of the last while
 /// fit best. Off until it has been measured.
 const BY_BELIEF: bool = false;
+/// Whether a change of key is sensed (`key_age`, `key_before`, `key_step`):
+/// only where the key shown is the one these are told of.
+pub const KEY_CHANGE_KNOWN: bool = KEYS_BY_SONG && BY_BELIEF;
 /// How sure of a song's key the app has to be for it to be known: the key
 /// a change is told from, within the song and when the next one begins.
 const KNOWN: f32 = 0.3;

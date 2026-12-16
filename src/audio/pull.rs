@@ -1,7 +1,5 @@
-//! The pull of the harmony: how tense it is, a chord about to change,
-//! coming home and how strongly, and how unexpected a change was. Nothing
-//! shows it yet: `Sense` reads it as unknown until each part of it has been
-//! measured (trials/pull.rs).
+//! The pull of the harmony: how tense it is, a chord about to change, and how
+//! unexpected a change was (measured in trials/pull.rs).
 //!
 //! All of it is heard in the key, and in what the harmony net holds likely
 //! (harmony.rs, `hear_net`) rather than in one answer. The tension is a sum
@@ -9,7 +7,7 @@
 //! dominant seventh holds, notes from outside the key, and how much rougher
 //! the notes sound together than a plain triad. A change of chord counts
 //! once the chord has settled, held for a beat, so that a passing chord
-//! makes none; coming home alone is told with the change itself.
+//! makes none.
 //!
 //! What to expect is weighed by tables counted from other music
 //! (pull_tables.rs), and by the song so far: songs repeat themselves.
@@ -19,24 +17,12 @@ use super::harmony::{Chord, Harmony};
 use super::pull_tables::{ALPHA, BIGRAM, HAZARD, HAZARD_ANY};
 use super::survey::Known;
 
-/// Whether the harmony net begins again after a silence, as the pulse net
-/// does: it hears the last 25 seconds, and what sounded before a silence
-/// says little of what sounds after it. Off until the grid's nets begin
-/// again in the silence itself, which this is to follow.
-const AFRESH: bool = false;
-
-/// Whether the harmony is told to come home only once the chord it came to
-/// has settled, a beat later, and not with the change itself.
-const HOME_SETTLED: bool = false;
-
 /// How long a beat lasts where the grid has no tempo (seconds).
 const NO_TEMPO_BEAT: f32 = 0.5;
 
-/// How sure of the key the app has to be for the harmony to come home to
-/// it, and for what is to be expected to be weighed in it alone.
+/// How sure of the key the app has to be for what is to be expected to be
+/// weighed in it alone.
 const KEY_KNOWN: f32 = 0.3;
-/// How likely the harmony net has to hold a chord for it to be home.
-const BELIEVED: f32 = 0.5;
 /// How firmly the grid has to hold the beat for its bars to be gone by.
 const HELD: f32 = 0.5;
 
@@ -188,21 +174,6 @@ impl Tension {
         ease(&mut self.rough, felt.rough, ROUGH_RISE, FALL, dt);
         let all = sure * (belief * felt.chord + felt.notes + self.rough);
         ease(&mut self.told, all.min(1.0), RISE, FALL, dt);
-    }
-}
-
-/// How strongly going from one chord to another comes home in `key`, 0..1:
-/// from the dominant, or more gently from the minor dominant, the
-/// subdominant, or the major chord a whole step below or a third below the
-/// tonic. 0 where it does not come home.
-pub(super) fn homeward(from: Chord, to: Chord, key: Chord) -> f32 {
-    if to != key {
-        return 0.0;
-    }
-    match (within(from, key), key.minor) {
-        (7, _) => 1.0,
-        (19, true) | (5, false) | (17, true) | (10, _) | (8, _) => 0.7,
-        _ => 0.0,
     }
 }
 
@@ -379,12 +350,6 @@ pub struct Pull {
     /// The chance that the chord changes on the coming beat, 0..1: told as
     /// each beat begins, and again when a chord settles in it.
     pub next: f32,
-    /// The last time the harmony came home: when it arrived (by the
-    /// analyzer's clock, dated back; before all time where it has not in
-    /// this song), and how strongly, 0..1. And how often it has in all.
-    pub home_at: f64,
-    pub home_strength: f32,
-    pub homes: u32,
     /// How unexpected the chord settled was when it came, 0..1.
     pub surprise: f32,
     /// Changes of chord a bar, over the last eight bars.
@@ -392,9 +357,6 @@ pub struct Pull {
 
     /// Whether a chord has settled in this song.
     known: bool,
-    /// When the chord the harmony last came home from had begun: from one
-    /// chord it comes home once.
-    home_from: f64,
     eased: Tension,
     felt: Felt,
     followed: Box<Followed>,
@@ -413,13 +375,9 @@ impl Default for Pull {
             settled_since: 0.0,
             tension: 0.0,
             next: 0.0,
-            home_at: f64::NEG_INFINITY,
-            home_strength: 0.0,
-            homes: 0,
             surprise: 0.0,
             per_bar: 0.0,
             known: false,
-            home_from: f64::NEG_INFINITY,
             eased: Tension::default(),
             felt: Felt::default(),
             followed: Box::new(Followed::new()),
@@ -432,13 +390,12 @@ impl Default for Pull {
 
 impl Pull {
     /// Another song began at `from` (by the analyzer's clock): nothing is
-    /// expected of it yet, and it has not come home.
+    /// expected of it yet.
     fn begin_song(&mut self, from: f64) {
         // (The chord that has settled last is the song's first, which
         // follows none, if it began in the song.)
         self.known &= self.settled_since >= from;
         (self.next, self.surprise, self.per_bar) = (0.0, 0.0, 0.0);
-        (self.home_at, self.home_strength) = (f64::NEG_INFINITY, 0.0);
         *self.followed = Followed::new();
         self.beats = Beats::new();
     }
@@ -460,36 +417,10 @@ impl Pull {
     fn hear(&mut self, harmony: &Harmony, looked: bool, count: &Count, now: f64) {
         let dt = (now - self.clock).clamp(0.0, 0.1) as f32;
         self.clock = now;
-        let (key, sure) = (harmony.song_key, harmony.song_key_sure);
         let beat_began = self.beats.count(count);
-        let in_beats = |at: f64| count.beats - (now - at) / count.period.max(1e-3) as f64;
 
         // A chord settling is a change that counts.
-        let (known, from, since) = (self.known, self.settled, self.settled_since);
         let settled = self.settle(harmony.chord, harmony.held, count.period, now);
-
-        // A change of chord: from the one that had settled, does it come
-        // home?
-        let arrives = if home_settled() {
-            settled
-        } else {
-            harmony.changed.is_some()
-        };
-        if arrives && known && sure >= KEY_KNOWN && self.home_from != since {
-            let belief = harmony.chords_heard[harmony.chord.index()];
-            let weight = homeward(from, harmony.chord, key);
-            if weight > 0.0 && belief >= BELIEVED {
-                self.home_at = now - harmony.held as f64;
-                // (More strongly on the first beat of a bar.)
-                let bar = count.meter.max(1) as f64;
-                let place = (in_beats(self.home_at) - count.first as f64).rem_euclid(bar);
-                let on_first = count.lock >= HELD && place.min(bar - place) <= 0.25;
-                self.home_strength = weight * belief * if on_first { 1.0 } else { 0.6 };
-                self.home_from = since;
-                self.homes += 1;
-            }
-        }
-
         if settled {
             // (A song's first chord follows none.)
             self.surprise = if self.known {
@@ -498,7 +429,8 @@ impl Pull {
                 0.0
             };
             self.known = true;
-            self.beats.change(in_beats(self.settled_since));
+            let since = (now - self.settled_since) / count.period.max(1e-3) as f64;
+            self.beats.change(count.beats - since);
         }
         if beat_began {
             self.per_bar = self.beats.a_bar(count.meter);
@@ -518,31 +450,10 @@ impl Pull {
                 bass: &harmony.bass_heard,
             });
         }
-        let sure = if harmony.music { sure } else { 0.0 };
+        let sure = if harmony.music { harmony.song_key_sure } else { 0.0 };
         self.eased.hear(self.felt, harmony.belief, sure, dt);
         self.tension = self.eased.told;
     }
-}
-
-/// Whether the harmony net begins again after a silence (a test may say).
-fn afresh() -> bool {
-    #[cfg(test)]
-    {
-        std::env::var("BUTTERCANDY_CHORDS_AFRESH").map_or(AFRESH, |v| v != "0")
-    }
-    #[cfg(not(test))]
-    AFRESH
-}
-
-/// Whether the harmony comes home once settled (a test may say).
-fn home_settled() -> bool {
-    #[cfg(test)]
-    {
-        static SAID: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *SAID.get_or_init(|| std::env::var("BUTTERCANDY_HOME_SETTLED").map_or(HOME_SETTLED, |v| v != "0"))
-    }
-    #[cfg(not(test))]
-    HOME_SETTLED
 }
 
 impl Analysis {
@@ -552,13 +463,6 @@ impl Analysis {
         let looked = self.chords.hear_net(&self.chord_answer);
         if looked {
             self.chords.hear_key(self.form_said.as_ref().map(|said| &said.ago));
-        }
-        // (After a silence it may hear afresh.)
-        if self.grid.after_a_silence()
-            && afresh()
-            && let Some(net) = &mut self.chord_net
-        {
-            net.begin_again();
         }
         let period = if self.grid.tempo > 0.0 {
             60.0 / self.grid.tempo
@@ -600,6 +504,7 @@ impl Analysis {
 
 #[cfg(test)]
 mod tests {
+    use super::super::harmony::KEY_CHANGE_KNOWN;
     use super::super::sense::Sense;
     use super::*;
 
@@ -691,17 +596,11 @@ mod tests {
             p.play(Some(A_MINOR), 4.0, true);
         }
         assert!(p.harmony.song_key == C && p.harmony.song_key_sure > KEY_KNOWN);
-        let homes = p.pull.homes;
         let mut told = [C, F, G, C].map(|chord| {
             p.play(Some(chord), 4.0, true);
             p.pull.tension
         });
         assert!(told[2] > told[1] + 0.1 && told[1] > told[3] + 0.1, "{told:?}");
-        // Home once, at the last C, on the first beat of a bar.
-        assert_eq!(p.pull.homes, homes + 1);
-        assert!(p.pull.home_strength > 0.8, "{}", p.pull.home_strength);
-        let since = p.time - p.pull.home_at;
-        assert!((1.7..2.1).contains(&since), "home {since} s ago");
         // A seventh on the dominant pulls harder; the tonic over the fifth
         // leans on it.
         let one = |of: usize, n: usize| {
@@ -744,14 +643,13 @@ mod tests {
             p.play(Some(G), 4.0, true);
         }
         assert!(p.pull.tension > 0.2, "{}", p.pull.tension);
-        let homes = p.pull.homes;
         // Drums alone, and then nothing at all.
         p.play(None, 12.0, true);
         assert!(p.pull.tension < 0.03, "{}", p.pull.tension);
         p.play(Some(G), 8.0, true);
         p.play(None, 12.0, false);
         assert!(p.pull.tension < 0.001, "{}", p.pull.tension);
-        assert_eq!((p.pull.homes, p.pull.next), (homes, 0.0));
+        assert_eq!(p.pull.next, 0.0);
     }
 
     #[test]
@@ -803,16 +701,12 @@ mod tests {
             p.play(Some(G), 4.0, true);
             p.play(Some(C), 4.0, true);
         }
-        assert!(p.pull.homes > 0 && p.pull.home_at.is_finite());
+        assert!(p.pull.per_bar > 0.5, "{} a bar", p.pull.per_bar);
         p.harmony.begin_song(0.0, false);
         p.pull.begin_song(p.time);
-        assert_eq!(p.pull.home_at, f64::NEG_INFINITY);
-        // (The chord of the song before is no chord to come home from.)
-        let homes = p.pull.homes;
-        p.play(Some(F), 0.5, true);
-        p.play(Some(C), 4.0, true);
-        assert_eq!(p.pull.homes, homes);
-        assert_eq!(p.pull.surprise, 0.0);
+        // (Its first chord follows none: not the last of the song before.)
+        p.play(Some(F), 4.0, true);
+        assert_eq!((p.pull.surprise, p.pull.per_bar), (0.0, 0.0));
     }
 
     #[test]
@@ -861,7 +755,7 @@ mod tests {
     }
 
     /// What is heard here is sensed from the harmony net's first answer on;
-    /// and what was long ago, or has not been, reads as ten seconds.
+    /// and a key that has not changed reads as changed ten seconds ago.
     #[test]
     fn the_pull_is_sensed_once_there_is_a_harmony() {
         let mut a = Analysis::new();
@@ -869,9 +763,10 @@ mod tests {
         assert_eq!(a.sense, Sense::UNKNOWN);
         assert!(a.chords.hear_net(&[0.0; 75]));
         a.gather_sense();
-        let all =
-            Sense::BELIEF | Sense::TENSION | Sense::CHORD_NEXT | Sense::HOME | Sense::SURPRISE | Sense::KEY_CHANGE;
-        assert!(a.sense.knows(all));
+        let mut all = Sense::BELIEF | Sense::TENSION | Sense::CHORD_NEXT | Sense::SURPRISE;
+        if KEY_CHANGE_KNOWN {
+            all |= Sense::KEY_CHANGE;
+        }
         assert_eq!(
             a.sense,
             Sense {
@@ -879,14 +774,16 @@ mod tests {
                 ..Sense::UNKNOWN
             }
         );
-        // Home three seconds ago, and four ago from A minor up to B minor.
-        a.time = 20.0;
-        (a.pull.home_at, a.pull.home_strength, a.pull.homes) = (17.0, 0.7, 2);
+        (a.pull.tension, a.pull.next, a.pull.surprise, a.pull.per_bar) = (0.4, 0.3, 0.6, 1.5);
+        // Four seconds ago from A minor up to B minor.
         (a.chords.key_age, a.chords.key_before, a.chords.key_step) = (4.0, Some(A_MINOR), 2);
         a.gather_sense();
         let s = &a.sense;
-        assert_eq!((s.home_age(), s.home_strength(), s.home_n), (3.0, 0.7, 2));
-        assert_eq!((s.key_age(), s.key_before(), s.key_step()), (4.0, Some((9, true)), 2.0));
+        assert_eq!((s.tension(), s.chord_next(), s.surprise()), (0.4, 0.3, 0.6));
+        assert_eq!(s.chords_per_bar, 1.5);
+        if KEY_CHANGE_KNOWN {
+            assert_eq!((s.key_age(), s.key_before(), s.key_step()), (4.0, Some((9, true)), 2.0));
+        }
     }
 
     #[test]

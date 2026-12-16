@@ -319,14 +319,14 @@ impl Ear {
     /// The bar's first beat, accented by how sure it is.
     pub const SHOWN_BAR_SURE: bool = false;
     /// A change of key, for ten seconds after it.
-    pub const SHOWN_KEY_CHANGE: bool = false;
+    pub const SHOWN_KEY_CHANGE: bool = super::harmony::KEY_CHANGE_KNOWN;
     /// The chord dimmed by how much it is to be believed.
-    pub const SHOWN_BELIEF: bool = false;
+    pub const SHOWN_BELIEF: bool = true;
     /// How often the chord changes, beside it.
-    pub const SHOWN_CHORDS_A_BAR: bool = false;
+    pub const SHOWN_CHORDS_A_BAR: bool = true;
     /// In the Pull row, each by itself: how far the harmony is from home,
     /// and a lamp as it comes home.
-    pub const SHOWN_TENSION: bool = false;
+    pub const SHOWN_TENSION: bool = true;
     pub const SHOWN_HOME: bool = false;
     /// What plays the lead, and its last notes.
     pub const SHOWN_LEAD: bool = false;
@@ -419,8 +419,7 @@ impl Ear {
     /// (pull.rs, harmony.rs).
     fn of_pull(&mut self, a: &Analysis) {
         let sense = &a.sense;
-        self.chord_belief = sense.chord_belief;
-        (self.tension, self.home_age, self.home_strength) = (sense.tension(), sense.home_age(), sense.home_strength());
+        (self.chord_belief, self.tension) = (sense.chord_belief, sense.tension());
         self.chords_per_bar = sense.chords_per_bar;
         (self.key_age, self.key_step) = (sense.key_age(), sense.key_step());
         self.key_before = sense.key_before().map(|(root, minor)| Chord { root, minor });
