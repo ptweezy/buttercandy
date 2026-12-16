@@ -90,6 +90,20 @@ fn hz(mel: f32) -> f32 {
     700.0 * (10f32.powf(mel / 2595.0) - 1.0)
 }
 
+/// Whether a band of which a slow device's spectrum holds less than half is
+/// silent. (A test may say otherwise, `BUTTERCANDY_TOP_BAND=0`: the few bins
+/// there are then stand for all of it.)
+const TOP_BAND_CUT: bool = true;
+
+fn top_band_cut() -> bool {
+    #[cfg(test)]
+    {
+        std::env::var("BUTTERCANDY_TOP_BAND").map_or(TOP_BAND_CUT, |v| v != "0")
+    }
+    #[cfg(not(test))]
+    TOP_BAND_CUT
+}
+
 /// Sums hops into looks.
 pub struct Looker {
     /// Each band: its first bin, and how much each bin from there on
@@ -115,6 +129,7 @@ impl Looker {
         self.laid = (bins, bin_hz);
         let (lo, hi) = (mel(SPAN_HZ.0), mel(SPAN_HZ.1));
         let edge = |i: usize| hz(lo + (hi - lo) * i as f32 / (BANDS + 1) as f32) / bin_hz;
+        let cut = top_band_cut();
         self.bands = (0..BANDS)
             .map(|b| {
                 let (from, peak, to) = (edge(b), edge(b + 1), edge(b + 2));
@@ -140,7 +155,7 @@ impl Looker {
                 let fair = 0.5 * (to - from);
                 // (But not for a band the spectrum ends in the first half
                 // of: a few bins would stand for all that is not there.)
-                if to > bins as f32 && all < 0.5 * fair {
+                if cut && to > bins as f32 && all < 0.5 * fair {
                     return (first, Vec::new());
                 }
                 (first, weights.iter().map(|w| w * fair / all.max(1e-6)).collect())
