@@ -816,19 +816,31 @@ mod tests {
 
     #[test]
     fn a_silence_forgets_the_lines() {
+        let hushed = |phrase: &mut Phrase| {
+            let from = phrase.clock;
+            for i in 0..100 {
+                let silent = At {
+                    silent: true,
+                    ..PLAIN.at(from + i as f64 * 0.005)
+                };
+                phrase.hear(&silent, 0.005);
+            }
+            assert_eq!(phrase.odds(), EVEN);
+            phrase.show(0.5, 0, false, 2.0);
+            assert_eq!(phrase.shown, NOTHING);
+        };
+        // (Three bars in, no line of eight has gone by: nothing to say.)
+        let mut phrase = begun();
+        PLAIN.heard(&mut phrase, 8.1);
+        assert!(phrase.counts());
+        hushed(&mut phrase);
+        assert!(!phrase.counts());
+        // Those gone by before it are still the song's.
         let mut phrase = begun();
         PLAIN.heard(&mut phrase, 24.1);
         assert!(phrase.best().1 > 0.5);
-        for i in 0..100 {
-            let silent = At {
-                silent: true,
-                ..PLAIN.at(24.1 + i as f64 * 0.005)
-            };
-            phrase.hear(&silent, 0.005);
-        }
-        assert_eq!(phrase.odds(), EVEN);
-        phrase.show(0.5, 0, false, 2.0);
-        assert!(phrase.shown == NOTHING && !phrase.counts());
+        hushed(&mut phrase);
+        assert!(phrase.counts() && phrase.phrases == 1.0);
         PLAIN.heard(&mut phrase, 30.1);
         assert!(phrase.best().1 < 0.5 && phrase.lines.len() == 3);
     }
