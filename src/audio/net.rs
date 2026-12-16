@@ -148,23 +148,12 @@ pub struct Follower {
     /// the first look).
     levels: Option<(f64, f64)>,
     /// How many looks with sound in them it has heard since it began.
-    #[cfg(test)]
     heard: usize,
+    /// How many of the looks that have sounded it is yet to hear: none, but
+    /// for a moment where it hears a song again (again.rs).
+    pub behind: usize,
     /// What the filters hand each other, and the answers at the last look.
     hand: [Vec<f32>; 2],
-    answers: Vec<f32>,
-}
-
-/// What a net has heard, kept to be put back (`Follower::kept`): its
-/// filters' pasts and where each writes next, the power it has heard, and
-/// its answers; not its weights. (Only the tests put a net back, until
-/// the analyzer hears a told song again from where it began.)
-#[cfg(test)]
-#[derive(Clone)]
-pub struct Kept {
-    pasts: Vec<(Vec<f32>, usize)>,
-    levels: Option<(f64, f64)>,
-    heard: usize,
     answers: Vec<f32>,
 }
 
@@ -259,8 +248,8 @@ impl Follower {
             semis,
             early,
             levels: None,
-            #[cfg(test)]
             heard: 0,
+            behind: 0,
             hand: [Vec::new(), Vec::new()],
         })
     }
@@ -271,33 +260,8 @@ impl Follower {
         self.filters.iter().map(|f| f.back).sum()
     }
 
-    /// What it has heard so far, to be put back later (`restore`).
-    #[cfg(test)]
-    pub fn kept(&self) -> Kept {
-        Kept {
-            pasts: self.filters.iter().map(|f| (f.past.clone(), f.at)).collect(),
-            levels: self.levels,
-            heard: self.heard,
-            answers: self.answers.clone(),
-        }
-    }
-
-    /// As it was when `kept` was taken: it answers from then on as it did
-    /// from there. (`kept` is of this net.)
-    #[cfg(test)]
-    pub fn restore(&mut self, kept: &Kept) {
-        for (filter, (past, at)) in self.filters.iter_mut().zip(&kept.pasts) {
-            filter.past.copy_from_slice(past);
-            filter.at = *at;
-        }
-        self.levels = kept.levels;
-        self.heard = kept.heard;
-        self.answers.copy_from_slice(&kept.answers);
-    }
-
     /// How many looks with sound in them it has heard since it began (or
     /// began again).
-    #[cfg(test)]
     pub fn heard(&self) -> usize {
         self.heard
     }
@@ -305,15 +269,31 @@ impl Follower {
     /// As if nothing had sounded yet.
     pub fn begin_again(&mut self) {
         self.levels = None;
-        #[cfg(test)]
-        {
-            self.heard = 0;
-        }
+        (self.heard, self.behind) = (0, 0);
         for filter in &mut self.filters {
             filter.past.fill(0.0);
             filter.at = 0;
         }
         self.answers.fill(0.0);
+    }
+
+    /// As if silence had sounded for as long as it hears back. (For a net
+    /// taught on songs with silence before them, as the form net is. Its
+    /// answers are to come with the next look.)
+    pub fn begin_after_silence(&mut self) {
+        self.begin_again();
+        let (shown, count) = self.shown(&[0.0; WIDTH]);
+        let [a, b] = &mut self.hand;
+        a.clear();
+        a.extend_from_slice(&shown[..count]);
+        for filter in &mut self.filters {
+            // (Each filter has been shown the same at every look.)
+            for past in filter.past.chunks_exact_mut(filter.ins) {
+                past.copy_from_slice(a);
+            }
+            filter.hear(a, b);
+            std::mem::swap(a, b);
+        }
     }
 
     /// The look as the net is shown it, and how many numbers that is.
@@ -340,10 +320,7 @@ impl Follower {
         }
         shown[HITS] = (now - usual).clamp(-3.0, 3.0) / 3.0;
         shown[HITS + 1] = (power > SILENT) as u32 as f32;
-        #[cfg(test)]
-        {
-            self.heard += (power > SILENT) as usize;
-        }
+        self.heard += (power > SILENT) as usize;
         let mut count = SHOWN;
         if self.semis {
             for (to, v) in shown[count..].iter_mut().zip(&look[SEMIS..EARLY]) {
@@ -446,25 +423,33 @@ mod tests {
     }
 
     #[test]
-    fn a_net_put_back_answers_as_it_did() {
-        let mut net = Follower::read(include_bytes!("pulse.bin")).expect("the pulse net");
+    fn a_net_begun_after_silence_has_heard_nothing_else() {
+        let net = || Follower::read(include_bytes!("form.bin")).expect("the form net");
         let mut rng = super::super::band::Rng(11);
-        let looks: Vec<Look> = (0..300).map(|_| std::array::from_fn(|_| 0.02 * rng.unit())).collect();
-        for look in &looks[..120] {
-            net.hear(look);
+        let looks: Vec<Look> = (0..60).map(|_| std::array::from_fn(|_| 0.02 * rng.unit())).collect();
+        // One that has heard silence for longer than it hears back, and one
+        // begun as if it had, whatever it heard before: they answer the same
+        // music alike, number for number.
+        let (mut quiet, mut begun) = (net(), net());
+        let reach: usize = quiet.filters.iter().map(|f| f.past.len() / f.ins - 1).sum();
+        for _ in 0..=reach {
+            quiet.hear(&[0.0; WIDTH]);
         }
-        let kept = net.kept();
-        let then: Vec<Vec<f32>> = looks[120..].iter().map(|look| net.hear(look).to_vec()).collect();
-        // Begun again, and then put back: it answers as it did, number for
-        // number.
-        net.begin_again();
-        net.hear(&looks[7]);
-        net.restore(&kept);
-        let again: Vec<Vec<f32>> = looks[120..].iter().map(|look| net.hear(look).to_vec()).collect();
-        assert!(then == again, "put back, the net answers otherwise");
-        // (And what it heard does matter: begun again, it answers otherwise.)
-        net.begin_again();
-        assert!(net.hear(&looks[120]) != then[0].as_slice());
+        looks.iter().for_each(|look| {
+            begun.hear(look);
+        });
+        assert_eq!((quiet.heard(), begun.heard()), (0, 60));
+        begun.behind = 7;
+        begun.begin_after_silence();
+        assert_eq!((begun.heard(), begun.behind), (0, 0));
+        for look in &looks {
+            assert_eq!(quiet.hear(look), begun.hear(look));
+        }
+        // (And the silence does matter: one that has heard nothing at all
+        // answers otherwise.)
+        quiet.begin_again();
+        begun.begin_after_silence();
+        assert_ne!(quiet.hear(&looks[0]), begun.hear(&looks[0]));
     }
 
     /// Any net's weights against the check file beside them, before they

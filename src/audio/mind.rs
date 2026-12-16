@@ -127,11 +127,9 @@ const APART: f32 = 8.0;
 /// song, as a logarithm, less what they come to half way between the
 /// middle of a song and the seconds after a change (`DRIFT`). A song began
 /// a little before the thought at which the sum last rose (`BEFORE`: a
-/// thought is of the second before it). Both measured on recordings run
-/// together, where the changes are known.
-#[cfg(test)]
+/// thought is of the second before it). Both measured, of this net, on
+/// recordings run together, where the changes are known.
 const DRIFT: f32 = -1.062;
-#[cfg(test)]
 const BEFORE: f32 = 0.21;
 /// How little power in a look counts as silence.
 const SILENT: f32 = 1e-8;
@@ -378,9 +376,7 @@ pub struct Mind {
     sure_for: u32,
     /// The evidence that another song has begun (`DRIFT`), and how many
     /// looks ago it last rose from nothing.
-    #[cfg(test)]
     evidence: f32,
-    #[cfg(test)]
     rose: usize,
     /// (Rows of numbers to work in.)
     work: [Vec<f32>; 7],
@@ -424,9 +420,7 @@ impl Mind {
             armed: true,
             told: f32::MAX,
             sure_for: 0,
-            #[cfg(test)]
             evidence: 0.0,
-            #[cfg(test)]
             rose: 0,
             work: Default::default(),
             #[cfg(test)]
@@ -457,10 +451,10 @@ impl Mind {
         self.memory.fill(0.0);
         self.answers = [0.0; ANSWERS];
         (self.armed, self.told, self.sure_for) = (true, f32::MAX, 0);
+        self.evidence = 0.0;
         #[cfg(test)]
         {
             self.begun_again += 1;
-            self.evidence = 0.0;
         }
     }
 
@@ -515,7 +509,6 @@ impl Mind {
         let sure = self.answers[answer::ANOTHER];
         let sounds = look[..BANDS].iter().sum::<f32>() > SILENT;
         self.sure_for = if sure >= needed && sounds { self.sure_for + 1 } else { 0 };
-        #[cfg(test)]
         self.weigh(sure, sounds);
         #[cfg(test)]
         if self.deaf {
@@ -533,7 +526,6 @@ impl Mind {
 
     /// Add a thought to the evidence of another song: how sure it is, and
     /// whether anything sounded (silence is no evidence).
-    #[cfg(test)]
     fn weigh(&mut self, sure: f32, sounds: bool) {
         self.rose += EVERY;
         if sounds {
@@ -547,7 +539,6 @@ impl Mind {
 
     /// How many seconds ago the song it has just told of began, by its
     /// evidence of it.
-    #[cfg(test)]
     pub fn began(&self) -> f32 {
         self.rose as f32 / A_SECOND as f32 + BEFORE
     }
@@ -852,9 +843,6 @@ mod tests {
         assert_eq!(out, [5.0, 2.0, 4.0, 9.0]);
     }
 
-    /// How long the mind takes over a chunk (it is given one twice a
-    /// second): printed, not checked.
-    /// A mind that begins again answers as one that has heard nothing.
     /// A song told began where the evidence of it last rose from nothing,
     /// a little before that thought: however long the mind then took to
     /// be sure, whatever it took for one before, and silence or none.
@@ -884,6 +872,9 @@ mod tests {
         );
     }
 
+    /// How long the mind takes over a chunk (it is given one twice a
+    /// second): printed, not checked.
+    /// A mind that begins again answers as one that has heard nothing.
     #[test]
     fn begun_again_it_is_as_new() {
         let looks: Vec<Look> = (0..3 * CHUNK)

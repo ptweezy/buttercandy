@@ -54,9 +54,8 @@
 //! - `BUTTERCANDY_EACH` prints a line for each stream.
 //! - `BUTTERCANDY_FPS=<rate>` hears as a display of that rate would, a
 //!   frame at a time (unset, a hundredth of a second at a time).
-//! - `BUTTERCANDY_REPLAY=1` has the pulse net hear every song the mind
-//!   tells of again, from where the mind's evidence of it rose
-//!   (`Analysis::hear_again`); a tell then counts as dated there.
+//! - `BUTTERCANDY_REPLAY=0` hears no told song again from where it began
+//!   (again.rs).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -531,9 +530,7 @@ fn hear(audio: &[f32], by_ear: bool, told: &[(f64, f64)], keep_looks: bool) -> H
         }
         if a.form.songs > songs {
             songs = a.form.songs;
-            let again = a.heard_again.drain(..).find(|again| again.1);
-            out.tells
-                .push((t, t - again.map_or(a.form.song_for, |again| again.0) as f64));
+            out.tells.push((t, t - a.form.song_for as f64));
         }
         let now = a.grid.beats();
         if now.floor() > count.floor() {
@@ -1549,12 +1546,12 @@ fn the_analyzer_is_told_of_a_song_where_the_test_says() {
         .collect();
     let heard = hear(&audio, false, &[(12.5, 11.5)], true);
     // The first sound is a song beginning; then the test's word, taken in
-    // the next hundredth of a second, and the song heard from there.
+    // the next hundredth of a second, and the song begun when it says.
     assert_eq!(heard.tells.len(), 2, "{:?}", heard.tells);
     assert!((1.5..2.0).contains(&heard.tells[0].0), "{:?}", heard.tells);
     let (at, began) = heard.tells[1];
     assert!((12.5..12.55).contains(&at), "told at {at}");
-    assert!((at - began).abs() < 0.02, "said to have begun at {began}");
+    assert!((began - 11.5).abs() < 0.02, "said to have begun at {began}");
     // The mind thinks twice a second once there is sound, and tells of
     // nothing.
     assert!(heard.thoughts.len() >= 24, "{} thoughts", heard.thoughts.len());
