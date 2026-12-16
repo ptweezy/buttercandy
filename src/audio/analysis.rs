@@ -3432,6 +3432,8 @@ pub(crate) mod tests {
                 let now = tap.written();
                 a.ahead = Some(Ahead::of(hits, 1, now, now + (REACH * 48_000.0) as u64, 48_000));
             }
+            // (As each frame of the app ends: what is sensed is gathered.)
+            a.follow(None);
             each(frame, &a);
         }
     }
