@@ -96,10 +96,10 @@ pub(super) struct Sounding<'a> {
     pub bass: &'a [f32; 13],
 }
 
-/// How tense what sounds is, in whatever key it is held to be in, in the
-/// three parts that are summed (0..1 together): the chord's, by where it
-/// stands in the key; the notes', by a dominant's tritone and by what lies
-/// outside the key; and how rough they sound together.
+/// How tense what sounds is, in the three parts that are summed (0..1
+/// together): the chord's, by where it stands in the key; the notes', by a
+/// dominant's tritone and by what lies outside the key; and how rough they
+/// sound together.
 #[derive(Clone, Copy, Default)]
 pub(super) struct Felt {
     pub chord: f32,
@@ -107,6 +107,8 @@ pub(super) struct Felt {
     pub rough: f32,
 }
 
+/// How tense what sounds is, over all the keys it may be in and all the
+/// chords it may be, each as far as it is held likely.
 pub(super) fn tension_of(now: &Sounding) -> Felt {
     let sum = |of: &[f32]| of.iter().sum::<f32>().max(1e-6);
     let (chords, keys, notes) = (sum(&now.chords[..24]), sum(&now.keys[..24]), sum(now.notes));
@@ -340,8 +342,8 @@ impl Beats {
 
 /// What is heard of the harmony's pull (`Sense::pull`, `key_change`).
 pub struct Pull {
-    /// The chord settled: a chord told settles once it has held a beat, so
-    /// a passing chord makes no change. The one settled before it, and when
+    /// The chord settled (a chord told settles once it has held a beat, so a
+    /// passing chord makes no change), the one settled before it, and when
     /// it began (by the analyzer's clock), dated back to when its notes took
     /// over.
     pub settled: Chord,

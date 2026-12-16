@@ -876,19 +876,35 @@ struct Pulled {
     home_count: u32,
     settled_since: f64,
     beat: f64,
+    /// All of it line by line, to be looked into elsewhere (`told_lines`).
+    text: String,
 }
 
 impl Pulled {
     fn hear(&mut self, a: &Analysis, t: f64) {
-        let pull = &a.pull;
+        use std::fmt::Write as _;
+        let (pull, harmony) = (&a.pull, &a.chords);
         // (The analyzer's clock runs beside the music's.)
         let dated = |at: f64| t - (a.time - at);
         self.tension.push(pull.tension);
         if pull.homes != self.home_count {
-            self.homes.push((dated(pull.home_at), t));
+            let at = dated(pull.home_at);
+            self.homes.push((at, t));
+            let _ = writeln!(self.text, "H\t{at:.2}\t{t:.2}\t{:.3}", pull.home_strength);
         }
         if pull.settled_since != self.settled_since {
-            self.settled.push((dated(pull.settled_since), pull.surprise));
+            let at = dated(pull.settled_since);
+            self.settled.push((at, pull.surprise));
+            let _ = writeln!(
+                self.text,
+                "T\t{at:.2}\t{t:.2}\t{}\t{:.4}\t{:.3}\t{}\t{:.3}\t{}",
+                pull.settled.index(),
+                pull.surprise,
+                harmony.belief,
+                harmony.song_key.index(),
+                harmony.song_key_sure,
+                a.form.songs
+            );
         }
         (self.home_count, self.settled_since) = (pull.homes, pull.settled_since);
         let beats = a.grid.beats();
@@ -901,8 +917,56 @@ impl Pulled {
             && beats - self.beat >= 0.25
         {
             (beat.1, beat.2) = (pull.next, pull.per_bar);
+            let (next, per_bar, grid) = (pull.next, pull.per_bar, &a.grid);
+            let _ = writeln!(
+                self.text,
+                "B\t{:.2}\t{next:.4}\t{per_bar:.3}\t{}\t{}\t{:.3}",
+                beat.0,
+                (self.beat - grid.first() as f64).rem_euclid(grid.meter().max(1) as f64),
+                grid.meter(),
+                grid.lock
+            );
         }
     }
+}
+
+/// Writes `text`, what was told through the song `name` of `set`, where
+/// `BUTTERCANDY_TELLINGS` says (`<that>/<set>/<name>.tsv`), if it does.
+fn keep_tellings(set: &str, name: &str, text: &str) {
+    let Some(dir) = std::env::var_os("BUTTERCANDY_TELLINGS") else {
+        return;
+    };
+    let dir = PathBuf::from(dir).join(set);
+    std::fs::create_dir_all(&dir).expect("the tellings' folder");
+    std::fs::write(dir.join(format!("{name}.tsv")), text).expect("the tellings");
+}
+
+/// Everything told of the pull through a song beside what is marked, kept as
+/// `keep_tellings` does, line by line: `T`, a chord settled (when it began,
+/// when it was told, which, how unexpected it was told to be, the belief in
+/// it, the key, how sure, and how many songs had been told); `H`, coming
+/// home (when, when told, how strongly); `B`, a beat (when, the forecast,
+/// changes a bar, its place in the bar, the bar's beats, the grid's hold);
+/// `M`, a chord settled in the marks (when, which, the key it stands in, how
+/// unexpected it is, and whether it is new to the song); `h`, a marked move
+/// home (when, how strong). Chords and keys by their number (`index`).
+fn told_lines(song: &Song, told: &Pulled, marks: &[(f64, Chord)], expected: &[(f64, bool)]) {
+    use std::fmt::Write as _;
+    let mut text = told.text.clone();
+    for ((at, chord), (unexpected, fresh)) in marks.iter().zip(expected) {
+        let key = standing(&song.keys, *at).map_or(Chord::default(), |k| k.0);
+        let _ = writeln!(
+            text,
+            "M\t{at:.2}\t{}\t{}\t{unexpected:.4}\t{}",
+            chord.index(),
+            key.index(),
+            *fresh as u8
+        );
+    }
+    for (at, weight) in homes(marks, &song.keys) {
+        let _ = writeln!(text, "h\t{at:.2}\t{weight:.1}");
+    }
+    keep_tellings("pull", &song.name, &text);
 }
 
 /// The tension of a song's marked chords through the app's own formula, as
@@ -1112,6 +1176,7 @@ fn pulled_lines(songs: &[Song], pulled: &[&Pulled], minutes: f64) {
                 (unexpected as f64, fresh)
             })
             .collect();
+        told_lines(song, told, marks, &expected);
         let at: Vec<f64> = told.settled.iter().map(|s| s.0).collect();
         for (i, m) in pairs(&at, &marks.iter().map(|m| m.0).collect::<Vec<_>>()) {
             if m > 0 {
@@ -1465,13 +1530,7 @@ impl Tellings {
     /// Written as `<BUTTERCANDY_TELLINGS>/<set>/<name>.tsv`, if that names a
     /// folder.
     fn keep(self, set: &str, name: &str, seconds: f64) {
-        let Some(dir) = std::env::var_os("BUTTERCANDY_TELLINGS") else {
-            return;
-        };
-        let dir = PathBuf::from(dir).join(set);
-        std::fs::create_dir_all(&dir).expect("the tellings' folder");
-        let text = format!("{}E\t{seconds:.4}\n", self.text);
-        std::fs::write(dir.join(format!("{name}.tsv")), text).expect("the tellings");
+        keep_tellings(set, name, &format!("{}E\t{seconds:.4}\n", self.text));
     }
 }
 
