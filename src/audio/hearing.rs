@@ -615,7 +615,7 @@ mod tests {
         // what it has in a bin of the spectrum.
         let loud = 10f32.powf(-50.0 / 20.0);
         let mut rng = band::Rng(7);
-        for (i, frame) in caught.audio.chunks_exact_mut(2).enumerate() {
+        for (i, frame) in caught.audio.as_chunks_mut::<2>().0.iter_mut().enumerate() {
             let tone = |hz: f64, over: f32| {
                 let wave = (std::f64::consts::TAU * hz * i as f64 / RATE as f64).sin() as f32;
                 wave * loud * (6.0f32 / 4096.0).sqrt() * 10f32.powf(over / 20.0)
