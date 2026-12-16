@@ -115,8 +115,9 @@ pub const BATTERY: [&str; 12] = [
 /// late, `system` with a stopped player's silence handed over as zeros
 /// (loopback that does not stall), and `living` through the strong noise
 /// suppression some systems put on a microphone. Each rolls its twin's
-/// dice, so that only what sets it apart differs.
-pub const APART: [&str; 3] = ["blocks-smooth", "system-zeros", "suppressed"];
+/// dice, so that only what sets it apart differs. And `laptop`, one that
+/// hears its own speakers, which have no low end.
+pub const APART: [&str; 4] = ["blocks-smooth", "system-zeros", "suppressed", "laptop"];
 
 /// Whose dice a condition rolls: its own, or its twin's (one without some
 /// of its parts, the whole one's).
@@ -248,6 +249,17 @@ pub fn named(name: &str) -> Option<Condition> {
                 ..Mic::named("laptop")?
             });
             c.noise = vec![Noise::Fan(Level::Snr(35.0))];
+        }
+        // (As loud, and as far over the noise, as a real one recorded itself
+        // on 2026-12-16. Its speaker and microphone together took as much of
+        // the low end as this speaker alone, `laptop-no-mic`: 21 dB at 100 Hz.)
+        "laptop" => {
+            (c.speaker, c.room, c.distance) = (Speaker::named("laptop"), Room::named("living"), 0.5);
+            c.mic = Some(Mic {
+                level: -25.0,
+                ..Mic::named("laptop")?
+            });
+            c.noise = vec![Noise::Fan(Level::Snr(28.0))];
         }
         "phone" => {
             (c.speaker, c.room, c.distance) = (Speaker::named("phone"), Room::named("bedroom"), 1.0);
@@ -3444,6 +3456,7 @@ mod tests {
                 "room",
                 "living",
                 "suppressed",
+                "laptop",
                 "phone",
                 "desk",
                 "party",
@@ -4267,6 +4280,11 @@ mod tests {
         assert_eq!(c("headset").mic.unwrap().name, "headset");
         assert_eq!(c("desk").mic.unwrap().suppress, Suppress::Mild);
         assert_eq!(c("suppressed").mic.unwrap().suppress, Suppress::Strong);
+        let laptop = c("laptop");
+        assert_eq!(
+            (laptop.speaker.unwrap().name, laptop.mic.unwrap().name),
+            ("laptop".into(), "laptop".into())
+        );
         let system = c("system");
         assert!(system.codec.is_some() && system.deliver.stall && system.deliver.rate == 44_100);
         assert!(!c("system-zeros").deliver.stall);
