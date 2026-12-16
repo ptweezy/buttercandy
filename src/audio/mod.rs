@@ -24,6 +24,8 @@ pub mod hearing;
 mod id3;
 #[cfg(test)]
 pub mod judge;
+mod key;
+mod key_tables;
 #[cfg(test)]
 mod kit;
 pub mod level;

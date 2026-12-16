@@ -546,6 +546,9 @@ impl Analysis {
     pub(super) fn hear_pull(&mut self) {
         // The harmony net's whole answer to the last look.
         let looked = self.chords.hear_net(&self.chord_answer);
+        if looked {
+            self.chords.hear_key(self.form_said.as_ref().map(|said| &said.ago));
+        }
         // (After a silence it may hear afresh.)
         if self.grid.after_a_silence()
             && afresh()

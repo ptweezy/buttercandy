@@ -12,6 +12,9 @@
 //! as it always was, and song by song, starting over when another song
 //! begins and standing still while no music plays.
 
+use super::form::SINCE;
+use super::key::KeyBelief;
+
 /// A major or minor triad, or a key: its root (0 is C, 1 C#, up to 11, B)
 /// and whether it is minor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -77,6 +80,10 @@ const MINOR: [f32; 12] = [6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 
 /// key followed through all the music as it always was. Off until the
 /// presets that read the key have been looked at with the other.
 const KEYS_BY_SONG: bool = false;
+/// Whether the key told is the one believed (key.rs), where there is a
+/// harmony net to say what sounds, or the one the notes of the last while
+/// fit best. Off until it has been measured.
+const BY_BELIEF: bool = false;
 /// How sure of a song's key the app has to be for it to be known: the key
 /// a change is told from, within the song and when the next one begins.
 const KNOWN: f32 = 0.3;
@@ -167,6 +174,11 @@ pub struct Harmony {
     by_song: KeyTrack,
     /// Whether the key shown is the one heard song by song.
     keys_by_song: bool,
+    /// The key as a belief (key.rs), through all the music and song by song,
+    /// and whether the key told is the one believed.
+    believed: KeyBelief,
+    believed_by_song: KeyBelief,
+    by_belief: bool,
     /// Of the key heard song by song: the key known when the song began;
     /// how long ago the song began (seconds); and whether the net's word on
     /// the key builds up from the song's start.
@@ -223,8 +235,10 @@ impl Harmony {
         // (A test may show the key heard song by song.)
         #[cfg(test)]
         let keys_by_song = std::env::var("BUTTERCANDY_KEYS_BY_SONG").map_or(KEYS_BY_SONG, |v| v != "0");
+        #[cfg(test)]
+        let by_belief = std::env::var("BUTTERCANDY_KEY_BELIEF").map_or(BY_BELIEF, |v| v != "0");
         #[cfg(not(test))]
-        let keys_by_song = KEYS_BY_SONG;
+        let (keys_by_song, by_belief) = (KEYS_BY_SONG, BY_BELIEF);
         Self {
             chord: Chord::default(),
             before: Chord::default(),
@@ -257,6 +271,9 @@ impl Harmony {
             through: KeyTrack::new(),
             by_song: KeyTrack::new(),
             keys_by_song,
+            believed: KeyBelief::new(),
+            believed_by_song: KeyBelief::new(),
+            by_belief,
             song_was: None,
             since_song: 0.0,
             ramp: false,
@@ -300,8 +317,9 @@ impl Harmony {
     /// began with no silence before it, the harmony net's word on the key
     /// builds up over its first `RAMP` seconds (`ramp`).
     pub fn begin_song(&mut self, ago: f32, ramp: bool) {
-        self.song_was = (self.by_song.sure >= KNOWN).then_some(self.by_song.key);
+        self.song_was = (self.song_key_sure >= KNOWN).then_some(self.song_key);
         self.by_song.begin_again();
+        self.believed_by_song.begin_song(ago);
         (self.since_song, self.ramp) = (0.0, ramp);
         let from = self.clock - ago;
         let lately = std::mem::take(&mut self.lately);
@@ -439,13 +457,44 @@ impl Harmony {
             self.hear_song(&heard, key_word);
             self.keep(&heard);
         }
-        (self.song_key, self.song_key_sure) = (self.by_song.key, self.by_song.sure);
-        let shown = if self.keys_by_song {
-            &self.by_song
+        self.tell_key();
+    }
+
+    /// Follows the key as it is believed, by a look the harmony net has just
+    /// answered (`hear_net`), with the form net's word on how long ago the
+    /// part playing began (`form::Said::ago`), if there is one.
+    pub fn hear_key(&mut self, ago: Option<&[f32; SINCE + 1]>) {
+        if !self.music {
+            return;
+        }
+        let (chords, keys) = (&self.chords_heard[..24], &self.keys_heard[..24]);
+        self.believed.hear(chords, keys, ago);
+        let told = self.believed_by_song.hear(chords, keys, ago);
+        if let Some(change) = told
+            && self.by_belief
+        {
+            self.key_age = change.ago;
+            // (The song's first key is told from the last song's, with no
+            // step; a change of key within the song, by its step.)
+            let (before, now) = (Chord::of(change.before), Chord::of(self.believed_by_song.key));
+            (self.key_before, self.key_step) = if change.first {
+                (self.song_was, 0)
+            } else {
+                (Some(before), step(before, now))
+            };
+        }
+        self.tell_key();
+    }
+
+    /// Tells the key, of the ways it is followed.
+    fn tell_key(&mut self) {
+        let [by_song, through] = if self.by_belief && self.believed.heard {
+            [&self.believed_by_song, &self.believed].map(|b| (Chord::of(b.key), b.sure()))
         } else {
-            &self.through
+            [&self.by_song, &self.through].map(|t| (t.key, t.sure))
         };
-        (self.key, self.key_sure) = (shown.key, shown.sure);
+        (self.song_key, self.song_key_sure) = by_song;
+        (self.key, self.key_sure) = if self.keys_by_song { by_song } else { through };
     }
 
     /// Finds the song's key in a moment more of it, the net's word on each
@@ -465,7 +514,9 @@ impl Harmony {
             heard.dt,
             heard.at,
         );
-        if let Some(change) = told {
+        if let Some(change) = told
+            && !self.by_belief
+        {
             self.key_age = self.clock - change.began;
             // (The song's first key is told from the last song's, with no
             // step; a change of key within the song, by its step.)
