@@ -54,11 +54,12 @@ pub struct Heard {
 }
 
 /// Play a song through an analyzer as a display of `fps` frames a second
-/// does: `each` sees the analyzer after every frame, with how far into the
-/// song that is, in seconds. With `known`, the music is known ahead as it
-/// is when a file is played here: after each frame the analyzer is told
-/// what the scorer (ahead.rs) heard of the song about where it has heard
-/// to. (Presets' drivers are tested with it too.)
+/// does: `each` sees the analyzer after every frame, updated and followed
+/// as the app does it, with how far into the song that is, in seconds.
+/// With `known`, the music is known ahead as it is when a file is played
+/// here: after each frame the analyzer is told what the scorer (ahead.rs)
+/// heard of the song about where it has heard to. (Presets' drivers are
+/// tested with it too.)
 pub fn play(track: &Track, fps: f32, known: bool, mut each: impl FnMut(f64, &Analysis)) {
     use super::ahead::{self, Ahead, REACH};
     let tap = Tap::new();
@@ -115,13 +116,15 @@ pub fn play(track: &Track, fps: f32, known: bool, mut each: impl FnMut(f64, &Ana
         tap.push_interleaved(&audio[played * 2..until * 2], 2);
         played = until;
         a.update(Some(&tap), 1.0 / fps);
-        // (What is sensed of the music, as the app gathers it each frame.
-        // A copy: what is heard is the same without it.)
-        a.gather_sense();
         if let Some(hits) = &hits {
             let now = tap.written();
             a.ahead = Some(Ahead::of(hits, 1, now, now + (REACH * rate as f64) as u64, rate));
         }
+        // (Followed each frame, as the app does (app.rs): that is where
+        // each part has its word on the frame, and where what is sensed is
+        // gathered. With nothing known of the song from having heard it
+        // through before, as of music from elsewhere.)
+        a.follow(None);
         each(until as f64 / rate as f64, &a);
     }
 }
