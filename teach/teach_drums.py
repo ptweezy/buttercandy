@@ -14,6 +14,10 @@ the app's own analyzer makes of sound whose every hit is known:
   ten acoustic kits, each take's nine stems summed into its mixture; and
   (`--stemgmd-band`) other takes of it under the rest of a Slakh piece.
 
+If asked (`--rooms`), a share of it is heard as a microphone would hear it:
+through a speaker, a room and a microphone imitated on the looks themselves
+(drum_rooms.py), others in every round.
+
   python teach/teach_drums.py --made-up ~/buttercandy-teach/frames/kit --made-up-times 2 \\
       --egmd ~/buttercandy-teach/e-gmd/e-gmd-v1.0.0 ~/buttercandy-teach/frames/e-gmd \\
       --slakh ~/buttercandy-teach/slakh/slakh2100_flac_redux ~/buttercandy-teach/frames/slakh \\
@@ -38,6 +42,7 @@ import numpy as np
 import torch
 from torch import nn
 
+import drum_rooms
 import midi
 
 # As src/audio/drums.rs and train.rs have them.
@@ -124,13 +129,32 @@ class Pieces:
         self.marks: list[np.ndarray] = []
         self.kind: list[str] = []
         self.rate: list[int] = []
+        self.name: list[str] = []
 
-    def add(self, kind: str, frames: np.ndarray, marks: np.ndarray, rate: int) -> None:
+    def add(self, kind: str, frames: np.ndarray, marks: np.ndarray, rate: int, name: str) -> None:
         n = min(len(frames), len(marks))
         self.frames.append(frames[:n].astype(np.float16))
         self.marks.append(marks[:n])
         self.kind.append(kind)
         self.rate.append(rate)
+        self.name.append(name)
+
+    def through_rooms(self, root: str) -> Pieces:
+        """Those of the pieces that were also heard through a room drawn for
+        each (under `root`, a folder for each kind: `write_drum_frames` and
+        `write_made_up_lessons` with `BUTTERCANDY_CAPTURE=draw`), with the
+        marks of the clean ones: the two are in step."""
+        out = Pieces()
+        for frames, marks, kind, rate, name in zip(self.frames, self.marks, self.kind, self.rate, self.name):
+            folder = {"made up": "kit", "stemgmd+band": "stemgmd-band"}.get(kind, kind)
+            paths = [os.path.join(root, folder, name + ending) for ending in (".frames", ".flac.frames", ".wav.frames")]
+            path = next((path for path in paths if os.path.exists(path)), None)
+            if path is None:
+                continue
+            heard, at = read_frames(path)
+            assert at == rate and len(heard) <= len(frames) + 2, f"{path} is not in step with the clean one"
+            out.add(kind + ", rooms", heard, marks, rate, name)
+        return out
 
     def hours(self) -> float:
         return sum(len(f) for f in self.frames) * PACE / 3600
@@ -168,7 +192,7 @@ def made_up(pieces: Pieces, held: Pieces, root: str, hold_from: int = 2400) -> N
         frames, rate = read_frames(os.path.join(root, name))
         with open(os.path.join(root, name[:-7] + ".marks"), "rb") as f:
             m = np.frombuffer(f.read(), np.uint8).reshape(-1, 3)
-        (held if int(name[:-7]) >= hold_from else pieces).add("made up", frames, m, rate)
+        (held if int(name[:-7]) >= hold_from else pieces).add("made up", frames, m, rate, name[:-7])
 
 
 def egmd(pieces: Pieces, held: Pieces, data: str, frames_root: str) -> None:
@@ -189,7 +213,7 @@ def egmd(pieces: Pieces, held: Pieces, data: str, frames_root: str) -> None:
         frames, rate = read_frames(path)
         to = pieces if row["split"] == "train" else held if row["split"] == "validation" else None
         if to is not None:
-            to.add("e-gmd", frames, marks(notes, len(frames), rate), rate)
+            to.add("e-gmd", frames, marks(notes, len(frames), rate), rate, row["audio_filename"].removesuffix(".wav"))
 
 
 # StemGMD's hits sound some 4 ms sooner after the MIDI that struck them than
@@ -221,7 +245,8 @@ def stemgmd(pieces: Pieces, held: Pieces, data: str, frames_root: str, every: in
         for note in notes:
             note.on -= STEMGMD_SOONER
         frames, rate = read_frames(path)
-        to.add(kind, frames, marks(notes, len(frames), rate), rate)
+        name = os.path.splitext(os.path.relpath(path, frames_root).removesuffix(".frames"))[0]
+        to.add(kind, frames, marks(notes, len(frames), rate), rate, name)
 
 
 def slakh_stems(track: str) -> dict[str, dict[str, str]]:
@@ -257,7 +282,29 @@ def slakh(pieces: Pieces, held: Pieces, data: str, frames_root: str, limit: int 
                     except (OSError, ValueError, IndexError):
                         pass
             frames, rate = read_frames(path)
-            to.add("slakh", frames, marks(sorted(notes, key=lambda n: n.on), len(frames), rate), rate)
+            to.add("slakh", frames, marks(sorted(notes, key=lambda n: n.on), len(frames), rate), rate, f"{split}/{track}/mix")
+
+
+def heard_anew(clean: torch.Tensor, to: torch.Tensor, rooms: drum_rooms.Rooms, share: float, narrow: float, dice: np.random.Generator) -> None:
+    """Puts the looks of `clean` into `to`: a `share` of their stretches (of
+    half a minute) as they would be heard through a room, another one each
+    time, and of all of them a share `narrow` with nothing above 8 kHz."""
+    long, lead, at_once = 6000, drum_rooms.LEAD, 96
+    for at in range(0, len(clean), 1 << 22):
+        to[at : at + (1 << 22)] = clean[at : at + (1 << 22)].to(to.device)
+    starts = np.arange(lead + dice.integers(long), len(clean) - long, long)
+    room, cut = dice.random(len(starts)) < share, dice.random(len(starts)) < narrow
+    for some, through in ((np.flatnonzero(room), True), (np.flatnonzero(cut & ~room), False)):
+        for k in range(0, len(some), at_once):
+            of = some[k : k + at_once]
+            looks = torch.stack([clean[s - lead : s + long] for s in starts[of].tolist()]).to(rooms.device)
+            if through:
+                heard = rooms.imitated(looks, torch.from_numpy(cut[of]).to(rooms.device))
+            else:
+                heard = rooms.narrowed(looks)
+            heard = heard[:, lead:].to(to.dtype)
+            for s, looks in zip(starts[of].tolist(), heard):
+                to[s : s + long] = looks
 
 
 def struck(likely: np.ndarray, c: int, sure: float, rate: int) -> np.ndarray:
@@ -339,19 +386,20 @@ def main() -> None:
         "--choose",
         choices=("all", "app"),
         default="all",
-        help="choose the best round on all three drums as sure as 0.5 (all), or on what the app takes of the net: the snare as sure as 0.4 and the hat as 0.5 (app)",
+        help="choose the best round on all three drums as sure as 0.5 (all), or on what the app takes of the net: the snare as sure as 0.4 and the hat as 0.5 (app; and the kick as 0.5 where it is heard through rooms)",
     )
+    ap.add_argument("--rooms", type=float, default=0.0, help="the share of the looks heard through a room imitated on them")
+    ap.add_argument("--narrow", type=float, default=0.0, help="the share with nothing above 8 kHz")
+    ap.add_argument("--kept-rooms", help="the .frames of pieces kept back as heard through drawn rooms, a folder for each set: to check on beside the clean ones")
     ap.add_argument("--slakh-limit", type=int, default=None, help="take only so many Slakh tracks")
     ap.add_argument("--made-up-times", type=int, default=1, help="how many times over the made-up pieces count")
-    ap.add_argument("--out", required=True)
+    ap.add_argument("--out", required=True, help="where the net goes ({seed} stands for its seed)")
     ap.add_argument("--net", default="128,64", help="the sizes of the hidden layers")
     ap.add_argument("--rounds", type=int, default=8, help="times through the looks")
     ap.add_argument("--batch", type=int, default=4096)
-    ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--seed", default="1", help="one, or several with commas between: a net is taught with each")
     args = ap.parse_args()
 
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    torch.manual_seed(args.seed)
     pieces, held = Pieces(), Pieces()
     if args.made_up:
         made_up(pieces, held, os.path.expanduser(args.made_up))
@@ -367,18 +415,42 @@ def main() -> None:
         n = [len(f) for f, k in zip(pieces.frames, pieces.kind) if k == kind]
         k = [len(f) for f, k in zip(held.frames, held.kind) if k == kind]
         print(f"{kind}: {len(n)} pieces, {sum(n) * PACE / 3600:.1f} hours; {len(k)} kept back, {sum(k) * PACE / 3600:.1f} hours")
-    frames, m, own = pieces.laid_out({"made up": args.made_up_times})
-    yes = [(m[:, c] == YES).sum().item() for c in range(3)]
-    print(f"{len(own)} looks; kicks {yes[0]}, snares {yes[1]}, hats {yes[2]}")
+    checked = [held]
+    if args.kept_rooms:
+        checked.append(held.through_rooms(os.path.expanduser(args.kept_rooms)))
+        for kind in sorted(set(checked[1].kind)):
+            k = [len(f) for f, k in zip(checked[1].frames, checked[1].kind) if k == kind]
+            print(f"{kind}: {len(k)} kept back, {sum(k) * PACE / 3600:.1f} hours")
+    laid = pieces.laid_out({"made up": args.made_up_times})
+    pieces.frames.clear()
+    print(f"{len(laid[2])} looks; kicks {', snares '.join(str((laid[1][:, c] == YES).sum().item()) for c in range(2))}, hats {(laid[1][:, 2] == YES).sum().item()}", flush=True)
+    for seed in args.seed.split(","):
+        teach(args, int(seed), *laid, checked, args.out.replace("{seed}", seed))
+
+
+def teach(args, seed: int, frames: torch.Tensor, m: torch.Tensor, own: torch.Tensor, checked: list[Pieces], to: str) -> None:
+    """Teaches a net on the looks `own` of `frames`, marked `m`, and writes
+    it to `to` as it was after the round that did best on the pieces kept
+    back (those heard clean and, if there are any, those heard through
+    rooms, which count as much)."""
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    torch.manual_seed(seed)
+    torch.cuda.empty_cache()  # (what the last lesson held)
     # (The pieces on the GPU where they fit, with the order of the looks drawn
     # anew each round: picking each batch's looks out of the pieces is most
     # of the work. The order is drawn on the CPU, where drawing it takes none
     # of the room the pieces need: 2026-12-13, 90 million looks, StemGMD under
     # a band among them, ran the GPU out of memory as it drew their order.)
     assert len(frames) < 2**31
-    own = own.to(torch.int32)
+    own, clean = own.to(torch.int32), frames
     if device.type == "cuda" and frames.numel() * 2 + m.numel() + own.numel() * 8 + 1.5e9 < torch.cuda.mem_get_info()[0]:
         frames, m = frames.to(device), m.to(device)
+    rooms = None
+    if args.rooms or args.narrow:
+        # (Heard anew before each round: the clean looks stay as they are.)
+        rooms, dice = drum_rooms.Rooms(seed, device), np.random.default_rng(seed)
+        frames = frames.clone() if frames is clean else frames
+        heard_anew(clean, frames, rooms, args.rooms, args.narrow, dice)
 
     # What each input usually reads and how far it strays, so the net is shown
     # them all on one scale.
@@ -398,6 +470,8 @@ def main() -> None:
     for round in range(args.rounds):
         net.train()
         order = at = None  # (the last round's order goes before the next is drawn)
+        if rooms is not None and round:
+            heard_anew(clean, frames, rooms, args.rooms, args.narrow, dice)
         order = own[torch.randperm(len(own), dtype=own.dtype)].to(frames.device)
         lately = []
         for k in range(len(own) // args.batch):
@@ -413,24 +487,29 @@ def main() -> None:
             plan.step()
             lately.append(loss.item())
             step += 1
-        scores = check(net, held, mean, dev, device)
         print(f"round {round + 1}  {time.time() - began:.0f} s  wrong by {np.mean(lately):.4f} a look")
         total = []
-        chosen = [(0.4, 1), (0.5, 2)] if args.choose == "app" else [(0.5, 0), (0.5, 1), (0.5, 2)]
-        for kind in sorted({k[0] for k in scores}):
-            row = [f"  {kind:8}"]
-            for c, drum in enumerate(DRUMS):
-                r, p, f = scores[(kind, 0.5, c)]
-                row.append(f"{drum} {r:3.0f}/{p:3.0f} F {f:4.1f}")
-            total += [scores[(kind, s, c)][2] for s, c in chosen]
-            best_sure = max((0.4, 0.5, 0.6), key=lambda s: sum(scores[(kind, s, c)][2] for c in range(3)))
-            row.append(f"(best when {best_sure} sure: " + " ".join(f"{scores[(kind, best_sure, c)][2]:.1f}" for c in range(3)) + ")")
-            print("  ".join(row))
+        for k, held in enumerate(checked):
+            scores = check(net, held, mean, dev, device)
+            chosen = [(0.4, 1), (0.5, 2)] if args.choose == "app" else [(0.5, 0), (0.5, 1), (0.5, 2)]
+            if args.choose == "app" and k:
+                chosen.insert(0, (0.5, 0))
+            theirs = []
+            for kind in sorted({k[0] for k in scores}):
+                row = [f"  {kind:8}"]
+                for c, drum in enumerate(DRUMS):
+                    r, p, f = scores[(kind, 0.5, c)]
+                    row.append(f"{drum} {r:3.0f}/{p:3.0f} F {f:4.1f}")
+                theirs += [scores[(kind, s, c)][2] for s, c in chosen]
+                best_sure = max((0.4, 0.5, 0.6), key=lambda s: sum(scores[(kind, s, c)][2] for c in range(3)))
+                row.append(f"(best when {best_sure} sure: " + " ".join(f"{scores[(kind, best_sure, c)][2]:.1f}" for c in range(3)) + ")")
+                print("  ".join(row))
+            total.append(np.mean(theirs))
         if np.mean(total) > best:
             best = float(np.mean(total))
-            with open(os.path.expanduser(args.out), "wb") as f:
+            with open(os.path.expanduser(to), "wb") as f:
                 f.write(written(net, mean, dev))
-            print(f"  written to {args.out} (mean F {best:.1f})")
+            print(f"  written to {to} (mean F {', '.join(f'{t:.1f}' for t in total)})", flush=True)
 
 
 if __name__ == "__main__":
