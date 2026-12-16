@@ -968,6 +968,31 @@ impl Renderer {
         }
     }
 
+    /// Let the drivers hear `dt` seconds of the music in `analysis` without
+    /// anything being drawn: the drivers of the presets on screen, and
+    /// every driver that listens, as `render` would. For frames that are not
+    /// drawn (the headless renderer's `--warm`, before its capture).
+    pub fn hear(&mut self, analysis: &Analysis, dt: f32) {
+        let dt = dt.clamp(0.0005, 0.05);
+        let drawn = [self.slots[self.current].preset, self.slots[1 - self.current].preset];
+        let both = self.transition.is_some();
+        for (i, driver) in self.drivers.iter_mut().enumerate() {
+            if let Some(driver) = driver
+                && (i == drawn[0] || (both && i == drawn[1]) || driver.listens())
+            {
+                driver.update(analysis, dt);
+            }
+        }
+    }
+
+    /// The numbers the driver of the preset on screen (or being faded in)
+    /// gives the headless renderer's `--trace` (see `Driver::trace`).
+    pub fn trace(&self) -> Vec<(&'static str, f32)> {
+        self.drivers[self.preset()]
+            .as_ref()
+            .map_or_else(Vec::new, |driver| driver.trace())
+    }
+
     pub fn preset_available(&self, index: usize) -> bool {
         self.preset_pipelines.get(index).is_some_and(|p| p.is_some())
     }

@@ -80,6 +80,24 @@ Headless rendering (no window, no audio device):
   --silent             render without audio (the idle animation)
   --track <file>       render to this sound file instead of the demo track,
                        from its start (so --skip counts from there)
+  --hear <how>         how the music is heard: ahead (the default: as the app
+                       plays the demo track, with its hits known a moment
+                       ahead), live (as the app hears system audio or a
+                       microphone: nothing known ahead, and a new song told
+                       by ear) or file (as the app plays a file, heard
+                       through first: its beat, bars and parts known from
+                       its first second; the demo track is one pass of its
+                       sections long, or as long as the shot)
+  --warm               let the presets that have a driver hear the music
+                       skipped before the capture too (without it, they
+                       start hearing at the first frame drawn)
+  --trace <file.tsv>   write down what the ear believes as the music plays,
+                       a row every --trace-every seconds of it, from its
+                       start (the skipped music included): the readout's
+                       values, and the driver's own numbers where the preset
+                       has one; with several takes, one file each
+  --trace-every <secs> time between the rows of --trace (default 0.05; 0 for
+                       every frame)
   --preset-file <wgsl> render this preset file instead of the built-in preset
                        of the same name (or the one given with --preset);
                        a compile error is printed and exits non-zero
@@ -147,6 +165,14 @@ pub struct Opts {
     pub solo: Option<usize>,
     /// Render to this sound file instead of the demo track.
     pub track: Option<String>,
+    /// How the music is heard: as the demo track, a file or system audio.
+    pub hear: shot::Hear,
+    /// Drivers hear the music skipped before the capture too.
+    pub warm: bool,
+    /// Write what the ear believes here, a row every `trace_every` seconds
+    /// of music.
+    pub trace: Option<String>,
+    pub trace_every: f32,
     pub logo_sheet: Option<String>,
     /// Save the app icon here, and exit.
     pub icon: Option<String>,
@@ -196,6 +222,10 @@ fn parse() -> Result<Opts, String> {
         motion: false,
         solo: None,
         track: None,
+        hear: shot::Hear::Ahead,
+        warm: false,
+        trace: None,
+        trace_every: 0.05,
         logo_sheet: None,
         icon: None,
         tile: false,
@@ -275,6 +305,14 @@ fn parse() -> Result<Opts, String> {
                 o.solo = Some(voice.ok_or(format!("--solo: '{v}' is not one of {}", shot::VOICES.join(", ")))?);
             }
             "--track" => o.track = Some(value("--track")?),
+            "--hear" => {
+                let v = value("--hear")?;
+                let how = shot::Hear::named(&v);
+                o.hear = how.ok_or(format!("--hear: '{v}' is not one of {}", shot::Hear::NAMES.join(", ")))?;
+            }
+            "--warm" => o.warm = true,
+            "--trace" => o.trace = Some(value("--trace")?),
+            "--trace-every" => o.trace_every = number("--trace-every", value("--trace-every")?)?.max(0.0),
             "--logo-sheet" => o.logo_sheet = Some(value("--logo-sheet")?),
             "--icon" => o.icon = Some(value("--icon")?),
             "--tile" => o.tile = true,

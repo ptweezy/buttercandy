@@ -310,6 +310,15 @@ saves the picture behind the macOS disk image's window (`--scale 2` for the
 Retina copy), laid out by [packaging/macos/dmg.json](packaging/macos/dmg.json).
 `buttercandy --help` lists everything.
 
+A shot hears the music as the app hears its demo track, with the hits known a
+moment ahead. `--hear live` hears it as the app hears system audio or a
+microphone, knowing nothing ahead and telling a new song by ear, and `--hear
+file` as the app plays a file, heard through first so that its beat, bars and
+parts are known from its first second. `--warm` lets the presets that have a
+driver hear the skipped music too, and `--trace ear.tsv` writes down what the
+ear believed every `--trace-every 0.05` seconds of the music, skipped or not,
+with the driver's own numbers.
+
 ## How it works
 
 ```text

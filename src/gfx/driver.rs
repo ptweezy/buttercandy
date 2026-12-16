@@ -46,6 +46,14 @@ pub trait Driver {
     /// Take a different path from the one every run starts on. The windowed
     /// app calls this once; headless runs do not, so they repeat exactly.
     fn shuffle(&mut self, _seed: u64) {}
+
+    /// The driver's own numbers, by name, for the headless renderer's
+    /// `--trace` to write beside what the ear believes: what it made of the
+    /// music by this frame. The same names every frame, in the same order.
+    /// None, unless a driver has something worth following.
+    fn trace(&self) -> Vec<(&'static str, f32)> {
+        Vec::new()
+    }
 }
 
 /// The driver of the preset called `id`, if it has one.
