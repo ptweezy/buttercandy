@@ -54,6 +54,9 @@
 //! - `BUTTERCANDY_EACH` prints a line for each stream.
 //! - `BUTTERCANDY_FPS=<rate>` hears as a display of that rate would, a
 //!   frame at a time (unset, a hundredth of a second at a time).
+//! - `BUTTERCANDY_REPLAY=1` has the pulse net hear every song the mind
+//!   tells of again, from where the mind's evidence of it rose
+//!   (`Analysis::hear_again`); a tell then counts as dated there.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -420,10 +423,11 @@ enum Tell {
 /// Where a song told is to be heard afresh from (`fresh@<file>`), by
 /// stream: each tell, and the start or none. A line a tell: the stream's
 /// name, the tell (seconds), and the start or `none`.
-static STARTS: std::sync::OnceLock<HashMap<String, Vec<(f64, Option<f64>)>>> = std::sync::OnceLock::new();
+static STARTS: std::sync::OnceLock<Starts> = std::sync::OnceLock::new();
+type Starts = HashMap<String, Vec<(f64, Option<f64>)>>;
 
-fn starts(text: &str) -> HashMap<String, Vec<(f64, Option<f64>)>> {
-    let mut out: HashMap<String, Vec<(f64, Option<f64>)>> = HashMap::new();
+fn starts(text: &str) -> Starts {
+    let mut out = Starts::new();
     for line in text.lines().filter(|l| !l.trim().is_empty()) {
         let words: Vec<&str> = line.split('\t').collect();
         let number = |w: &str| w.parse::<f64>().unwrap_or_else(|_| panic!("a start: {line}"));
@@ -527,7 +531,9 @@ fn hear(audio: &[f32], by_ear: bool, told: &[(f64, f64)], keep_looks: bool) -> H
         }
         if a.form.songs > songs {
             songs = a.form.songs;
-            out.tells.push((t, t - a.form.song_for as f64));
+            let again = a.heard_again.drain(..).find(|again| again.1);
+            out.tells
+                .push((t, t - again.map_or(a.form.song_for, |again| again.0) as f64));
         }
         let now = a.grid.beats();
         if now.floor() > count.floor() {

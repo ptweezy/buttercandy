@@ -1217,6 +1217,17 @@ pub struct Analysis {
     /// of a bar the music is, which the grid is told.
     pub(super) pulse: Option<Follower>,
     pub(super) first: f32,
+    /// The looks of the last `AGAIN` seconds, the newest last, for a song
+    /// just told to be heard again from where it began (`hear_again`); and
+    /// whether it is.
+    #[cfg(test)]
+    lately: std::collections::VecDeque<Look>,
+    #[cfg(test)]
+    again: bool,
+    /// Each song told that could be heard again: how long ago it had begun,
+    /// and whether it was.
+    #[cfg(test)]
+    pub heard_again: Vec<(f32, bool)>,
     /// Its last word on the beat itself (how fast, and where it falls),
     /// and how long ago that was said, in seconds.
     pub(super) said: grid::Said,
@@ -1262,6 +1273,14 @@ pub struct Analysis {
 /// How far the pulse net's tempo may be from the grid's for its word on
 /// the bar to count: in doublings (this is one part in ten).
 const PULSE_AGREES: f32 = 0.14;
+
+/// How far back a song just told may be heard again from, in seconds; and
+/// how much sound from before it the pulse net may have heard, and still
+/// count as having begun with it.
+#[cfg(test)]
+const AGAIN: f32 = 12.0;
+#[cfg(test)]
+const WITH_IT: f32 = 1.0;
 
 /// Whether the pulse net begins again after a silence, as the grid does
 /// (a test may say otherwise: measured, a net that remembers the song
@@ -1427,6 +1446,12 @@ impl Analysis {
             looks: None,
             mind: None,
             pulse: pulse_net(),
+            #[cfg(test)]
+            lately: std::collections::VecDeque::new(),
+            #[cfg(test)]
+            again: std::env::var("BUTTERCANDY_REPLAY").is_ok_and(|v| v != "0"),
+            #[cfg(test)]
+            heard_again: Vec::new(),
             first: 0.0,
             said: grid::Said::default(),
             said_for: 0.0,
@@ -2321,6 +2346,13 @@ impl Analysis {
         if let (Some(look), Some(looks)) = (look, &mut self.looks) {
             looks.push(look);
         }
+        #[cfg(test)]
+        if let (Some(look), true) = (look, self.again) {
+            if self.lately.len() as f32 >= AGAIN * looks::A_SECOND as f32 {
+                self.lately.pop_front();
+            }
+            self.lately.push_back(look);
+        }
         // (Each part begins again with another song too, before it hears
         // anything of it.)
         if begun {
@@ -2439,10 +2471,50 @@ impl Analysis {
         for (shown, sure) in self.playing.iter_mut().zip(mind.playing()) {
             *shown += PLAYING * (sure - *shown);
         }
+        #[cfg(test)]
+        let began = mind.began();
         if another && self.by_ear && self.same_for <= 0.0 && self.tell_allowed() {
+            #[cfg(test)]
+            let songs = self.grid.songs();
             self.grid.another_song();
+            #[cfg(test)]
+            if self.again && self.grid.songs() != songs {
+                let done = self.hear_again(began);
+                self.heard_again.push((began, done));
+            }
         }
         self.hear_roles(look);
+    }
+
+    /// A song has just been told that began `ago` seconds back, with no
+    /// silence before it: the pulse net hears it again from there, as if
+    /// nothing had sounded before it, and the grid is told what it says. (It
+    /// was never taught to let go of one song where another follows it, and
+    /// goes on counting the old one for seconds, as sure as ever.) Not where
+    /// the net began with the song, after a silence or at first: it has
+    /// heard it from its first sound.
+    /// Whether it heard the song again.
+    #[cfg(test)]
+    fn hear_again(&mut self, ago: f32) -> bool {
+        let looks = (ago * looks::A_SECOND as f32).ceil() as usize;
+        let looks = looks.min(self.lately.len());
+        let Some(pulse) = &mut self.pulse else {
+            return false;
+        };
+        if looks == 0 || pulse.heard() <= looks + (WITH_IT * looks::A_SECOND as f32) as usize {
+            return false;
+        }
+        pulse.begin_again();
+        let words: Vec<grid::Said> = self
+            .lately
+            .iter()
+            .skip(self.lately.len() - looks)
+            .map(|look| grid::Said::of(pulse.hear(look)))
+            .collect();
+        self.grid.advise_again(&words, 1.0 / looks::A_SECOND as f64);
+        self.said = *words.last().expect("a look at least");
+        self.said_for = 0.0;
+        true
     }
 
     /// Show the picture what has been heard: the spectrum, the waveform and
@@ -4107,6 +4179,51 @@ pub(crate) mod tests {
             shown == seen,
             "the mind was shown other looks than the gate lets through"
         );
+    }
+
+    #[test]
+    fn a_song_told_is_heard_again_from_where_it_began() {
+        let tap = Tap::new();
+        let mut a = Analysis::new();
+        a.again = true;
+        a.looks = Some(Vec::new());
+        // (What a net says that has heard the last `looks` looks alone.)
+        let alone = |a: &Analysis, looks: usize| {
+            let mut net = pulse_net().expect("the pulse net");
+            let all = a.looks.as_ref().expect("looks kept");
+            let mut said = grid::Said::default();
+            for look in &all[all.len() - looks..] {
+                said = grid::Said::of(net.hear(look));
+            }
+            said
+        };
+        // A song told that the net began with is not heard again: it has
+        // heard it from its first sound.
+        feed(&tap, &mut a, 1.5, |t| song(t, 100.0, 220.0, 0.0));
+        let said = a.said;
+        assert!(!a.hear_again(0.71));
+        assert_eq!(a.said, said);
+        // Another after it, told three seconds late, is: the net says what
+        // one says that has heard nothing before it, and goes on so.
+        feed(&tap, &mut a, 14.0, |t| song(t + 1.5, 100.0, 220.0, 0.0));
+        feed(&tap, &mut a, 3.0, |t| song(t, 141.0, 311.0, 1.0));
+        assert_ne!(a.said, alone(&a, 60));
+        assert!(a.hear_again(2.96));
+        assert_eq!(a.said, alone(&a, 60));
+        let looks = a.looks.as_ref().unwrap().len();
+        feed(&tap, &mut a, 1.0, |t| song(t + 3.0, 141.0, 311.0, 1.0));
+        let more = a.looks.as_ref().unwrap().len() - looks;
+        assert!(more >= 19);
+        assert_eq!(a.said, alone(&a, 60 + more));
+        // And from no further back than the looks are kept.
+        assert!(a.lately.len() == 240);
+        feed(&tap, &mut a, 2.0, |t| song(t + 4.0, 141.0, 311.0, 1.0));
+        a.pulse.as_mut().unwrap().begin_again();
+        for look in a.looks.as_ref().unwrap() {
+            a.pulse.as_mut().unwrap().hear(look);
+        }
+        assert!(a.hear_again(60.0));
+        assert_eq!(a.said, alone(&a, 240));
     }
 
     #[test]

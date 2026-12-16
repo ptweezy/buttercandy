@@ -147,6 +147,9 @@ pub struct Follower {
     /// The power of the music just now and as it usually is (none before
     /// the first look).
     levels: Option<(f64, f64)>,
+    /// How many looks with sound in them it has heard since it began.
+    #[cfg(test)]
+    heard: usize,
     /// What the filters hand each other, and the answers at the last look.
     hand: [Vec<f32>; 2],
     answers: Vec<f32>,
@@ -161,6 +164,7 @@ pub struct Follower {
 pub struct Kept {
     pasts: Vec<(Vec<f32>, usize)>,
     levels: Option<(f64, f64)>,
+    heard: usize,
     answers: Vec<f32>,
 }
 
@@ -255,6 +259,8 @@ impl Follower {
             semis,
             early,
             levels: None,
+            #[cfg(test)]
+            heard: 0,
             hand: [Vec::new(), Vec::new()],
         })
     }
@@ -271,6 +277,7 @@ impl Follower {
         Kept {
             pasts: self.filters.iter().map(|f| (f.past.clone(), f.at)).collect(),
             levels: self.levels,
+            heard: self.heard,
             answers: self.answers.clone(),
         }
     }
@@ -284,12 +291,24 @@ impl Follower {
             filter.at = *at;
         }
         self.levels = kept.levels;
+        self.heard = kept.heard;
         self.answers.copy_from_slice(&kept.answers);
+    }
+
+    /// How many looks with sound in them it has heard since it began (or
+    /// began again).
+    #[cfg(test)]
+    pub fn heard(&self) -> usize {
+        self.heard
     }
 
     /// As if nothing had sounded yet.
     pub fn begin_again(&mut self) {
         self.levels = None;
+        #[cfg(test)]
+        {
+            self.heard = 0;
+        }
         for filter in &mut self.filters {
             filter.past.fill(0.0);
             filter.at = 0;
@@ -321,6 +340,10 @@ impl Follower {
         }
         shown[HITS] = (now - usual).clamp(-3.0, 3.0) / 3.0;
         shown[HITS + 1] = (power > SILENT) as u32 as f32;
+        #[cfg(test)]
+        {
+            self.heard += (power > SILENT) as usize;
+        }
         let mut count = SHOWN;
         if self.semis {
             for (to, v) in shown[count..].iter_mut().zip(&look[SEMIS..EARLY]) {

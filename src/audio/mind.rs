@@ -121,6 +121,18 @@ const RHYTHM_OUT: usize = 24;
 pub const SURE: f32 = 0.96;
 const HOLD: u32 = 2;
 const APART: f32 = 8.0;
+/// When the song just told began is read off the mind's evidence of it,
+/// added up thought by thought (a running sum that starts over whenever it
+/// falls to nothing: Page, 1954): each thought adds its odds of another
+/// song, as a logarithm, less what they come to half way between the
+/// middle of a song and the seconds after a change (`DRIFT`). A song began
+/// a little before the thought at which the sum last rose (`BEFORE`: a
+/// thought is of the second before it). Both measured on recordings run
+/// together, where the changes are known.
+#[cfg(test)]
+const DRIFT: f32 = -1.062;
+#[cfg(test)]
+const BEFORE: f32 = 0.21;
 /// How little power in a look counts as silence.
 const SILENT: f32 = 1e-8;
 
@@ -364,6 +376,12 @@ pub struct Mind {
     armed: bool,
     told: f32,
     sure_for: u32,
+    /// The evidence that another song has begun (`DRIFT`), and how many
+    /// looks ago it last rose from nothing.
+    #[cfg(test)]
+    evidence: f32,
+    #[cfg(test)]
+    rose: usize,
     /// (Rows of numbers to work in.)
     work: [Vec<f32>; 7],
     /// (For a test that tells of songs itself, where it knows they begin:
@@ -406,6 +424,10 @@ impl Mind {
             armed: true,
             told: f32::MAX,
             sure_for: 0,
+            #[cfg(test)]
+            evidence: 0.0,
+            #[cfg(test)]
+            rose: 0,
             work: Default::default(),
             #[cfg(test)]
             deaf: false,
@@ -438,6 +460,7 @@ impl Mind {
         #[cfg(test)]
         {
             self.begun_again += 1;
+            self.evidence = 0.0;
         }
     }
 
@@ -493,6 +516,8 @@ impl Mind {
         let sounds = look[..BANDS].iter().sum::<f32>() > SILENT;
         self.sure_for = if sure >= needed && sounds { self.sure_for + 1 } else { 0 };
         #[cfg(test)]
+        self.weigh(sure, sounds);
+        #[cfg(test)]
         if self.deaf {
             return false;
         }
@@ -504,6 +529,27 @@ impl Mind {
             self.armed = true;
         }
         false
+    }
+
+    /// Add a thought to the evidence of another song: how sure it is, and
+    /// whether anything sounded (silence is no evidence).
+    #[cfg(test)]
+    fn weigh(&mut self, sure: f32, sounds: bool) {
+        self.rose += EVERY;
+        if sounds {
+            let sure = sure.clamp(1e-6, 1.0 - 1e-6);
+            if self.evidence == 0.0 {
+                self.rose = 0;
+            }
+            self.evidence = (self.evidence + (sure / (1.0 - sure)).ln() - DRIFT).max(0.0);
+        }
+    }
+
+    /// How many seconds ago the song it has just told of began, by its
+    /// evidence of it.
+    #[cfg(test)]
+    pub fn began(&self) -> f32 {
+        self.rose as f32 / A_SECOND as f32 + BEFORE
     }
 
     /// How like the song so far the music is just now, 0..1: the
@@ -809,6 +855,35 @@ mod tests {
     /// How long the mind takes over a chunk (it is given one twice a
     /// second): printed, not checked.
     /// A mind that begins again answers as one that has heard nothing.
+    /// A song told began where the evidence of it last rose from nothing,
+    /// a little before that thought: however long the mind then took to
+    /// be sure, whatever it took for one before, and silence or none.
+    #[test]
+    fn a_song_began_where_the_evidence_of_it_rose() {
+        let mut mind = Mind::new();
+        let mut thoughts = |all: &[(f32, bool)]| {
+            for &(sure, sounds) in all {
+                mind.weigh(sure, sounds);
+            }
+            mind.began()
+        };
+        let near = |a: f32, b: f32| assert!((a - b).abs() < 1e-4, "{a} for {b}");
+        // (Nothing of it for a minute, then surer and surer for two seconds.)
+        thoughts(&[(0.002, true); 120]);
+        near(
+            thoughts(&[(0.4, true), (0.8, true), (0.9, true), (0.97, true), (0.98, true)]),
+            2.0 + BEFORE,
+        );
+        // (The middle of the song again: a doubt that comes to nothing, and
+        // then the next one, with a second of silence in it.)
+        thoughts(&[(0.002, true); 60]);
+        thoughts(&[(0.5, true), (0.01, true), (0.002, true)]);
+        near(
+            thoughts(&[(0.9, true), (0.9, false), (0.9, false), (0.97, true), (0.97, true)]),
+            2.0 + BEFORE,
+        );
+    }
+
     #[test]
     fn begun_again_it_is_as_new() {
         let looks: Vec<Look> = (0..3 * CHUNK)

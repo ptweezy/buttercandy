@@ -735,6 +735,28 @@ impl Grid {
         (self.said, self.said_for) = (said, ago);
     }
 
+    /// Take the pulse net's words on the music just heard as it says them
+    /// on hearing that again, begun again where a song began (`words`, one
+    /// every `apart` seconds, the last of just now): they take the place of
+    /// what it had said, wherever that is still weighed. Of what came before
+    /// the first of them it has said nothing.
+    #[cfg(test)]
+    pub fn advise_again(&mut self, words: &[Said], apart: f64) {
+        for i in 0..self.filled {
+            // (The word there was at the sample's moment: the last one said
+            // by then.)
+            let ago = (self.time - self.due + (i + 1) as f64 / RATE).max(0.0);
+            let back = (ago / apart - 1e-6).ceil().max(0.0) as usize;
+            let near = words.len().checked_sub(back + 1).map_or(0.0, |at| {
+                words[at].on_beat((back as f64 * apart - ago).max(0.0) as f32, self.period)
+            });
+            self.on_beat[(self.head + SPAN - 1 - i) % SPAN] = near;
+        }
+        if let Some(&said) = words.last() {
+            self.said = said;
+        }
+    }
+
     /// What the net's two words count for (a test may try others).
     fn words() -> (f32, f32) {
         #[cfg(test)]
@@ -2081,4 +2103,66 @@ impl super::analysis::Analysis {
     /// it has been shown (`Analysis::follow`), with what is `known` of a
     /// file heard through before.
     pub(super) fn follow_grid(&mut self, _known: &Option<super::survey::Known>, _dt: f32) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What the net says as the music plays, and what it says of the same
+    /// music on hearing it again, stand in the same places: a grid told the
+    /// second holds what one told it at the time would.
+    #[test]
+    fn what_the_net_says_on_hearing_again_takes_its_words_places() {
+        const HOP: f64 = 0.005;
+        const APART: f64 = 0.05;
+        // (Two words on the same music: of the song before, at 100 beats a
+        // minute, and of the one that began two thirds of a second ago, at
+        // 141 and off the other's beat.)
+        let word = |t: f64, bpm: f64, off: f64, sure: f32| Said {
+            tempo: bpm as f32,
+            tempo_sure: 0.5,
+            beat: (t * bpm / 60.0 + off).rem_euclid(1.0) as f32,
+            beat_sure: sure,
+            ..Said::default()
+        };
+        let (seconds, began) = (12.0, 11.35);
+        let play = |said_at: &dyn Fn(f64) -> Said| {
+            let (mut grid, mut said, mut said_for) = (Grid::new(), Said::default(), 0.0f32);
+            for hop in 1..=(seconds / HOP).round() as usize {
+                grid.advise_beat(said, said_for);
+                said_for += HOP as f32;
+                grid.update(&[0.0; 5], &[0.1; 5], &[0.0; 12], [0.0; 2], true, HOP as f32);
+                if hop % 10 == 0 {
+                    (said, said_for) = (said_at(hop as f64 * HOP), 0.0);
+                }
+            }
+            grid
+        };
+        let old = |t: f64| word(t, 100.0, 0.3, 0.8);
+        let new = |t: f64| word(t, 141.0, 0.0, 0.9);
+        let then = play(&|t| if t > began { new(t) } else { Said::default() });
+        let mut now = play(&old);
+        now.another_song();
+        assert_eq!(now.filled, SINCE);
+        let words: Vec<Said> = (1..=240)
+            .map(|look| look as f64 * APART)
+            .filter(|&t| t > began)
+            .map(new)
+            .collect();
+        now.advise_again(&words, APART);
+        assert_eq!(now.said, *words.last().unwrap());
+        let held = |grid: &Grid, back: usize| grid.on_beat[(grid.head + SPAN - 1 - back) % SPAN];
+        let mut on = 0;
+        for back in 0..SINCE {
+            // (At the time, a word is taken a hop after it is said: so much
+            // later does it stand there.)
+            let (want, got) = (held(&then, back), held(&now, back));
+            assert!((want - got).abs() < 0.1, "{back} samples back: {got}, not {want}");
+            on += (got > 0.5) as usize;
+        }
+        // (The beats since the song began are there, and nothing before it.)
+        assert!((10..40).contains(&on), "{on} samples near a beat");
+        assert!((70..SINCE).all(|back| held(&now, back) == 0.0));
+    }
 }
