@@ -1059,19 +1059,8 @@ impl Renderer {
         let dt = dt.clamp(0.0005, 0.05);
         let drawn = [self.slots[self.current].preset, self.slots[1 - self.current].preset];
         let both = self.transition.is_some();
-        for (i, driver) in self.drivers.iter_mut().enumerate() {
-            let shown = i == drawn[0] || (both && i == drawn[1]);
-            if let Some(driver) = driver
-                && (shown || driver.listens())
-            {
-                driver.update(analysis, dt);
-                // (Nothing was drawn, so what the preset's shader keeps has
-                // seen none of this: it starts afresh when it is drawn.)
-                if shown {
-                    driver.resend();
-                }
-            }
-        }
+        let shown = |preset| preset == drawn[0] || (both && preset == drawn[1]);
+        driver::hear_undrawn(&mut self.drivers, shown, analysis, dt);
     }
 
     /// The numbers the driver of the preset on screen (or being faded in)
