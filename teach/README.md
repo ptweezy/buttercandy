@@ -274,6 +274,17 @@ is taught on them.
 python teach/aam.py ~/buttercandy-teach/aam/annotations ~/buttercandy-teach/looks/aam
 ```
 
+Where the harmony is going is weighed by two tables rather than a net:
+how likely the chord is to change on the coming beat, and which chord is
+likely to come next in the key. `pull_tables.py` counts them from BTC's
+chords and Beat This!'s beats of the Free Music Archive's songs and the
+private collection's (less those held back) and writes
+`src/audio/pull_tables.rs`; it says at its top how a change is counted.
+
+```bash
+python teach/pull_tables.py --teach ~/buttercandy-teach
+```
+
 ## How the drum net is taught
 
 1. **The made-up kits are written out with their marks.** The project
