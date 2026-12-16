@@ -373,6 +373,12 @@ pub struct Mind {
     pub deaf: bool,
     #[cfg(test)]
     pub thoughts: usize,
+    /// (For a test: the looks it was shown, where asked for, and how many
+    /// times it has begun again.)
+    #[cfg(test)]
+    pub shown: Option<Vec<Look>>,
+    #[cfg(test)]
+    pub begun_again: usize,
 }
 
 impl Mind {
@@ -405,6 +411,10 @@ impl Mind {
             deaf: false,
             #[cfg(test)]
             thoughts: 0,
+            #[cfg(test)]
+            shown: None,
+            #[cfg(test)]
+            begun_again: 0,
         }
     }
 
@@ -425,6 +435,10 @@ impl Mind {
         self.memory.fill(0.0);
         self.answers = [0.0; ANSWERS];
         (self.armed, self.told, self.sure_for) = (true, f32::MAX, 0);
+        #[cfg(test)]
+        {
+            self.begun_again += 1;
+        }
     }
 
     /// A song has been told of by other means (the grid's: the first
@@ -439,6 +453,10 @@ impl Mind {
     /// this is whether another song has begun: the mind is sure of one,
     /// and has not said so of this one already.
     pub fn see(&mut self, look: &Look) -> bool {
+        #[cfg(test)]
+        if let Some(shown) = &mut self.shown {
+            shown.push(*look);
+        }
         self.looks[self.seen % CHUNK] = *look;
         let made = self.same.hear(look);
         let length = made.iter().map(|x| x * x).sum::<f32>().sqrt().max(1e-12);

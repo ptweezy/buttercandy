@@ -10,6 +10,8 @@ pub mod arc;
 pub mod band;
 #[cfg(test)]
 mod changes;
+#[cfg(test)]
+mod cues;
 pub mod demo;
 pub mod drums;
 pub mod ear;

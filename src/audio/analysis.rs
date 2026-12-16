@@ -2718,6 +2718,44 @@ impl Analysis {
     }
 }
 
+/// The hearing gate: what the mind is shown of each look. Before the
+/// first sound, and through a silence of `FORGET` or more, it is shown
+/// nothing; as a silence reaches that, it begins again. The analyzer shows
+/// the mind its looks through these same steps, and the mind's lessons
+/// are to be written through this, so that it is taught on what it is
+/// shown (`the_mind_is_shown_what_the_gate_lets_through`). (For now only
+/// the measures and the lessons use it.)
+#[cfg(test)]
+pub struct Gate {
+    hushed: f32,
+}
+
+#[cfg(test)]
+impl Gate {
+    pub fn new() -> Self {
+        Self { hushed: FORGET }
+    }
+
+    /// Whether the mind begins again before `look`, and whether it is
+    /// shown it.
+    pub fn pass(&mut self, look: &looks::Look) -> (bool, bool) {
+        let was = self.hushed;
+        self.hushed = if look[..looks::BANDS].iter().sum::<f32>() > SOUND {
+            0.0
+        } else {
+            (was + 1.0 / looks::A_SECOND as f32).min(FORGET)
+        };
+        (self.hushed >= FORGET && was < FORGET, self.hushed < FORGET)
+    }
+}
+
+#[cfg(test)]
+impl Default for Gate {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -4022,6 +4060,49 @@ pub(crate) mod tests {
         assert_eq!(a.mind().unwrap().answers, nothing);
         feed(&tap, &mut a, 6.0, |t| song(t, 141.0, 311.0, 1.0));
         assert_ne!(a.mind().unwrap().answers, nothing);
+    }
+
+    #[test]
+    fn the_mind_is_shown_what_the_gate_lets_through() {
+        // Silence first, a song, a silence heard through, the song again,
+        // a silence too long to hear through, another song: the looks the
+        // mind was shown are those the gate lets through, look for look,
+        // and it began again where the gate says.
+        let tap = Tap::new();
+        let mut a = Analysis::new().mindful();
+        a.looks = Some(Vec::new());
+        if let Some(mind) = &mut a.mind {
+            mind.shown = Some(Vec::new());
+        }
+        feed(&tap, &mut a, 3.0, |_| 0.0);
+        feed(&tap, &mut a, 6.0, |t| song(t, 100.0, 220.0, 0.0));
+        feed(&tap, &mut a, 5.0, |_| 0.0);
+        feed(&tap, &mut a, 4.0, |t| song(t + 6.0, 100.0, 220.0, 0.0));
+        feed(&tap, &mut a, 21.0, |_| 0.0);
+        feed(&tap, &mut a, 6.0, |t| song(t, 141.0, 311.0, 1.0));
+        let looks = a.looks.take().expect("looks kept");
+        let mind = a.mind.as_mut().expect("a mind");
+        let (mut gate, mut shown, mut again) = (Gate::new(), Vec::new(), 0);
+        for look in &looks {
+            let (begins_again, through) = gate.pass(look);
+            again += begins_again as usize;
+            if through {
+                shown.push(*look);
+            }
+        }
+        assert_eq!((again, mind.begun_again), (1, 1));
+        let seen = mind.shown.take().expect("what it was shown");
+        assert!(
+            looks.len() - shown.len() >= 3 * 20,
+            "{} of {} shown",
+            shown.len(),
+            looks.len()
+        );
+        assert_eq!(shown.len(), seen.len());
+        assert!(
+            shown == seen,
+            "the mind was shown other looks than the gate lets through"
+        );
     }
 
     #[test]
