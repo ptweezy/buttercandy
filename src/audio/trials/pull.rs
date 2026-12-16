@@ -869,6 +869,7 @@ fn real_pull() {
         100.0 * told_back
     );
     for (name, value) in [
+        ("songs", songs.len() as f64),
         ("chord right", 100.0 * right),
         ("change F", change_f),
         ("changes a minute", all_told as f64 / minutes),
@@ -1598,6 +1599,7 @@ fn rwc_keys() {
         let audio = player::decode(&song.audio, RATE).unwrap_or_else(|e| panic!("{}: {e}", song.name));
         follow_keys(&audio, &song.keys, SETTLED, "rwc", &song.name)
     });
+    scores::row("real_keys", "rwc-p", "songs", heard.len() as f64);
     for which in WHICH {
         if let Which::BySong = which {
             println!("-- new --");
@@ -1682,6 +1684,7 @@ fn aam_keys() {
         )
     });
     let minutes: f64 = heard.iter().map(|h| h.0).sum();
+    scores::row("real_keys", "aam", "songs", heard.len() as f64);
     for which in WHICH {
         if let Which::BySong = which {
             println!("-- new --");
@@ -1853,6 +1856,10 @@ fn keys_across_songs() {
             share(1),
             share(2)
         );
+        if let Which::Shown = which {
+            let streams = format!("{name}: streams");
+            scores::row("keys_across_songs", "rwc-p", &streams, of.len() as f64);
+        }
         let after = match which {
             Which::Shown => format!("{name}: "),
             Which::BySong => format!("{name}, song by song: "),
