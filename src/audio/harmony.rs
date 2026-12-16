@@ -77,8 +77,8 @@ const MINOR: [f32; 12] = [6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 
 /// key followed through all the music as it always was. Off until the
 /// presets that read the key have been looked at with the other.
 const KEYS_BY_SONG: bool = false;
-/// How sure of a song's key the app has to be for it to be the key a
-/// change is told from when the next song begins.
+/// How sure of a song's key the app has to be for it to be known: the key
+/// a change is told from, within the song and when the next one begins.
 const KNOWN: f32 = 0.3;
 /// After a song that began with no silence before it, how long the harmony
 /// net's word on the key takes to count in full (seconds): it hears the
@@ -161,11 +161,12 @@ pub struct Harmony {
 
 /// A key followed through the music: the chroma over the last half minute
 /// or so, each key's fit to it, a rival key with how long it has fit better
-/// than the one told and since when (by the harmony's clock), and the key
-/// told with how sure.
+/// than the one told and since when (by the harmony's clock), the key told
+/// with how sure, and whether one has been known since the track began.
 struct KeyTrack {
     key: Chord,
     sure: f32,
+    known: bool,
     long: [f32; 12],
     keys: [f32; 24],
     rival: (usize, f32),
@@ -173,8 +174,8 @@ struct KeyTrack {
 }
 
 /// A change of key told: the key before it, when (by the harmony's clock)
-/// the new key began to lead, and whether it is the first key told since
-/// the track began (no key was sure).
+/// the new key began to lead, and whether it is the track's first (no key
+/// had been known since it began).
 struct KeyChange {
     before: Chord,
     began: f32,
@@ -412,6 +413,7 @@ impl KeyTrack {
         Self {
             key: Chord::default(),
             sure: 0.0,
+            known: false,
             long: [0.0; 12],
             keys: [0.0; 24],
             rival: (0, 0.0),
@@ -422,7 +424,7 @@ impl KeyTrack {
     /// As if no music had been heard: the key told stays, unsure, until
     /// another is.
     fn begin_again(&mut self) {
-        self.sure = 0.0;
+        (self.sure, self.known) = (0.0, false);
         self.long = [0.0; 12];
         self.keys = [0.0; 24];
         self.rival = (0, 0.0);
@@ -467,13 +469,14 @@ impl KeyTrack {
                 }
                 self.rival.1 += dt * tuned;
                 // A new key has to hold for a while: a passing chord is not a
-                // modulation. (Straight away, the first time.)
-                let first = self.sure < 0.05;
-                if self.rival.1 > 3.0 || first {
+                // modulation. (Straight away, the first time, and where the
+                // music has left the key told so far behind that nothing is
+                // sure of it.)
+                if self.rival.1 > 3.0 || self.sure < 0.05 {
                     change = Some(KeyChange {
                         before: self.key,
-                        began: if first { clock } else { self.rival_from },
-                        first,
+                        began: self.rival_from,
+                        first: !self.known,
                     });
                     self.key = Chord::of(best);
                     self.rival.1 = 0.0;
@@ -483,6 +486,7 @@ impl KeyTrack {
             }
             let clear = smoothstep(0.5, 0.85, self.keys[self.key.index()]) * smoothstep(0.02, 0.1, mean);
             self.sure += (clear - self.sure) * (1.0 - (-dt / 2.0).exp());
+            self.known |= self.sure >= KNOWN;
         }
         change
     }
