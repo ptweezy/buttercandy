@@ -29,6 +29,7 @@
 //! half of each, as in real.rs, and the held voices.
 
 use std::collections::HashSet;
+use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 
 use super::{Analysis, RATE, band, each, player, real};
@@ -877,8 +878,17 @@ fn state_of_songs() {
         );
         return;
     }
+    // (These are the most songs of any measure: one that the analyzer falls
+    // over on is named, and does not take the others with it.)
+    let fell = std::sync::atomic::AtomicUsize::new(0);
     let of = each(&songs, |(_, path)| {
-        player::decode(path, RATE).ok().map(|audio| misheard(&c, audio))
+        let audio = player::decode(path, RATE).ok()?;
+        let heard = std::panic::catch_unwind(AssertUnwindSafe(|| misheard(&c, audio)));
+        if heard.is_err() {
+            println!("the analyzer fell over on {}", path.display());
+            fell.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        heard.ok()
     });
     let read = |rap: bool| -> Vec<[f64; 3]> {
         songs
@@ -890,6 +900,8 @@ fn state_of_songs() {
     };
     line("fma kept out, no rap", &read(false));
     line("fma hip-hop and rap", &read(true));
+    let fell = fell.into_inner();
+    assert!(fell == 0, "the analyzer fell over on {fell} songs");
 }
 
 /// The songs of the Free Music Archive that taught nothing (those fetched,
