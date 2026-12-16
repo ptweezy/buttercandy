@@ -4000,19 +4000,23 @@ pub(crate) mod tests {
         assert_eq!(a.form.songs, 1.0);
         feed(&tap, &mut a, 13.5, |t| song(t + 0.5, 100.0, 220.0, 0.0));
         // A few seconds of silence may be a pause: the mind hears which.
+        // (What follows any silence is heard afresh, all the same.)
         feed(&tap, &mut a, 3.0, |_| 0.0);
         feed(&tap, &mut a, 14.0, |t| song(t + 14.0, 100.0, 220.0, 0.0));
         assert_eq!(a.form.songs, 1.0);
+        assert_eq!(a.grid.silences(), 2);
         // Music that goes on at another tempo, with other notes and
         // another sound, is still told of.
         feed(&tap, &mut a, 10.0, |t| song(t, 141.0, 311.0, 1.0));
         assert_eq!(a.form.songs, 2.0);
+        assert_eq!(a.grid.silences(), 2);
         // After a silence too long to be heard through, a song begins
         // with the first sound.
         feed(&tap, &mut a, 21.0, |_| 0.0);
         assert!(a.grid.expects());
         feed(&tap, &mut a, 0.5, |t| song(t, 100.0, 220.0, 0.0));
         assert_eq!(a.form.songs, 3.0);
+        assert_eq!(a.grid.silences(), 3);
         assert!(a.form.song_age < 0.6, "told {} s ago", a.form.song_age);
         // And so it does on the word of whoever plays the music.
         feed(&tap, &mut a, 14.0, |t| song(t + 0.5, 100.0, 220.0, 0.0));

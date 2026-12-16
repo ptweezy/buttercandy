@@ -47,13 +47,15 @@
 //!
 //! - `BUTTERCANDY_KINDS=plays-on,cut` hears those ways alone.
 //! - `BUTTERCANDY_TELL` has the test tell of the changes, where it knows
-//!   them (see `Tell`): `truth+<s>`, `fresh+<s>`, `fresh` or `fresh-<s>`.
+//!   them (see `Tell`): `truth+<s>`, `fresh+<s>`, `fresh`, `fresh-<s>` or
+//!   `fresh@<file>`.
 //! - `BUTTERCANDY_DUMP=<dir>` writes what each stream was heard by, for
 //!   sums done outside the test (see `dumped`).
 //! - `BUTTERCANDY_EACH` prints a line for each stream.
 //! - `BUTTERCANDY_FPS=<rate>` hears as a display of that rate would, a
 //!   frame at a time (unset, a hundredth of a second at a time).
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use super::analysis::Analysis;
@@ -407,6 +409,31 @@ enum Tell {
     /// change, the count of one that has heard the new song from the change
     /// (`fresh-<s>`: from `s` seconds before the tell).
     FreshWhenHeard(Option<f64>),
+    /// `fresh@<file>`: as `fresh`, but heard afresh from where the file
+    /// says the song began, for each stream and tell (`STARTS`); none
+    /// where it says `none`, or where the pulse net began again after a
+    /// silence from a second before that on (it has heard the new song
+    /// from its first sound).
+    FreshFrom,
+}
+
+/// Where a song told is to be heard afresh from (`fresh@<file>`), by
+/// stream: each tell, and the start or none. A line a tell: the stream's
+/// name, the tell (seconds), and the start or `none`.
+static STARTS: std::sync::OnceLock<HashMap<String, Vec<(f64, Option<f64>)>>> = std::sync::OnceLock::new();
+
+fn starts(text: &str) -> HashMap<String, Vec<(f64, Option<f64>)>> {
+    let mut out: HashMap<String, Vec<(f64, Option<f64>)>> = HashMap::new();
+    for line in text.lines().filter(|l| !l.trim().is_empty()) {
+        let words: Vec<&str> = line.split('\t').collect();
+        let number = |w: &str| w.parse::<f64>().unwrap_or_else(|_| panic!("a start: {line}"));
+        assert!(words.len() == 3, "a start: {line}");
+        let start = (words[2] != "none").then(|| number(words[2]));
+        out.entry(words[0].to_string())
+            .or_default()
+            .push((number(words[1]), start));
+    }
+    out
 }
 
 impl Tell {
@@ -417,6 +444,11 @@ impl Tell {
                     .unwrap_or_else(|_| panic!("BUTTERCANDY_TELL={asked}: how many seconds?"))
             })
         };
+        if let Some(path) = asked.strip_prefix("fresh@") {
+            let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{path}: {e}"));
+            let _ = STARTS.set(starts(&text));
+            return Tell::FreshFrom;
+        }
         match asked {
             "" => Tell::Ear,
             "fresh" => Tell::FreshWhenHeard(None),
@@ -424,13 +456,15 @@ impl Tell {
                 .map(Tell::Truth)
                 .or_else(|| seconds("fresh+").map(Tell::Fresh))
                 .or_else(|| seconds("fresh-").map(|s| Tell::FreshWhenHeard(Some(s))))
-                .unwrap_or_else(|| panic!("BUTTERCANDY_TELL={asked}: truth+<s>, fresh+<s>, fresh or fresh-<s>")),
+                .unwrap_or_else(|| {
+                    panic!("BUTTERCANDY_TELL={asked}: truth+<s>, fresh+<s>, fresh, fresh-<s> or fresh@<file>")
+                }),
         }
     }
 
     /// Whether the analyzer tells of songs itself, as the app's does.
     fn by_ear(self) -> bool {
-        matches!(self, Tell::Ear | Tell::FreshWhenHeard(_))
+        matches!(self, Tell::Ear | Tell::FreshWhenHeard(_) | Tell::FreshFrom)
     }
 }
 
@@ -451,6 +485,9 @@ struct Hearing {
     thoughts: Vec<(f64, f32)>,
     /// What it heard by, where that is kept.
     looks: Vec<Look>,
+    /// Where the music sounded again after a silence that the grid hears
+    /// afresh after (and the pulse net with it).
+    restarts: Vec<f64>,
 }
 
 /// Hear `audio` as the app would, a hundredth of a second at a time (or a
@@ -476,6 +513,7 @@ fn hear(audio: &[f32], by_ear: bool, told: &[(f64, f64)], keep_looks: bool) -> H
     }
     let mut out = Hearing::default();
     let (mut songs, mut count, mut thoughts) = (a.form.songs, a.grid.beats(), 0);
+    let mut silences = a.grid.silences();
     let mut to_tell = told.iter().peekable();
     let fps = std::env::var("BUTTERCANDY_FPS").ok().and_then(|r| r.parse().ok());
     let mut played = 0;
@@ -483,6 +521,10 @@ fn hear(audio: &[f32], by_ear: bool, told: &[(f64, f64)], keep_looks: bool) -> H
         tap.push_interleaved(&audio[played * 2..until * 2], 2);
         played = until;
         a.update(Some(&tap), dt);
+        if a.grid.silences() != silences {
+            silences = a.grid.silences();
+            out.restarts.push(t);
+        }
         if a.form.songs > songs {
             songs = a.form.songs;
             out.tells.push((t, t - a.form.song_for as f64));
@@ -650,7 +692,7 @@ struct New {
 /// What came of hearing a stream, the song `pieces[0]` heard first and
 /// `pieces[1]` after it, with songs told as `tell` says; and what it was
 /// heard by written to `dump` (the folder, and the stream's name).
-fn came(heard: &Heard, how: How, pieces: [&Piece; 2], tell: Tell, dump: Option<(&Path, &str)>) -> Came {
+fn came(heard: &Heard, how: How, pieces: [&Piece; 2], tell: Tell, stream: &str, dump: Option<&Path>) -> Came {
     let audio = &heard.audio;
     let told: Vec<(f64, f64)> = match tell {
         Tell::Truth(s) => heard.changes.iter().map(|&at| (at + s, at)).collect(),
@@ -672,6 +714,23 @@ fn came(heard: &Heard, how: How, pieces: [&Piece; 2], tell: Tell, dump: Option<(
                 tell.1 = back.map_or(change.min(tell.0), |back| (tell.0 - back).max(0.0));
                 (tell.1, tell.0)
             }),
+        Tell::FreshFrom => {
+            let tell = hearing
+                .tells
+                .iter_mut()
+                .find(|tell| tell.0 >= change - EARLY && tell.0 < change + WITHIN)?;
+            let start = STARTS
+                .get()?
+                .get(stream)?
+                .iter()
+                .find(|(at, _)| (at - tell.0).abs() < 0.02)?
+                .1?;
+            if hearing.restarts.iter().any(|&r| r >= start - 1.0 && r <= tell.0) {
+                return None;
+            }
+            tell.1 = start;
+            Some((start, tell.0))
+        }
         _ => None,
     });
     if let Some((from, at)) = afresh {
@@ -679,8 +738,8 @@ fn came(heard: &Heard, how: How, pieces: [&Piece; 2], tell: Tell, dump: Option<(
         let other = hear(cut(audio, start, audio.len() / 2), false, &[], false);
         hearing = spliced(hearing, other, seconds(start), at);
     }
-    if let Some((dir, name)) = dump {
-        dumped(dir, name, heard, how, &hearing);
+    if let Some(dir) = dump {
+        dumped(dir, stream, heard, how, &hearing);
     }
     let counted = &hearing.beats;
     let beats = match (heard.changes.first(), heard.shift.first()) {
@@ -953,8 +1012,14 @@ fn song_changes() {
                 _ => read(next),
             };
             let stream = format!("{name}-{}-{i:03}", how.name().replace(' ', "-"));
-            let dump = dump.as_deref().map(|dir| (dir, stream.as_str()));
-            came(&heard(how, &a, &b), how, [&pieces[i], &pieces[next]], tell, dump)
+            came(
+                &heard(how, &a, &b),
+                how,
+                [&pieces[i], &pieces[next]],
+                tell,
+                &stream,
+                dump.as_deref(),
+            )
         });
         let mut results: Vec<Option<Came>> = results.into_iter().map(Some).collect();
         for &how in &hows {
@@ -1300,8 +1365,11 @@ fn the_test_tells_of_songs_as_asked() {
     assert_eq!(Tell::asked("fresh+0"), Tell::Fresh(0.0));
     assert_eq!(Tell::asked("fresh"), Tell::FreshWhenHeard(None));
     assert_eq!(Tell::asked("fresh-0.75"), Tell::FreshWhenHeard(Some(0.75)));
-    assert!(Tell::Ear.by_ear() && Tell::FreshWhenHeard(None).by_ear());
+    assert!(Tell::Ear.by_ear() && Tell::FreshWhenHeard(None).by_ear() && Tell::FreshFrom.by_ear());
     assert!(!Tell::Truth(0.0).by_ear() && !Tell::Fresh(0.0).by_ear());
+    let given = starts("rwc-p-cut-001\t63.5\t61.25\nrwc-p-cut-001\t90\tnone\n\nballroom-cut-002\t31.0\t29.5\n");
+    assert_eq!(given["rwc-p-cut-001"], vec![(63.5, Some(61.25)), (90.0, None)]);
+    assert_eq!(given["ballroom-cut-002"], vec![(31.0, Some(29.5))]);
 }
 
 fn still(t: f64, beats: f64) -> judge::Frame {

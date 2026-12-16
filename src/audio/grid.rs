@@ -596,10 +596,13 @@ pub struct Grid {
     own: bool,
     /// When the last song was told, by the grid's own time.
     told_at: f64,
-    /// How many times the grid has begun again, and when each song was
-    /// told.
+    /// How many times the grid has begun again, how many of those were
+    /// after a silence that the pulse net hears afresh after too, and when
+    /// each song was told.
     #[cfg(test)]
     begun: u32,
+    #[cfg(test)]
+    silences: u32,
     #[cfg(test)]
     pub song_log: Vec<f64>,
     /// How loud each band was at each sample; and the firmest the clock's
@@ -847,6 +850,8 @@ impl Grid {
             #[cfg(test)]
             begun: 0,
             #[cfg(test)]
+            silences: 0,
+            #[cfg(test)]
             song_log: Vec::new(),
             levels: vec![[0.0; 5]; SPAN],
             level: [0.0; 5],
@@ -1034,6 +1039,10 @@ impl Grid {
                 // of, the net hears afresh too, and its beat is shown until
                 // the grid has hold again.)
                 self.after_silence = !self.same;
+                #[cfg(test)]
+                {
+                    self.silences += self.after_silence as u32;
+                }
                 if self.lead.2 && !self.same {
                     self.let_go();
                 }
@@ -1315,6 +1324,13 @@ impl Grid {
     #[cfg(test)]
     pub fn begun(&self) -> u32 {
         self.begun
+    }
+
+    /// How many times the music has sounded again after a silence that
+    /// what follows is heard afresh after (`after_a_silence`).
+    #[cfg(test)]
+    pub fn silences(&self) -> u32 {
+        self.silences
     }
 
     /// How many songs have begun in the grid's hearing: the first sound
