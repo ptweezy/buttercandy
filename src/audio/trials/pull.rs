@@ -24,14 +24,16 @@
 //! `BUTTERCANDY_EACH` set prints every recording's own line,
 //! `BUTTERCANDY_TELLINGS` names a folder `real_keys` writes every chord and
 //! key told to (`Tellings`), and `BUTTERCANDY_AAM` names AAM's folder
-//! (`~/buttercandy-teach/aam` if not given). `BUTTERCANDY_CHORDS_AFRESH=1` has the harmony net begin again
-//! after a silence (pull.rs), and `BUTTERCANDY_KEYS_BY_SONG=1` shows the
-//! key heard song by song (harmony.rs).
+//! (`~/buttercandy-teach/aam` if not given). `BUTTERCANDY_CAPTURE` hears it
+//! all through that capture condition (capture.rs). `BUTTERCANDY_CHORDS_AFRESH=1`
+//! has the harmony net begin again after a silence (pull.rs), and
+//! `BUTTERCANDY_KEYS_BY_SONG=1` shows the key heard song by song (harmony.rs).
 
 use std::path::PathBuf;
 
 use crate::audio::analysis::Analysis;
 use crate::audio::band::{self, RATE, Track};
+use crate::audio::capture;
 use crate::audio::changes::{self, How};
 use crate::audio::harmony::Chord;
 use crate::audio::judge::{self, Score};
@@ -193,10 +195,16 @@ fn wanted(set: &str) -> bool {
 
 /// Hears `audio` (48 kHz stereo) as the app hears music from elsewhere, a
 /// hundredth of a second at a time; after each, `each` is shown the
-/// analyzer and how far into the music it is (seconds).
+/// analyzer and how far into the music it is (seconds). Through the capture
+/// condition `BUTTERCANDY_CAPTURE` names, if it names one: then as far as the
+/// analyzer has been given the music.
 fn hear(audio: &[f32], mut each: impl FnMut(&Analysis, f64)) {
-    let tap = Tap::new();
     let mut a = Analysis::new().mindful();
+    if let Some(c) = capture::from_env() {
+        capture::hand_over(&c, audio, RATE, &mut a, 100.0, |a, t| each(a, t));
+        return;
+    }
+    let tap = Tap::new();
     for (n, chunk) in audio.chunks(2 * RATE as usize / 100).enumerate() {
         tap.push_interleaved(chunk, 2);
         a.update(Some(&tap), 0.01);
@@ -886,13 +894,15 @@ fn real_pull() {
 }
 
 /// What is told of the harmony's pull through a song (seconds): the tension
-/// every hundredth of a second; each time it came home (dated back, and
+/// every hundredth of a second (when, and how much), and the analyzer's clock
+/// at each; each time it came home (dated back, and
 /// when it was told); each chord settled (dated back) and how unexpected it
 /// was; and each beat of the app's (when, the forecast a quarter into it,
 /// its changes a bar, and how many beats make eight bars).
 #[derive(Default)]
 struct Pulled {
-    tension: Vec<f32>,
+    tension: Vec<(f64, f32)>,
+    clock: Vec<f64>,
     homes: Vec<(f64, f64)>,
     settled: Vec<(f64, f32)>,
     beats: Vec<(f64, f32, f32, usize)>,
@@ -909,7 +919,8 @@ impl Pulled {
         let (pull, harmony) = (&a.pull, &a.chords);
         // (The analyzer's clock runs beside the music's.)
         let dated = |at: f64| t - (a.time - at);
-        self.tension.push(pull.tension);
+        self.tension.push((t, pull.tension));
+        self.clock.push(a.time);
         if pull.homes != self.home_count {
             let at = dated(pull.home_at);
             self.homes.push((at, t));
@@ -991,21 +1002,23 @@ fn told_lines(song: &Song, told: &Pulled, marks: &[(f64, Chord)], expected: &[(f
     for (at, weight) in homes(marks, &song.keys) {
         let _ = writeln!(text, "h\t{at:.2}\t{weight:.1}");
     }
-    let truth = marked_tension(song, told.tension.len());
-    for (i, (tension, marked)) in told.tension.iter().zip(truth).enumerate().skip(9).step_by(10) {
+    let truth = marked_tension(song, &told.tension);
+    for ((t, tension), marked) in told.tension.iter().zip(truth).skip(9).step_by(10) {
         let marked = marked.map_or("-".to_string(), |m| format!("{m:.4}"));
-        let _ = writeln!(text, "X\t{:.2}\t{tension:.4}\t{marked}", (i + 1) as f64 * 0.01);
+        let _ = writeln!(text, "X\t{t:.2}\t{tension:.4}\t{marked}");
     }
     keep_tellings("pull", &song.name, &text);
 }
 
 /// The tension of a song's marked chords through the app's own formula, as
-/// the app eases it, every hundredth of a second: nothing where no major or
-/// minor chord is marked.
-fn marked_tension(song: &Song, moments: usize) -> Vec<Option<f32>> {
+/// the app eases it, worked out every hundredth of a second: what it is at
+/// each of the moments something was `told` at (in order), or nothing where
+/// no major or minor chord is marked.
+fn marked_tension(song: &Song, told: &[(f64, f32)]) -> Vec<Option<f32>> {
+    let place = |t: f64| ((t * 100.0).round() as usize).max(1) - 1;
     let mut tension = Tension::default();
     let mut i = 0;
-    (0..moments)
+    let marked: Vec<Option<f32>> = (0..told.last().map_or(0, |m| place(m.0) + 1))
         .map(|n| {
             let t = (n + 1) as f64 * 0.01;
             while i + 1 < song.chords.len() && song.chords[i + 1].0 <= t {
@@ -1028,7 +1041,8 @@ fn marked_tension(song: &Song, moments: usize) -> Vec<Option<f32>> {
             tension.hear(felt, 1.0, 1.0, 0.01);
             Some(tension.told)
         })
-        .collect()
+        .collect();
+    told.iter().map(|m| marked[place(m.0)]).collect()
 }
 
 /// Pearson's correlation of pairs of numbers.
@@ -1099,18 +1113,21 @@ fn pulled_lines(songs: &[Song], pulled: &[&Pulled], minutes: f64) {
     let mut falls = Vec::new();
     let mut jolts = Vec::new();
     for ((song, told), marks) in songs.iter().zip(pulled).zip(&marks) {
-        let truth = marked_tension(song, told.tension.len());
+        let truth = marked_tension(song, &told.tension);
         let both: Vec<(f64, f64)> = told
             .tension
             .iter()
             .zip(&truth)
-            .filter_map(|(&a, b)| Some((a as f64, (*b)? as f64)))
+            .filter_map(|(a, b)| Some((a.1 as f64, (*b)? as f64)))
             .collect();
         alike.push(together(&both));
         let over = |from: f64, to: f64| {
-            let place = |t: f64| ((t * 100.0).round().max(0.0) as usize).min(told.tension.len());
+            let place = |t: f64| {
+                let t = (t * 100.0).round() / 100.0 + 0.005;
+                told.tension.partition_point(|m| m.0 < t)
+            };
             let span = &told.tension[place(from)..place(to)];
-            span.iter().map(|&x| x as f64).sum::<f64>() / span.len().max(1) as f64
+            span.iter().map(|x| x.1 as f64).sum::<f64>() / span.len().max(1) as f64
         };
         let drops: Vec<f64> = homes(marks, &song.keys)
             .iter()
@@ -1123,7 +1140,14 @@ fn pulled_lines(songs: &[Song], pulled: &[&Pulled], minutes: f64) {
         if !drops.is_empty() {
             falls.push(mean(&drops));
         }
-        jolts.extend(told.tension.windows(2).map(|w| (w[1] - w[0]).abs() as f64));
+        // (How much it changes in a hundredth of a second of what the
+        // analyzer heard: a microphone's sound comes in uneven steps.)
+        let moves = told.tension.windows(2).zip(told.clock.windows(2));
+        jolts.extend(
+            moves
+                .filter(|(_, c)| c[1] - c[0] > 1e-6)
+                .map(|(w, c)| (w[1].1 - w[0].1).abs() as f64 * 0.01 / (c[1] - c[0])),
+        );
     }
     // (The songs drawn again and again, always the same way.)
     let mut random = crate::audio::band::Rng(0x2545_f491);
