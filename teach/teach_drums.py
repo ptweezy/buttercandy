@@ -374,7 +374,7 @@ def written(net: nn.Sequential, mean: torch.Tensor, dev: torch.Tensor) -> bytes:
     return out
 
 
-def main() -> None:
+def options() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--made-up", help="folder of the made-up pieces' .frames and .marks")
     ap.add_argument("--egmd", nargs=2, metavar=("SET", "FRAMES"), help="E-GMD, and its .frames")
@@ -398,8 +398,11 @@ def main() -> None:
     ap.add_argument("--rounds", type=int, default=8, help="times through the looks")
     ap.add_argument("--batch", type=int, default=4096)
     ap.add_argument("--seed", default="1", help="one, or several with commas between: a net is taught with each")
-    args = ap.parse_args()
+    return ap
 
+
+def lessons(args: argparse.Namespace) -> tuple[tuple[torch.Tensor, torch.Tensor, torch.Tensor], list[Pieces]]:
+    """The looks to teach on, laid out, and the pieces kept back to check on."""
     pieces, held = Pieces(), Pieces()
     if args.made_up:
         made_up(pieces, held, os.path.expanduser(args.made_up))
@@ -422,8 +425,13 @@ def main() -> None:
             k = [len(f) for f, k in zip(checked[1].frames, checked[1].kind) if k == kind]
             print(f"{kind}: {len(k)} kept back, {sum(k) * PACE / 3600:.1f} hours")
     laid = pieces.laid_out({"made up": args.made_up_times})
-    pieces.frames.clear()
     print(f"{len(laid[2])} looks; kicks {', snares '.join(str((laid[1][:, c] == YES).sum().item()) for c in range(2))}, hats {(laid[1][:, 2] == YES).sum().item()}", flush=True)
+    return laid, checked
+
+
+def main() -> None:
+    args = options().parse_args()
+    laid, checked = lessons(args)
     for seed in args.seed.split(","):
         teach(args, int(seed), *laid, checked, args.out.replace("{seed}", seed))
 
