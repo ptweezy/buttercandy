@@ -888,17 +888,7 @@ fn starts_by_kind() {
     });
     let demo = crate::audio::ahead::tests::demo_audio(None, FRESH);
     let demo_told = [real::told(&demo), real::told(&behind(&demo))];
-    let beat = 60.0 / DEMO_BPM;
-    let demo_truth = Truth {
-        seconds: FRESH,
-        beats: (0..).map(|k| k as f64 * beat).take_while(|&t| t < FRESH).collect(),
-        downbeats: (0..)
-            .map(|k| k as f64 * 4.0 * beat)
-            .take_while(|&t| t < FRESH)
-            .collect(),
-        meter: 4,
-        ..Truth::default()
-    };
+    let demo_truth = demo_marks(FRESH);
 
     let truth_of = |(_, beats, firsts, meter, told): &Marked| Truth {
         seconds: told.len() as f64 * PACE,
@@ -1247,6 +1237,82 @@ fn starts_by_kind() {
     println!(
         "checks against known_beats as it plays (chosen half): excerpt 72.5 F, 40.3% bars; from 0 77.5 F, 59.1% bars"
     );
+}
+
+/// The demo's marks: its beats fall from its first sample, in bars of four.
+fn demo_marks(seconds: f64) -> Truth {
+    let beat = 60.0 / DEMO_BPM;
+    let every = |step: f64| (0..).map(|k| k as f64 * step).take_while(|&t| t < seconds).collect();
+    Truth {
+        seconds,
+        beats: every(beat),
+        downbeats: every(4.0 * beat),
+        meter: 4,
+        ..Truth::default()
+    }
+}
+
+/// The silences the demo is heard behind (`demo_starts`), in seconds: none,
+/// and from a little over the second that begins everything again.
+const SILENCES: [f64; 7] = [0.0, 1.2, 1.5, 2.0, 3.0, 5.0, 10.0];
+
+/// The demo's first 20 s, heard afresh from its first sample and behind
+/// silences of several lengths. It begins without drums, the grid takes
+/// hold of it at half its tempo or so, and the drums put it right once
+/// they come in (7.7 s): whatever steadies the count must not make that
+/// later. For each: the beats and bars of the first ten seconds, when the
+/// grid took hold, when its beats and bars settled, and beat by beat what
+/// was right and at what level the count ran.
+#[test]
+#[ignore]
+fn demo_starts() {
+    let demo = crate::audio::ahead::tests::demo_audio(None, FRESH);
+    let truth = demo_marks(FRESH);
+    println!("silence | beats F, bars right in 10 s | hold from | beats settle | bars settle | at 124 for good from");
+    let rows = real::each(&SILENCES, |&gap| {
+        let mut heard = vec![0.0; 2 * (gap * band::RATE as f64) as usize];
+        heard.extend_from_slice(&demo);
+        let r = replay(&real::told(&heard), (gap / PACE).round() as usize);
+        let s = start(&truth, &r, None);
+        let (marked, right) = s.bars.iter().fold((0, 0), |(m, r), b| (m + b[0], r + b[1]));
+        let near = |a: &At| (a.frame.tempo as f64 / DEMO_BPM).log2().abs() < 0.06;
+        let good =
+            r.at.iter()
+                .rposition(|a| !near(a))
+                .map_or(0.0, |i| (i + 1) as f64 * PACE);
+        let secs = |t: Option<f64>| t.map_or("-".to_string(), |t| format!("{t:.2} s"));
+        let heard = counted(&r.at);
+        let (hit, _) = matched(&truth.beats, &heard);
+        let frames: Vec<Frame> = r.at.iter().map(|a| a.frame).collect();
+        let (mut beats, mut levels) = (String::new(), String::new());
+        for (k, &t) in truth.beats.iter().enumerate() {
+            let bar = bar_right(&frames, t, k % 4, 4);
+            beats.push(match (hit[k], bar) {
+                (false, _) => '.',
+                (true, false) => 'b',
+                (true, true) => 'B',
+            });
+            let octaves = frames
+                .get((t / PACE).round() as usize)
+                .map_or(9.0, |f| (f.tempo as f64 / DEMO_BPM).log2());
+            levels.push(match octaves {
+                o if o.abs() < 0.1 => '1',
+                o if (o + 1.0).abs() < 0.1 => 'h',
+                o if (o - 1.0).abs() < 0.1 => '2',
+                _ => '?',
+            });
+        }
+        let why: Vec<String> = r.causes.iter().map(|(t, c)| format!("{c:?} {t:.1}")).collect();
+        format!(
+            "{gap:5.1} s | {:5.1}  {right} of {marked} | {} | {} | {} | {good:.2} s\n        beats {beats}\n        level {levels}\n        {}",
+            100.0 * s.f,
+            secs(s.over),
+            secs(s.settled[0]),
+            secs(s.settled[1]),
+            why.join(", ")
+        )
+    });
+    println!("{}", rows.join("\n"));
 }
 
 /// What is kept of a song of the band's as it is heard for the scoreboard,
