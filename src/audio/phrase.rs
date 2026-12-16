@@ -10,7 +10,8 @@ use super::survey::Known;
 pub struct Phrase {}
 
 impl Analysis {
-    /// A hop of the music, after the nets.
+    /// A hop of the music, after the nets (which have something new to say
+    /// only where a look came in it).
     pub(super) fn hear_phrase(&mut self) {}
 
     /// Another song began `ago` seconds back: what was heard since is the

@@ -1079,8 +1079,9 @@ pub struct Analysis {
     /// How far on from the last of the music listened to the picture's
     /// clock stood at the last update, in seconds.
     pub(super) lead: f32,
-    /// How long the last frame was (the last update's `dt`), for what
-    /// follows the picture's frames (`follow`).
+    /// How long the last frame was (the last update's `dt`, and so never
+    /// more than a tenth of a second), for what follows the picture's
+    /// frames (`follow`).
     pub(super) frame_dt: f32,
     /// Where the music comes from, as whoever plays it says (`heard_by`):
     /// a file, the demo, the system's sound or a microphone (`None` until
@@ -1719,10 +1720,10 @@ impl Analysis {
     }
 
     /// Gathers what is sensed of the music (`sense`) from the parts that
-    /// sense it, as a copy. The app does so once a frame, at the end of
-    /// `follow`; whatever hears music and never follows it (a measure, the
-    /// headless renderer) calls this itself after each update, or `sense`
-    /// stays unknown.
+    /// sense it, as a copy: at the end of `follow`, so once a frame of the
+    /// picture. Where the music is heard and never followed (a survey, the
+    /// scorer ahead, a measure of what is heard alone), `sense` stays
+    /// unknown.
     pub fn gather_sense(&mut self) {
         let mut sense = self.sense;
         sense.gather(self);

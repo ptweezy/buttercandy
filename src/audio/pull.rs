@@ -10,7 +10,8 @@ use super::survey::Known;
 pub struct Pull {}
 
 impl Analysis {
-    /// A hop of the music, after the nets.
+    /// A hop of the music, after the nets (which have something new to say
+    /// only where a look came in it: `chord_answer` is the last look's).
     pub(super) fn hear_pull(&mut self) {}
 
     /// Another song began `ago` seconds back: what was heard since is the

@@ -11,6 +11,35 @@
 //! heard. A value reads as unknown (`Sense::UNKNOWN`) until what it says
 //! has been measured to be worth showing, and then each part's
 //! `gather_<part>` copies it, and sets its bit in `knows`.
+//!
+//! What a part is told, and when. The analyzer hears the music a hop at a
+//! time (`analysis::PACE`, 200 a second), and makes a look of it twenty
+//! times a second (looks.rs):
+//!
+//! - `hear_level` and `hear_arc` are told of each look, and `hear_roles`
+//!   where there is a mind; `hear_phrase` and `hear_pull` of each hop,
+//!   whether a look came in it or not (what the nets say is new only where
+//!   one did); `hear_note` of each note, where there is a mind.
+//! - Hops and looks go on through silences and pauses, as silence. Music
+//!   is taken to have stopped 1.4 seconds into a silence, and as soon as it
+//!   is paused; and to play again a tenth of a second after its first sound
+//!   (`music`, as the grid and the chords are told).
+//! - How long it has been silent as the mind hears it (`hushed`) is
+//!   counted only where there is a mind. Without one it stays at `FORGET`,
+//!   as in a long silence.
+//! - `begin_song_<part>` is told of another song, after its first sounds,
+//!   and how long ago it began (`Analysis::begin_song_parts`). Not of a
+//!   first song that sounds within a second of the analyzer's own start, so
+//!   a part is whole from its `Default`; nor of a pause, nor of the music
+//!   taken up at another place in the song, which looks like one
+//!   (`expect_same`).
+//! - A file is heard up to three times over: as it plays, seconds ahead of
+//!   that (ahead.rs), and through from its start (survey.rs). The parts
+//!   hear it each time, but for what is told only where there is a mind.
+//! - `follow_<part>` is told of each frame of the picture, by the analyzer
+//!   the picture is drawn to alone; its `dt` is a tenth of a second at
+//!   most, however long the frame was. (And of what came in a frame longer
+//!   than a fifth of a second, only the newest fifth is heard.)
 
 use super::analysis::Analysis;
 
