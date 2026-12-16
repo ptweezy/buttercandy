@@ -494,6 +494,14 @@ were told where none began. Those are not in the repository:
 set that is not there is skipped. Both nets are taught by the scripts in
 [teach/](teach/README.md).
 
+Any of these can hear the music as it reaches the app from elsewhere, made
+in code (`src/audio/capture.rs`): `BUTTERCANDY_CAPTURE=living` plays it
+through a Bluetooth speaker in a living room into a laptop's microphone,
+`system` hands it over as a system's own audio, and the file names the
+rest. The tests in `src/audio/trials/capture.rs` hear it as it is lived
+with: songs one after another with talk, ads, pauses and notification
+sounds in between.
+
 ## Releases
 
 One workflow, [release.yml](.github/workflows/release.yml), does both jobs.

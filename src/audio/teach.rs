@@ -208,7 +208,7 @@ fn write_looks() {
 
 /// A `.wav` file's bytes: `audio` (stereo, at `rate`) as sixteen-bit
 /// samples.
-fn wav_written(audio: &[f32], rate: u32) -> Vec<u8> {
+pub fn wav_written(audio: &[f32], rate: u32) -> Vec<u8> {
     let data = (audio.len() * 2) as u32;
     let mut bytes = Vec::with_capacity(44 + data as usize);
     bytes.extend_from_slice(b"RIFF");

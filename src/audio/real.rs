@@ -192,12 +192,17 @@ impl Piece {
     }
 }
 
-/// Do `work` on each of `items`, on every core at once; the results in the
-/// items' order.
+/// Do `work` on each of `items`, on every core at once (or on
+/// `BUTTERCANDY_AT_ONCE` at most, where memory is short); the results in
+/// the items' order.
 pub fn each<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
     let next = Mutex::new(0usize);
     let done = Mutex::new(Vec::new());
-    let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let most = std::env::var("BUTTERCANDY_AT_ONCE").ok().and_then(|n| n.parse().ok());
+    let threads = std::thread::available_parallelism()
+        .map_or(4, |n| n.get())
+        .min(most.unwrap_or(usize::MAX))
+        .max(1);
     std::thread::scope(|scope| {
         for _ in 0..threads.min(items.len()) {
             scope.spawn(|| {

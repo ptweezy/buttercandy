@@ -20,6 +20,9 @@
 //!   name (or its twin's) and the piece's seed; its room from its name
 //!   alone, so that every piece is heard in the same room.
 //! - **`clean` is today, bit for bit.**
+//! - **Songs one after another,** paused, talked over and broken into by
+//!   ads, are laid in streams.rs; a stream is then heard through a
+//!   condition like any music.
 //! - **Teaching and measuring are kept apart.** Measuring uses the named
 //!   conditions (`named`, `battery`, `apart`). Teaching draws its parts from
 //!   ranges (`Condition::draw`, its dice salted with `TEACH_SALT`), never a
@@ -42,10 +45,13 @@ use super::band::Rng;
 use super::resample::Resampler;
 use super::ring::Tap;
 
+mod streams;
+pub use streams::*;
+
 /// The simulator's version. Raise it whenever what a condition makes of the
 /// music changes while its definition stays the same, so that sound kept
 /// from an older simulator (a cache) is refused.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 /// Mixed into the dice of every condition drawn for teaching, so that no
 /// teaching draw repeats a measuring one.
@@ -271,6 +277,9 @@ pub fn wanted(value: Option<&str>) -> Option<Condition> {
     match value.map(str::trim) {
         None | Some("" | "clean") => None,
         Some("draw") => panic!("BUTTERCANDY_CAPTURE=draw is for teaching, which draws a condition for each song"),
+        Some(name) if name.starts_with("life") => panic!(
+            "BUTTERCANDY_CAPTURE={name} is a stream of songs: only the measures of streams hear one (trials/capture.rs)"
+        ),
         Some(name) => Some(named(name).unwrap_or_else(|| {
             panic!(
                 "BUTTERCANDY_CAPTURE={name} names no condition. These do: {}",
@@ -391,6 +400,12 @@ impl Condition {
             let (mut left, mut right): (Vec<f32>, Vec<f32>) =
                 music.as_chunks::<2>().0.iter().map(|&[l, r]| (l, r)).unzip();
             let loud = level(music);
+            // (The music was streamed before the computer plays it: its
+            // codec does not hear the volume moved, nor the dings.)
+            if let Some(codec) = &self.codec {
+                code(&mut left, rate, codec);
+                code(&mut right, rate, codec);
+            }
             if self.events.volume {
                 volume(&mut left, &mut right, rate, &mut self.dice("volume", seed), &mut spans);
             }
@@ -403,10 +418,6 @@ impl Condition {
                     &mut self.dice("dings", seed),
                     &mut spans,
                 );
-            }
-            if let Some(codec) = &self.codec {
-                code(&mut left, rate, codec);
-                code(&mut right, rate, codec);
             }
             let heard = match &self.mic {
                 Some(mic) => {
@@ -754,6 +765,18 @@ pub struct Span {
 pub enum Kind {
     /// A piece of music (which one, in a stream of several).
     Music(usize),
+    /// Somebody talking.
+    Talk,
+    /// Somebody talking over a piece of music (which one).
+    TalkOver(usize),
+    /// An ad.
+    Ad,
+    /// Nothing but the room's own noise, as a microphone hears silence.
+    Room,
+    /// Nothing at all.
+    Silence,
+    /// Music going on with the player muted.
+    Muted,
     /// A notification sound.
     Ding,
     /// The player's volume moved, from and to (dB).
@@ -2223,14 +2246,23 @@ pub fn ding(kind: Ding, rate: u32, seed: u64) -> Vec<f32> {
 
 // ---- events inside a piece ----------------------------------------------------------------
 
-/// The player's volume moved (see `Events::volume`): starting at full, kept
-/// between -24 and 0 dB, ramps moving evenly in dB.
-fn volume(left: &mut [f32], right: &mut [f32], rate: u32, rng: &mut Rng, spans: &mut Vec<Span>) {
-    let sr = rate as f64;
-    let n = left.len();
-    let mut steps = Vec::new();
-    let (mut now, mut t) = (0.0f32, rng.within(2.0, 14.0) as f64);
-    while t < n as f64 / sr {
+/// One move of the player's volume: when it begins (seconds), how long it
+/// takes, and from how many dB to how many.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Move {
+    at: f64,
+    ramp: f64,
+    from: f32,
+    to: f32,
+}
+
+/// Moves of the player's volume over `seconds`: steps of 3-12 dB starting
+/// at full, kept between -24 and 0 dB, half of them ramps of 1-2 s; the
+/// first so many seconds in, and each so many after the last.
+fn moves(seconds: f64, first: (f32, f32), every: (f32, f32), rng: &mut Rng) -> Vec<Move> {
+    let mut moves = Vec::new();
+    let (mut now, mut t) = (0.0f32, rng.within(first.0, first.1) as f64);
+    while t < seconds {
         let size = rng.within(3.0, 12.0);
         let mut to = if rng.chance(0.5) { now + size } else { now - size };
         if !(-24.0..=0.0).contains(&to) {
@@ -2242,53 +2274,85 @@ fn volume(left: &mut [f32], right: &mut [f32], rate: u32, rng: &mut Rng, spans: 
         } else {
             0.0
         };
-        steps.push((((t * sr) as usize).min(n), (((t + ramp) * sr) as usize).min(n), now, to));
-        spans.push(Span {
-            from: t,
-            to: t + ramp,
-            kind: Kind::Volume { from: now, to },
+        moves.push(Move {
+            at: t,
+            ramp,
+            from: now,
+            to,
         });
         now = to;
-        t += ramp + rng.within(12.0, 28.0) as f64;
+        t += ramp + rng.within(every.0, every.1) as f64;
     }
-    let (mut g, mut done) = (1.0f32, 0);
-    for (start, end, from, to) in steps {
-        for (l, r) in left[done..start].iter_mut().zip(&mut right[done..start]) {
-            (*l, *r) = (*l * g, *r * g);
+    moves
+}
+
+impl Move {
+    fn span(&self) -> Span {
+        Span {
+            from: self.at,
+            to: self.at + self.ramp,
+            kind: Kind::Volume {
+                from: self.from,
+                to: self.to,
+            },
         }
-        let length = (end - start).max(1) as f32;
-        for (i, (l, r)) in left[start..end].iter_mut().zip(&mut right[start..end]).enumerate() {
-            let k = gain(from + (to - from) * i as f32 / length);
-            (*l, *r) = (*l * k, *r * k);
-        }
-        (g, done) = (gain(to), end);
-    }
-    for (l, r) in left[done..].iter_mut().zip(&mut right[done..]) {
-        (*l, *r) = (*l * g, *r * g);
     }
 }
 
-/// Notification sounds (see `Events::dings`), against the music's mean
-/// level `loud`; the first comes 3-30 s in.
-fn dings(left: &mut [f32], right: &mut [f32], rate: u32, loud: f32, rng: &mut Rng, spans: &mut Vec<Span>) {
-    let sr = rate as f64;
-    let n = left.len();
-    let mut t = rng.within(3.0, 30.0) as f64;
-    while t < n as f64 / sr {
-        let kind = [Ding::Chime2, Ding::Chime3, Ding::Click, Ding::Whoosh][rng.below(4)];
-        let mut sound = ding(kind, rate, rng.next() as u64);
-        to_unit(&mut sound);
-        scale(&mut sound, gain(loud.max(-60.0) + rng.within(-18.0, -6.0)));
-        let at = ((t * sr) as usize).min(n);
-        for ((l, r), v) in left[at..].iter_mut().zip(&mut right[at..]).zip(&sound) {
-            *l += v;
-            *r += v;
+/// One channel with the volume moved, a ramp moving evenly in dB.
+fn turned(x: &mut [f32], rate: u32, moves: &[Move]) {
+    let (sr, n) = (rate as f64, x.len());
+    let (mut g, mut done) = (gain(moves.first().map_or(0.0, |m| m.from)), 0);
+    for m in moves {
+        let (start, end) = (
+            ((m.at * sr) as usize).clamp(done, n),
+            (((m.at + m.ramp) * sr) as usize).clamp(done, n),
+        );
+        scale(&mut x[done..start], g);
+        let length = (end - start).max(1) as f32;
+        for (i, v) in x[start..end].iter_mut().enumerate() {
+            *v *= gain(m.from + (m.to - m.from) * i as f32 / length);
         }
-        spans.push(Span {
-            from: t,
-            to: t + sound.len() as f64 / sr,
-            kind: Kind::Ding,
-        });
+        (g, done) = (gain(m.to), end);
+    }
+    scale(&mut x[done..], g);
+}
+
+/// The player's volume moved over a piece (see `Events::volume`).
+fn volume(left: &mut [f32], right: &mut [f32], rate: u32, rng: &mut Rng, spans: &mut Vec<Span>) {
+    let moves = moves(left.len() as f64 / rate as f64, (2.0, 14.0), (12.0, 28.0), rng);
+    turned(left, rate, &moves);
+    turned(right, rate, &moves);
+    spans.extend(moves.iter().map(Move::span));
+}
+
+/// A notification sound `t` seconds in, in the middle of the picture, 6-18
+/// dB under `loud`, and when it sounds.
+fn rung(left: &mut [f32], right: &mut [f32], rate: u32, t: f64, kind: Ding, loud: f32, rng: &mut Rng) -> Span {
+    let sr = rate as f64;
+    let mut sound = ding(kind, rate, rng.next() as u64);
+    to_unit(&mut sound);
+    scale(&mut sound, gain(loud.max(-60.0) + rng.within(-18.0, -6.0)));
+    let at = ((t * sr) as usize).min(left.len());
+    for ((l, r), v) in left[at..].iter_mut().zip(&mut right[at..]).zip(&sound) {
+        *l += v;
+        *r += v;
+    }
+    Span {
+        from: t,
+        to: t + sound.len() as f64 / sr,
+        kind: Kind::Ding,
+    }
+}
+
+/// Notification sounds over a piece (see `Events::dings`), against the
+/// music's mean level `loud`; the first comes 3-30 s in.
+fn dings(left: &mut [f32], right: &mut [f32], rate: u32, loud: f32, rng: &mut Rng, spans: &mut Vec<Span>) {
+    let seconds = left.len() as f64 / rate as f64;
+    let mut t = rng.within(3.0, 30.0) as f64;
+    while t < seconds {
+        let kind = [Ding::Chime2, Ding::Chime3, Ding::Click, Ding::Whoosh][rng.below(4)];
+        spans.push(rung(left, right, rate, t, kind, loud, rng));
         t += rng.within(30.0, 90.0) as f64;
     }
 }
@@ -3786,6 +3850,7 @@ mod tests {
         assert_eq!(wanted(Some("living")), named("living"));
         assert!(std::panic::catch_unwind(|| wanted(Some("nowhere"))).is_err());
         assert!(std::panic::catch_unwind(|| wanted(Some("draw"))).is_err());
+        assert!(std::panic::catch_unwind(|| wanted(Some("life@living"))).is_err());
         if std::env::var_os("BUTTERCANDY_CAPTURE").is_none() {
             assert!(from_env().is_none());
         }
@@ -3907,6 +3972,35 @@ mod tests {
                 .collect();
             let under = loud - level(&added);
             assert!((5.9..=18.1).contains(&under), "a ding {under:.2} dB under the music");
+        }
+    }
+
+    #[test]
+    fn music_is_streamed_before_the_computer_plays_it() {
+        // A codec's noise is under the music it is given: past a move of
+        // the volume, it moves with the music.
+        let music = excerpt("house", 40.0);
+        let coded = Condition {
+            codec: Some(Codec::STREAMED),
+            ..named("volume").unwrap()
+        };
+        let still = Condition {
+            events: clean().events,
+            ..coded.clone()
+        };
+        let (moved, still) = (coded.apply(&music, RATE, 2), still.apply(&music, RATE, 2));
+        let step = moved.spans.iter().find_map(|s| match s.kind {
+            Kind::Volume { to, .. } => Some((s.to, to)),
+            _ => None,
+        });
+        let (from, to) = step.expect("a move of the volume in 40 s");
+        let a = 2 * ((from + 0.01) * RATE as f64) as usize;
+        let moves = moved.spans.iter().filter(|s| matches!(s.kind, Kind::Volume { .. }));
+        let until = moves.map(|s| s.from).find(|&t| t > from).unwrap_or(40.0);
+        let b = 2 * ((until - 0.01) * RATE as f64) as usize;
+        assert!(b > a + 2 * RATE as usize);
+        for (m, s) in moved.audio[a..b].iter().zip(&still.audio[a..b]) {
+            assert!((m - s * gain(to)).abs() < 1e-5, "{m} of {s} at {to} dB");
         }
     }
 
