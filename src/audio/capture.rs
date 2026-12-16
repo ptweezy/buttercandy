@@ -185,7 +185,7 @@ pub fn named(name: &str) -> Option<Condition> {
             (c.speaker, c.room, c.distance) = (Speaker::named("bluetooth"), Room::named("living"), 3.0);
             c.mic = Some(Mic {
                 level: -32.0,
-                agc: true,
+                agc: Some(Agc::NAMED),
                 suppress: if name == "suppressed" {
                     Suppress::Strong
                 } else {
@@ -224,7 +224,7 @@ pub fn named(name: &str) -> Option<Condition> {
             (c.speaker, c.room, c.distance) = (Speaker::named("pa"), Room::named("hall"), 6.0);
             c.mic = Some(Mic {
                 level: -20.0,
-                agc: true,
+                agc: Some(Agc::NAMED),
                 clip: 0.035,
                 ..Mic::named("laptop")?
             });
@@ -237,7 +237,7 @@ pub fn named(name: &str) -> Option<Condition> {
             (c.speaker, c.room, c.distance) = (Speaker::named("bluetooth"), Room::named("living"), 2.0);
             c.mic = Some(Mic {
                 level: -30.0,
-                agc: true,
+                agc: Some(Agc::NAMED),
                 ..Mic::named("headset")?
             });
             c.noise = vec![Noise::Fan(Level::Snr(30.0))];
@@ -509,8 +509,8 @@ impl Condition {
         for c in &mut capsules {
             suppress(c, device, mic.suppress);
         }
-        if mic.agc {
-            agc(&mut capsules, device);
+        if let Some(how) = mic.agc {
+            agc(&mut capsules, device, how);
         }
         for v in capsules.iter_mut().flatten() {
             *v = (v.clamp(-1.0, 1.0) * 32768.0).round().clamp(-32768.0, 32767.0) / 32768.0;
@@ -519,11 +519,12 @@ impl Condition {
     }
 
     /// A condition drawn for teaching from the teaching spread: one speaker,
-    /// room, distance (1-6 m), microphone, its gain control on or off, and
-    /// a noise or two, each drawn from ranges of parts. It never gives a
-    /// named part (one that comes too close is drawn again), never a hall, a
-    /// phone's speaker, a headset's microphone, babble, typing or strong
-    /// suppression, and nothing that moves the music in time.
+    /// room, distance (1-6 m), microphone, a gain control or none, some
+    /// suppression or none, and a noise or two, each drawn from ranges of
+    /// parts. It never gives a named part (one that comes too close is drawn
+    /// again), never a hall, a phone's speaker, a headset's microphone,
+    /// babble, typing or strong suppression, and nothing that moves the
+    /// music in time.
     pub fn draw(seed: u64) -> Self {
         let mut rng = dice("draw", "condition", seed, TEACH_SALT);
         loop {
@@ -535,9 +536,10 @@ impl Condition {
     }
 
     /// Whether its speaker, room or microphone comes close to a named one:
-    /// curves within 3 dB at every third of an octave from 50 Hz to 16 kHz,
-    /// or a room within 15% in every dimension and 20% in every octave's
-    /// ringing.
+    /// curves within 3 dB at every third of an octave from 50 Hz to 16 kHz;
+    /// a room within 15% in every dimension and 20% in every octave's
+    /// ringing; a gain control within 2 dB of the same level and 1.5 times
+    /// the same speeds; or a suppression that takes off about as much.
     fn near_named(&self) -> bool {
         let thirds: Vec<f32> = (0..26).map(|i| 50.0 * 2f32.powf(i as f32 / 3.0)).collect();
         let close = |a: &[Filter], b: &[Filter]| {
@@ -564,7 +566,18 @@ impl Condition {
                     && (0..6).all(|b| (r.rt60[b] / n.rt60[b] - 1.0).abs() < 0.2)
             })
         });
-        speaker || mic || room
+        let gains = self.mic.as_ref().and_then(|m| m.agc).is_some_and(|g| {
+            let times = |a: f32, b: f32| (a / b).max(b / a);
+            (g.target - Agc::NAMED.target).abs() < 2.0
+                && times(g.attack, Agc::NAMED.attack) < 1.5
+                && times(g.release, Agc::NAMED.release) < 1.5
+        });
+        let cleans = self.mic.as_ref().is_some_and(|m| match m.suppress {
+            Suppress::Off => false,
+            Suppress::Mild | Suppress::Strong => true,
+            Suppress::By { over, most } => (over - 1.5).abs() < 0.2 && (most - 15.0).abs() < 2.0,
+        });
+        speaker || mic || room || gains || cleans
     }
 }
 
@@ -660,9 +673,18 @@ fn drawn(seed: u64, rng: &mut Rng) -> Condition {
         capsules,
         level: rng.within(-40.0, -20.0),
         clip: if rng.chance(0.25) { rng.within(0.0, 0.03) } else { 0.0 },
-        agc: rng.chance(0.5),
+        agc: rng.chance(0.5).then(|| Agc {
+            target: rng.within(-28.0, -14.0),
+            attack: rng.ratio(0.005, 0.1),
+            release: rng.ratio(0.4, 6.0),
+            least: rng.within(-20.0, -6.0),
+            most: rng.within(12.0, 36.0),
+        }),
         suppress: if rng.chance(0.25) {
-            Suppress::Mild
+            Suppress::By {
+                over: rng.within(1.0, 2.2),
+                most: rng.within(6.0, 20.0),
+            }
         } else {
             Suppress::Off
         },
@@ -1414,10 +1436,31 @@ pub struct Mic {
     /// Overdriven: its gain is set so that this share of samples clips (0:
     /// not overdriven).
     pub clip: f32,
-    /// Automatic gain control: toward -20 dB under full scale, attack 20 ms,
-    /// release 2 s, +24 to -12 dB.
-    pub agc: bool,
+    pub agc: Option<Agc>,
     pub suppress: Suppress,
+}
+
+/// Automatic gain control: toward `target` (dB under full scale), 90% of
+/// the way there in `attack` seconds where the sound grows and `release`
+/// where it falls, its gain from `least` to `most` dB.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Agc {
+    pub target: f32,
+    pub attack: f32,
+    pub release: f32,
+    pub least: f32,
+    pub most: f32,
+}
+
+impl Agc {
+    /// The one the named conditions have.
+    pub const NAMED: Self = Self {
+        target: -20.0,
+        attack: 0.02,
+        release: 2.0,
+        least: -12.0,
+        most: 24.0,
+    };
 }
 
 /// Noise suppression, which learns the noise from the quietest its sound
@@ -1431,6 +1474,11 @@ pub enum Suppress {
     /// Up to 30 dB off, taking off three times what it learns: the strong
     /// suppression some systems put on a microphone.
     Strong,
+    /// At most `most` dB off, taking off `over` times what it learns.
+    By {
+        over: f32,
+        most: f32,
+    },
 }
 
 /// The named microphones.
@@ -1466,7 +1514,7 @@ impl Mic {
             capsules,
             level: -30.0,
             clip: 0.0,
-            agc: false,
+            agc: None,
             suppress: Suppress::Off,
         })
     }
@@ -1496,6 +1544,7 @@ fn suppress(x: &mut [f32], rate: u32, how: Suppress) {
         Suppress::Off => return,
         Suppress::Mild => (1.5, gain(-15.0)),
         Suppress::Strong => (3.0, gain(-30.0)),
+        Suppress::By { over, most } => (over, gain(-most)),
     };
     let n = if rate <= 24_000 { 512 } else { 1024 };
     let (hop, bins) = (n / 2, n / 2 + 1);
@@ -1555,20 +1604,19 @@ fn suppress(x: &mut [f32], rate: u32, how: Suppress) {
     x.copy_from_slice(&out[hop..hop + len]);
 }
 
-/// Automatic gain control (see `Mic::agc`), in 1 ms steps: each step's gain
-/// is what the level sensed before it asks for, eased in across the step.
-fn agc(chans: &mut [Vec<f32>], rate: u32) {
-    const TARGET: f32 = -20.0;
+/// Automatic gain control (`how`), in 1 ms steps: each step's gain is what
+/// the level sensed before it asks for, eased in across the step.
+fn agc(chans: &mut [Vec<f32>], rate: u32, how: Agc) {
     let step = (rate / 1000).max(1) as usize;
     // (Attack and release as the times to come 90% of the way.)
     let each = step as f32 / rate as f32;
-    let attack = 1.0 - (-each * LN_10 / 0.02).exp();
-    let release = 1.0 - (-each * LN_10 / 2.0).exp();
+    let attack = 1.0 - (-each * LN_10 / how.attack).exp();
+    let release = 1.0 - (-each * LN_10 / how.release).exp();
     let frames = chans.first().map_or(0, Vec::len);
-    let (mut sensed, mut was, mut start) = (TARGET, 1.0f32, 0);
+    let (mut sensed, mut was, mut start) = (how.target, 1.0f32, 0);
     while start < frames {
         let end = (start + step).min(frames);
-        let now = gain((TARGET - sensed).clamp(-12.0, 24.0));
+        let now = gain((how.target - sensed).clamp(how.least, how.most));
         let mut power = 0.0f64;
         for c in chans.iter_mut() {
             for (i, v) in c[start..end].iter_mut().enumerate() {
@@ -3247,13 +3295,13 @@ mod tests {
         let at = |x: &[f32], from: f32, to: f32| level(&x[(from * sr) as usize..(to * sr) as usize]);
         // A tone at -40 dB comes to -20 dB, give or take 2, within 3 s.
         let mut x = vec![tone(1000.0, 0.01, 3.2, RATE)];
-        agc(&mut x, RATE);
+        agc(&mut x, RATE, Agc::NAMED);
         let reached = at(&x[0], 2.9, 3.0);
         assert!((reached + 20.0).abs() <= 2.0, "{reached:.2}");
         // After a fall of 20 dB, its gain comes 90% of the way back up in its
         // release (2 s, give or take 20%).
         let mut fall = vec![[tone(1000.0, 0.1, 3.0, RATE), tone(1000.0, 0.01, 3.0, RATE)].concat()];
-        agc(&mut fall, RATE);
+        agc(&mut fall, RATE, Agc::NAMED);
         assert!((at(&fall[0], 2.9, 3.0) + 20.0).abs() < 0.5);
         let back = (0..3000)
             .map(|i| i as f32 * 0.001)
@@ -3262,7 +3310,7 @@ mod tests {
         // After a rise of 20 dB, 90% of the way down in its attack (20 ms,
         // give or take 20%).
         let mut rise = vec![[tone(1000.0, 0.01, 5.0, RATE), tone(1000.0, 0.1, 1.0, RATE)].concat()];
-        agc(&mut rise, RATE);
+        agc(&mut rise, RATE, Agc::NAMED);
         assert!((at(&rise[0], 4.99, 5.0) + 20.0).abs() < 0.5);
         let down = (0..100)
             .map(|i| i as f32 * 0.001)
@@ -3270,11 +3318,11 @@ mod tests {
         assert!(down.is_some_and(|t| (0.016..=0.024).contains(&t)), "{down:?}");
         // It raises by 24 dB at most, and lowers by 12 at most.
         let mut quiet = vec![tone(1000.0, 0.001, 20.0, RATE)];
-        agc(&mut quiet, RATE);
+        agc(&mut quiet, RATE, Agc::NAMED);
         assert!((at(&quiet[0], 19.0, 20.0) + 36.0).abs() < 0.3);
         assert!((0..200).all(|i| at(&quiet[0], i as f32 * 0.1, (i + 1) as f32 * 0.1) <= -36.0 + 0.01));
         let mut loud = vec![tone(1000.0, 0.8, 2.0, RATE)];
-        agc(&mut loud, RATE);
+        agc(&mut loud, RATE, Agc::NAMED);
         assert!((at(&loud[0], 1.5, 2.0) - (20.0 * 0.8f32.log10() - 12.0)).abs() < 0.3);
     }
 
@@ -3286,7 +3334,7 @@ mod tests {
         assert!((0.02..=0.05).contains(&heard.clipped), "{}", heard.clipped);
         // As what comes out shows, with the gain control off.
         let mut plain = party.clone();
-        plain.mic.as_mut().unwrap().agc = false;
+        plain.mic.as_mut().unwrap().agc = None;
         let heard = plain.apply(&music, RATE, 1);
         let rail =
             heard.audio.iter().filter(|v| v.abs() >= 32767.0 / 32768.0).count() as f32 / heard.audio.len() as f32;
@@ -3808,7 +3856,13 @@ mod tests {
                     .iter()
                     .all(|n| !matches!(n, Noise::Babble { .. } | Noise::Typing(_)))
             );
-            assert_ne!(mic.suppress, Suppress::Strong);
+            // A gain control and a suppression of its own, if any.
+            assert_ne!(mic.agc, Some(Agc::NAMED));
+            match mic.suppress {
+                Suppress::Off => {}
+                Suppress::By { over, most } => assert!(over <= 2.2 && most <= 20.0, "{seed}"),
+                named => panic!("{seed}: {named:?}"),
+            }
             for n in &c.noise {
                 if let Level::Snr(snr) = n.level() {
                     assert!((10.0..=40.0).contains(&snr));
@@ -3831,7 +3885,7 @@ mod tests {
         let c = |name: &str| named(name).unwrap();
         // (The arc's gate is measured through `living` with its gain control on.)
         let living = c("living");
-        assert!(living.mic.as_ref().unwrap().agc && living.mic.as_ref().unwrap().name == "laptop");
+        assert!(living.mic.as_ref().unwrap().agc == Some(Agc::NAMED) && living.mic.as_ref().unwrap().name == "laptop");
         assert_eq!(
             (living.speaker.unwrap().name, living.room.unwrap().name),
             ("bluetooth".into(), "living".into())
