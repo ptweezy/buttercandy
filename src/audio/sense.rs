@@ -183,7 +183,12 @@ impl Sense {
 
     /// Whether the count is holding, and how sure the bar's first beat is
     /// (grid.rs).
-    fn gather_grid(&mut self, _a: &Analysis) {}
+    fn gather_grid(&mut self, a: &Analysis) {
+        if super::grid::HOLD_KNOWN {
+            self.grid[0] = a.grid.hold;
+            self.knows |= Self::HOLD;
+        }
+    }
 
     /// How sure the tempo's level is, and the odds of each (level.rs).
     fn gather_level(&mut self, _a: &Analysis) {}

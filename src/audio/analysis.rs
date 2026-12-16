@@ -1296,6 +1296,21 @@ fn net_afresh() -> bool {
     true
 }
 
+/// Whether the pulse net begins again as soon as a silence has lasted long
+/// enough to let go, while it is still silent (`Grid::hear_anew`), and not
+/// when the music is back (a test may say otherwise, to measure it:
+/// `BUTTERCANDY_SILENCE_RESTART=0`).
+fn silence_restart() -> bool {
+    #[cfg(test)]
+    {
+        std::env::var("BUTTERCANDY_SILENCE_RESTART")
+            .ok()
+            .is_none_or(|v| v != "0")
+    }
+    #[cfg(not(test))]
+    true
+}
+
 /// The pulse net as it was taught (`pulse.bin`, written by
 /// `teach/teach_pulse.py`).
 fn pulse_net() -> Option<Follower> {
@@ -1621,6 +1636,9 @@ impl Analysis {
                 // (After a hitch of the picture's, or from a tap not heard
                 // before, only the newest fifth of a second.)
                 let take = new.min(self.reach as u64);
+                if new > take {
+                    self.grid.missed_some();
+                }
                 let mask = self.past.len() - 1;
                 let (past, side, fed) = (&mut self.past, &mut self.past_side, &mut self.fed);
                 tap.each(written.wrapping_sub(take), written, |m, s| {
@@ -2315,8 +2333,19 @@ impl Analysis {
         let songs = self.grid.songs();
         self.grid.update(&grid_flux, &grid_level, &classes, hard, music, dt);
         // (After a silence the pulse net hears afresh too: what it heard
-        // before says nothing of what sounds now.)
-        if self.grid.after_a_silence() && net_afresh() {
+        // before says nothing of what sounds now. It begins again while
+        // it is still silent, and hears the music come back from its first
+        // sound: begun again only once the grid had the music back, it
+        // missed the first tenth of a second of it, and measured, beats
+        // and bars in a song's first ten seconds after a silence went the
+        // worse for that.)
+        let afresh = (self.grid.hear_anew() || self.grid.after_a_silence())
+            && if silence_restart() {
+                self.grid.hear_anew()
+            } else {
+                self.grid.after_a_silence()
+            };
+        if afresh && net_afresh() {
             if let Some(pulse) = &mut self.pulse {
                 pulse.begin_again();
             }
@@ -3826,6 +3855,7 @@ pub(crate) mod tests {
             beats: 100.25,
             period: 60.0 / 90.0,
             lock: 0.9,
+            hold: 0.8,
             meter: 3,
             first: 1,
         };
@@ -3842,7 +3872,8 @@ pub(crate) mod tests {
         };
         a.follow(Some(known));
         assert!((a.grid.tempo - 90.0).abs() < 0.01, "tempo {}", a.grid.tempo);
-        assert_eq!((a.grid.meter(), a.grid.lock), (3, 0.9));
+        assert_eq!((a.grid.meter(), a.grid.lock, a.grid.hold), (3, 0.9, 0.8));
+        assert!(a.grid.in_step());
         // Beat 100 is the first of a bar ((100 - 1) is a multiple of 3),
         // a quarter gone.
         assert_eq!(a.grid.beat_of_bar, 0.0);
@@ -4305,6 +4336,7 @@ pub(crate) mod tests {
                     beats: t * 2.0,
                     period: 0.5,
                     lock: 0.9,
+                    hold: 0.9,
                     meter: 4,
                     first: 0,
                 },
@@ -4364,6 +4396,25 @@ pub(crate) mod tests {
         assert!(a.grid.lock < 0.1, "lock {}", a.grid.lock);
         // The clock runs on.
         assert!(a.grid.bars > beats);
+    }
+
+    #[test]
+    fn a_hitch_and_a_silence_tell_on_the_count_held() {
+        let tap = Tap::new();
+        let mut a = Analysis::new();
+        feed(&tap, &mut a, 12.0, |t| 0.6 * backbeat(t, 120.0));
+        assert!(a.grid.in_step(), "hold {}", a.grid.hold);
+        // A hitch, which some of the music went by in: held less firmly.
+        let held = a.grid.hold;
+        tap.push_interleaved(&vec![0.0; 24_000], 1);
+        a.update(Some(&tap), 1.0 / 60.0);
+        assert!(a.grid.hold < 0.95 * held, "{} after {held}", a.grid.hold);
+        // And a silence lets go of it.
+        for _ in 0..70 {
+            a.update(None, 1.0 / 60.0);
+        }
+        assert!(!a.grid.in_step(), "hold {}", a.grid.hold);
+        assert!(a.grid.hold < 0.01, "hold {}", a.grid.hold);
     }
 
     /// The demo track's chords, every two bars: Am9, Fmaj9, Cmaj7, Gadd9,

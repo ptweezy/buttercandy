@@ -1688,6 +1688,14 @@ pub struct Duel {
     phrase: i64,
     first: usize,
     barred: f64,
+    /// Whether the fight goes by the count for as long as it is in step
+    /// with the music (`Grid::in_step`), and its phrases by the bars while
+    /// they are known and stay where they are (`Grid::bars_known`,
+    /// `Grid::bars_moved`); and not only while the beat is plain and the
+    /// beat that begins a bar keeps its number. It does not, unless
+    /// `BUTTERCANDY_DUEL_HOLD` is set (to anything but 0): for looking at
+    /// the two side by side.
+    by_hold: bool,
     /// Seconds since a kick sounded, and between the last two; how many in
     /// a row have come that long after the one before; when, by the clock,
     /// the last kick taken to be coming because they have is due; and when
@@ -1809,6 +1817,7 @@ impl Duel {
             phrase: 0,
             first: 0,
             barred: 0.0,
+            by_hold: std::env::var("BUTTERCANDY_DUEL_HOLD").is_ok_and(|v| v != "0"),
             since_kick: 10.0,
             kick_gap: 0.5,
             steady: 0,
@@ -4200,17 +4209,20 @@ impl Duel {
         let first = a.grid.first() as f64;
         let bars = (self.beats - first) / 4.0;
         self.bars = bars;
-        if a.grid.first() != self.first || a.grid.lock < 0.6 {
-            self.first = a.grid.first();
+        let (lost, barless, begins) = if self.by_hold {
+            let lost = !a.grid.in_step();
+            (lost, lost || !a.grid.bars_known(), a.grid.bars_moved() as usize)
+        } else {
+            let lost = a.grid.lock < 0.6;
+            (lost, lost, a.grid.first())
+        };
+        if begins != self.first || barless {
+            self.first = begins;
             self.barred = 0.0;
         } else {
             self.barred += dt as f64 / period;
         }
-        self.locked = if a.grid.lock < 0.6 {
-            0.0
-        } else {
-            self.locked + dt as f64 / period
-        };
+        self.locked = if lost { 0.0 } else { self.locked + dt as f64 / period };
 
         // A new bar: the lead changes hands every other one. A new phrase
         // of eight, where the room has not rolled for one: another style.
