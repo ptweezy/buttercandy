@@ -96,9 +96,10 @@ pub enum Hear {
     /// known ahead, and the file heard through beside it by the survey,
     /// `--survey-speed` times faster than it plays, which hands the picture
     /// what it has found so far (`player.rs`): the beat once it has found
-    /// it, the kinds of part once it has heard all of the file. The demo
-    /// track is played as a file a whole number of passes of its sections
-    /// long.
+    /// it, the kinds of part once it has heard all of the file. Nothing is
+    /// known past the file's end, and silence is played after it (the app
+    /// goes on to the next file, or to the same one again). The demo track
+    /// is played as a file a whole number of passes of its sections long.
     File,
     /// As the app hears system audio: nothing known ahead, where a song
     /// begins told by ear, and nothing given at all where whatever plays the
@@ -218,8 +219,10 @@ struct Listen<'a> {
     track: Option<&'a [f32]>,
     /// This frame's music, interleaved stereo.
     audio: Vec<f32>,
-    /// What is known of the music ahead.
+    /// What is known of the music ahead, and the frame of it past which
+    /// nothing is, however near: a file's end (`Hear::File`).
     hits: Option<Vec<Hit>>,
+    end: u64,
     /// Where whatever plays the music would have stopped, and nothing comes
     /// (`Hear::Live`).
     stops: Vec<Range<u64>>,
@@ -256,11 +259,15 @@ impl<'a> Listen<'a> {
         if let Some(voice) = solo {
             synth.voices = std::array::from_fn(|i| i == voice);
         }
-        // All the music of the take, and as far on as the app knows it ahead:
-        // the sound file, with silence after it, or a second synth playing the
-        // same.
+        // All the music of the take, and as far on as the app knows it ahead
+        // (of a file, no further than its end): the sound file, with silence
+        // after it, or a second synth playing the same.
+        let end = match track {
+            Some(track) if hear == Hear::File => (track.len() / 2) as u64,
+            _ => u64::MAX,
+        };
         let music = || {
-            let len = (played_by(frames, fps) + reach()) as usize * 2;
+            let len = (played_by(frames, fps) + reach()).min(end) as usize * 2;
             let mut music = vec![0.0f32; len];
             match track {
                 Some(track) => {
@@ -292,6 +299,7 @@ impl<'a> Listen<'a> {
             track,
             audio: Vec::new(),
             hits,
+            end,
             stops,
             known,
             sensed: None,
@@ -328,7 +336,8 @@ impl<'a> Listen<'a> {
         a.update((!self.silent).then_some(&self.tap), dt);
         if let Some(hits) = &self.hits {
             let now = self.tap.written();
-            a.ahead = Some(Ahead::of(hits, 1, now, now + reach(), RATE));
+            let to = (now + reach()).min(self.end).max(now);
+            a.ahead = Some(Ahead::of(hits, 1, now, to, RATE));
         }
         // And what is known of it from its survey, which the app tells the
         // analyzer every frame (nothing, but of a file), and with which what

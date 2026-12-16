@@ -318,7 +318,9 @@ readout. `--hear` has it heard as the app hears it from one of its sources:
 - `--hear file`: as the app plays a file, which it hears through beside the
   music, some twenty times faster than it plays (`--survey-speed`, or `done`
   for a file heard through before it plays). The beat is known once that finds
-  it, and the kinds of part once it has heard the whole file.
+  it, and the kinds of part once it has heard the whole file. Nothing is known
+  past the file's end, and a shot plays silence after it, where the app goes
+  on to the next file, or to the same one again.
 - `--hear live`: as the app hears system audio, knowing nothing ahead and
   telling a new song by ear. Where the music is exactly silent for a second
   and a half or more, its player is taken to have stopped, and nothing comes

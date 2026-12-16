@@ -86,14 +86,16 @@ Headless rendering (no window, no audio device):
                        to begin unless --ui ear), demo (exactly as the app
                        plays the demo track), file (as the app plays a file,
                        which it hears through beside it, learning its beat
-                       and then, at its end, its parts; the demo track is
-                       played as a file of whole passes of its sections),
-                       live (as the app hears system audio: nothing known
-                       ahead, a new song told by ear, and nothing at all
-                       where the music's player would have stopped: where it
-                       is exactly silent for a second and a half or more) or
-                       mic (as live, but every silence comes, as from a
-                       microphone); every frame is given its music at once
+                       and then, at its end, its parts, and knows no further
+                       than its end, after which a shot plays silence; the
+                       demo track is played as a file of whole passes of its
+                       sections), live (as the app hears system audio:
+                       nothing known ahead, a new song told by ear, and
+                       nothing at all where the music's player would have
+                       stopped: where it is exactly silent for a second and a
+                       half or more) or mic (as live, but every silence
+                       comes, as from a microphone); every frame is given its
+                       music at once
   --survey-speed <x>   how many times faster than it plays --hear file hears
                        the file through (default 20, about the app's pace on
                        a fast computer; done: all of it before it plays)
