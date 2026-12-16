@@ -127,6 +127,11 @@ impl Looker {
                 // reads the same at any sample rate.)
                 let all: f32 = weights.iter().sum();
                 let fair = 0.5 * (to - from);
+                // (But not for a band the spectrum ends in the first half
+                // of: a few bins would stand for all that is not there.)
+                if to > bins as f32 && all < 0.5 * fair {
+                    return (first, Vec::new());
+                }
                 (first, weights.iter().map(|w| w * fair / all.max(1e-6)).collect())
             })
             .collect();
@@ -266,14 +271,25 @@ mod tests {
             }
             look.expect("a look")
         };
-        let (a, b) = (level(48_000.0), level(44_100.0));
-        for band in 0..BANDS {
-            assert!(
-                (a[band] / b[band]).ln().abs() < 0.15,
-                "band {band}: {} against {}",
-                a[band],
-                b[band]
-            );
+        // (Of a slow device's, those its spectrum holds half of at least;
+        // the rest are silent.)
+        let whole = level(48_000.0);
+        for (rate, heard) in [
+            (44_100.0, BANDS),
+            (32_000.0, BANDS),
+            (24_000.0, 60),
+            (16_000.0, 52),
+            (8_000.0, 39),
+        ] {
+            let look = level(rate);
+            for band in 0..BANDS {
+                let (a, b) = (whole[band], look[band]);
+                if band < heard {
+                    assert!((a / b).ln().abs() < 0.15, "{rate} Hz, band {band}: {a} against {b}");
+                } else {
+                    assert_eq!(b, 0.0, "{rate} Hz, band {band}");
+                }
+            }
         }
     }
 
