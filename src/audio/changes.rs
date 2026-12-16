@@ -60,6 +60,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use super::again;
 use super::analysis::Analysis;
 use super::band::{RATE, Rng};
 use super::capture;
@@ -1567,12 +1568,15 @@ fn the_analyzer_is_told_of_a_song_where_the_test_says() {
         .collect();
     let heard = hear(&audio, false, &[(12.5, 11.5)], true);
     // The first sound is a song beginning; then the test's word, taken in
-    // the next hundredth of a second, and the song begun when it says.
+    // the next hundredth of a second.
     assert_eq!(heard.tells.len(), 2, "{:?}", heard.tells);
     assert!((1.5..2.0).contains(&heard.tells[0].0), "{:?}", heard.tells);
     let (at, began) = heard.tells[1];
     assert!((12.5..12.55).contains(&at), "told at {at}");
-    assert!((began - 11.5).abs() < 0.02, "said to have begun at {began}");
+    // (Only a song heard again is counted from where it began; any other
+    // from where it was told.)
+    let from = if again::wanted() { 11.5 } else { at };
+    assert!((began - from).abs() < 0.02, "said to have begun at {began}");
     // The mind thinks twice a second once there is sound, and tells of
     // nothing.
     assert!(heard.thoughts.len() >= 24, "{} thoughts", heard.thoughts.len());
