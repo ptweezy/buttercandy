@@ -58,8 +58,10 @@ pub const PLACES: usize = 8;
 /// (grid.rs `HELD`).
 pub const HELD: f32 = 0.3;
 
-/// How much of the music the lines are worked out from, in seconds.
-const KEPT: f64 = 300.0;
+/// How much of the music the lines are worked out from, in seconds, and at
+/// the most how many of them.
+const KEPT: f64 = 600.0;
+const LINES: usize = 1000;
 
 /// A beat longer or shorter than the one before it by more than this many
 /// times is counted at another level, and not at another tempo: each beat
@@ -118,9 +120,11 @@ pub struct Settings {
     /// The chance that a song's first bar is a line's first.
     pub lean: f64,
     /// How far the odds fall toward even at each bar, and besides at each
-    /// that the grid does not hold the beat in.
+    /// that the grid does not hold the beat in, and at each that it moved
+    /// its bars in: it had them wrong, or the music's moved.
     pub leak: f64,
     pub fade: f64,
+    pub jolt: f64,
     /// How many times likelier what the form net has had of a bar line makes
     /// it that a part began there: of the chance `x` it gives that,
     /// `exp(a + b ln((x + 0.01) / 0.1))`. The `a` and the `b` of its words
@@ -131,12 +135,13 @@ pub struct Settings {
 
 /// The settings, fitted on the songs that may teach (trials/phrase.rs).
 pub const FITTED: Settings = Settings {
-    begins: [0.874, 0.362, 0.140, 0.0215],
-    lean: 0.995,
-    leak: 0.001,
-    fade: 0.084,
-    word: (-1.169, 1.2),
-    coming: (-0.767, 1.403),
+    begins: [0.992, 0.2, 0.052, 0.0109],
+    lean: 0.994,
+    leak: 0.00184,
+    fade: 0.0137,
+    jolt: 0.103,
+    word: (-0.495, 1.07),
+    coming: (-0.329, 1.06),
 };
 
 /// Which of `Settings::begins` is of each place.
@@ -229,6 +234,8 @@ pub struct Phrase {
     beats: VecDeque<Beat>,
     count: i64,
     bars: (usize, usize),
+    /// When the grid moved its bars, since it first held the beat.
+    moves: VecDeque<f64>,
     /// The looks since then, and how many words of the form net's there have
     /// been.
     looks: VecDeque<Looked>,
@@ -262,6 +269,7 @@ impl Phrase {
             beats: VecDeque::new(),
             count: i64::MIN,
             bars: (0, 1),
+            moves: VecDeque::new(),
             looks: VecDeque::new(),
             words: 0,
             lines: Vec::new(),
@@ -291,6 +299,9 @@ impl Phrase {
         }
         while self.looks.front().is_some_and(|l| l.at < then) {
             self.looks.pop_front();
+        }
+        while self.moves.front().is_some_and(|at| *at < then) {
+            self.moves.pop_front();
         }
         self.began = self.began.filter(|began| *began >= then);
     }
@@ -354,6 +365,9 @@ impl Phrase {
         let moved = bars != self.bars;
         self.bars = bars;
         let bar = begun && (self.count - bars.0 as i64).rem_euclid(bars.1 as i64) == 0;
+        if moved && self.beats.iter().any(|b| b.held) {
+            self.moves.push_back(self.clock);
+        }
         if hushed || moved || bar {
             let old = self.clock - KEPT;
             if self.beats.front().is_some_and(|b| b.at < old) {
@@ -398,7 +412,8 @@ impl Phrase {
                 let times = LEVELS.iter().copied().find(near).unwrap_or(jump);
                 // (The beat that was under way then lasted as long as it
                 // did: so many beats of one of the two, if about that.)
-                let (took, unit) = ((next.at - this.at) / next.long, times.min(1.0));
+                let took = ((next.at - this.at) / next.long).max(NEARLY);
+                let unit = times.min(1.0);
                 let whole = (took / unit).round().max(1.0) * unit;
                 lasted *= if (took - whole).abs() < 0.25 * unit {
                     whole
@@ -413,7 +428,7 @@ impl Phrase {
         let (offset, meter) = (self.bars.0 as i64, self.bars.1 as i64);
         let mut line = (self.count - offset).rem_euclid(meter) as f64;
         let mut b = n - 1;
-        while line <= back[first] + 1e-9 {
+        while line <= back[first] + 1e-9 && self.lines.len() < LINES {
             while b > first && back[b] < line - 1e-9 {
                 b -= 1;
             }
@@ -437,7 +452,7 @@ impl Phrase {
             } else {
                 beats[first].long / level
             };
-            while self.lines.len() < 1000 {
+            while self.lines.len() < LINES {
                 let at = beats[first].at - (line - back[first]) * pace;
                 if at < began - NEAR * meter as f64 * pace {
                     break;
@@ -470,27 +485,30 @@ impl Phrase {
         let set = self.settings;
         for i in from..self.lines.len() {
             let line = self.lines[i];
-            let odds = if i > 0 {
-                // (The place each bar goes on to, and whether a part begins
-                // there instead.)
-                let was = self.lines[i - 1].odds;
-                let chance = |place: usize| set.begins[BEGINS[place]];
-                let on = |place: usize| was[(place + PLACES - 1) % PLACES];
-                let mut odds: [f64; PLACES] = std::array::from_fn(|p| on(p) * (1.0 - chance(p)));
-                let begun: f64 = (0..PLACES).map(|p| on(p) * chance(p)).sum();
-                odds[0] += begun * self.told_of(line.at, i + 1 == self.lines.len());
-                let all: f64 = odds.iter().sum();
-                let even = set.leak + if line.held { 0.0 } else { set.fade };
-                odds.map(|o| (1.0 - even) * o / all + even / PLACES as f64)
-            } else if self.began.is_some() {
-                std::array::from_fn(|p| match p {
-                    0 => set.lean,
-                    _ => (1.0 - set.lean) / (PLACES - 1) as f64,
-                })
-            } else {
-                EVEN
-            };
-            self.lines[i].odds = odds;
+            let before = i.checked_sub(1).map(|i| self.lines[i]);
+            if before.is_none() && self.began.is_some() {
+                self.lines[i].odds = [(1.0 - set.lean) / (PLACES - 1) as f64; PLACES];
+                self.lines[i].odds[0] = set.lean;
+                continue;
+            }
+            // (The place each bar goes on to, and whether a part begins
+            // there instead.)
+            let was = before.map_or(EVEN, |line| line.odds);
+            let chance = |place: usize| set.begins[BEGINS[place]];
+            let on = |place: usize| was[(place + PLACES - 1) % PLACES];
+            let mut odds: [f64; PLACES] = std::array::from_fn(|p| on(p) * (1.0 - chance(p)));
+            let begun: f64 = (0..PLACES).map(|p| on(p) * chance(p)).sum();
+            odds[0] += begun * self.told_of(line.at, i + 1 == self.lines.len());
+            let all: f64 = odds.iter().sum();
+            let mut even = set.leak;
+            if !line.held {
+                even += set.fade;
+            }
+            let since = before.map_or(f64::INFINITY, |line| line.at);
+            if self.moves.iter().any(|at| since < *at && *at <= line.at) {
+                even += set.jolt;
+            }
+            self.lines[i].odds = odds.map(|o| (1.0 - even) * o / all + even / PLACES as f64);
         }
     }
 
@@ -580,7 +598,8 @@ mod tests {
         lean: 0.9,
         leak: 0.002,
         fade: 0.1,
-        word: (-1.0, 1.2),
+        jolt: 0.0,
+        word: (1.0, 2.0),
         coming: (0.0, 0.0),
     };
 
@@ -680,7 +699,7 @@ mod tests {
             let mut phrase = begun();
             Music {
                 changes,
-                sure: 0.15,
+                sure: 0.1,
                 ..PLAIN
             }
             .heard(&mut phrase, 20.1);
@@ -708,6 +727,11 @@ mod tests {
         right.heard(&mut other, 14.1);
         assert_eq!(phrase.lines, other.lines);
         assert_eq!(phrase.best().0, 3);
+        // (The move itself makes the lines less sure, where it is to.)
+        phrase.settings.jolt = 0.1;
+        let sure = phrase.best().1;
+        phrase.work_out(0);
+        assert!(phrase.best().0 == 3 && phrase.best().1 < sure);
     }
 
     #[test]
@@ -775,11 +799,15 @@ mod tests {
 
     #[test]
     fn bars_not_held_fall_toward_even() {
+        let music = Music {
+            changes: &[8.0, 16.0],
+            ..PLAIN
+        };
         let mut phrase = begun();
-        PLAIN.heard(&mut phrase, 20.1);
+        music.heard(&mut phrase, 24.1);
         let sure = phrase.best().1;
-        Music { held: 99.0, ..PLAIN }.heard(&mut phrase, 32.1);
-        assert!(phrase.best().1 < sure - 0.1);
+        Music { held: 99.0, ..music }.heard(&mut phrase, 32.1);
+        assert!(phrase.best().1 < sure - 0.1, "{sure} {:?}", phrase.best());
     }
 
     /// Worked out look by look from the last lines alone, the odds are what
