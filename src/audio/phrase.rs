@@ -105,16 +105,25 @@ pub enum Event {
     Song,
     /// A bar has begun, `at` (seconds heard), on the grid's own count; and
     /// whether the grid held the beat then.
-    Bar { at: f64, held: bool },
+    Bar {
+        at: f64,
+        held: bool,
+    },
     /// The grid's bars have moved: another beat begins them, or (`meter`)
     /// another number of beats makes one.
-    Moved { meter: bool },
+    Moved {
+        meter: bool,
+    },
     /// The tempo has jumped.
     Jump,
     /// A change of part, as dated back (`at`); the beat come back after a
     /// break, `at` when it was told.
-    Change { at: f64 },
-    Drop { at: f64 },
+    Change {
+        at: f64,
+    },
+    Drop {
+        at: f64,
+    },
 }
 
 /// A bar heard lately: when it began, whether the grid held the beat, how
@@ -423,8 +432,9 @@ fn begun(odds: &[f64; PLACES], keep: f64) -> [f64; PLACES] {
 }
 
 impl Analysis {
-    /// A hop of the music, after the nets: the lines go on with the grid's
-    /// own bars, and with the form's changes.
+    /// A hop of the music, after the nets (which have something new to say
+    /// only where a look came in it): the lines go on with the grid's own
+    /// bars, and with the form's changes.
     pub(super) fn hear_phrase(&mut self) {
         let (first, meter) = self.grid.own_bars();
         let at = At {
@@ -440,8 +450,9 @@ impl Analysis {
         self.phrase.update(&at, self.pace);
     }
 
-    /// Another song has begun.
-    pub(super) fn begin_song_phrase(&mut self) {
+    /// Another song began `ago` seconds back: what was heard since is the
+    /// new song's, to keep (see `begin_song_parts` in analysis.rs).
+    pub(super) fn begin_song_phrase(&mut self, _ago: f32) {
         self.phrase.begin_song();
     }
 

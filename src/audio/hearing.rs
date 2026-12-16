@@ -11,6 +11,7 @@ use super::analysis::Analysis;
 pub struct Hearing {}
 
 impl Analysis {
-    /// Another song has begun.
-    pub(super) fn begin_song_hearing(&mut self) {}
+    /// Another song began `ago` seconds back: what was heard since is the
+    /// new song's, to keep (see `begin_song_parts` in analysis.rs).
+    pub(super) fn begin_song_hearing(&mut self, _ago: f32) {}
 }

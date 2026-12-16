@@ -143,8 +143,13 @@ struct Digest {
     songs: usize,
 }
 
-/// What is shown of the music at a frame: all that the picture, the
-/// readout and the presets are given of it (but the spectrum, `tex`).
+/// What is shown of the music at a frame: what the picture, the readout
+/// and the presets are given of it, but for the spectrum (`tex`, which is
+/// hashed too), and for some that no digest sees: the chord and the key
+/// before this one, the bass's note, the feel, the spectrum's history, and
+/// what is sensed beyond these (`sense`). A change in one of those alone
+/// must be looked for by itself. (They are not added here, so that a digest
+/// stays one to compare with those kept from before.)
 fn shown(a: &Analysis) -> Vec<f32> {
     let (form, grid, chords) = (&a.form, &a.grid, &a.chords);
     let mut out = vec![

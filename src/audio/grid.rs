@@ -1324,6 +1324,14 @@ impl Grid {
         self.songs
     }
 
+    /// How much of the newest of what it has heard the grid goes by, in
+    /// seconds: ten at most, and once it has begun again, what it kept then
+    /// and what it has heard since. (When a song has just been told, that
+    /// is what it takes to be the new song's.)
+    pub fn goes_by(&self) -> f32 {
+        self.filled as f32 / RATE as f32
+    }
+
     /// Whoever plays the music says that what sounds next is another song
     /// (a file has been loaded): it is one from its first sound, silence
     /// before it or none.
@@ -1381,16 +1389,17 @@ impl Grid {
 
     /// Another song has begun a moment ago, with no silence before it:
     /// so says the mind (mind.rs), which hears a change of song in the
-    /// sound itself. It is counted, unless a song was told in the last
-    /// `HEARD` seconds (the same one, told here by the silence before it or
-    /// by its tempo), and the music is heard afresh from about where the
-    /// song began, as after a change of tempo.
-    pub fn another_song(&mut self) {
-        if self.time - self.told_at < HEARD {
+    /// sound itself; or so it said, `waited` seconds ago. It is counted,
+    /// unless a song was told in the `HEARD` seconds before it said so (the
+    /// same one, told here by the silence before it or by its tempo), and
+    /// the music is heard afresh from about where the song began, as after
+    /// a change of tempo.
+    pub fn another_song(&mut self, waited: f32) {
+        if self.time - (waited as f64) - self.told_at < HEARD {
             return;
         }
         self.told_song();
-        self.begin_again(SINCE);
+        self.begin_again(SINCE + (waited * RATE as f32).round() as usize);
         self.lead_anew();
     }
 

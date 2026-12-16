@@ -14,6 +14,7 @@ use super::Gpu;
 use super::driver::{self, DATA_H, DATA_W, Driver, PARAMS};
 use super::presets::{self, MAX_LAYERS, PRESETS, Preset};
 use crate::audio::analysis::{Analysis, BINS, HIST_H, HIST_W, ROWS};
+use crate::audio::sense::Sense;
 use crate::palette::{PALETTE_ROWS, PALETTE_TEXELS, Palette};
 
 const SCENE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -68,6 +69,88 @@ struct Globals {
     lead: [f32; 4],
     tune: [f32; 4],
     drive: [[f32; 4]; PARAMS],
+}
+
+impl Globals {
+    /// What every preset is told of a frame of the picture, `size` pixels
+    /// large, at `time` and `dt` seconds after the one before: what was
+    /// heard of the music in `analysis`, and what was sensed of it beyond
+    /// the beat, the notes and the form (`s`: sense.rs). (The steps of a
+    /// preset that keeps state, and a driver's numbers, are each slot's own:
+    /// `Renderer::feed_slot`.)
+    fn of(analysis: &Analysis, s: &Sense, size: (u32, u32), time: f32, dt: f32) -> Self {
+        let [low, mid, high] = &analysis.onsets;
+        let (grid, chords) = (&analysis.grid, &analysis.chords);
+        // A pulse is as tall as the picture is asked to react.
+        let react = analysis.reactivity.clamp(0.0, 1.0);
+        let beat = analysis.beat.pulse * react;
+        Self {
+            a: [size.0 as f32, size.1 as f32, time, dt],
+            b: [analysis.bass, analysis.mid, analysis.treb, analysis.level],
+            c: [beat, analysis.phase, analysis.beat.count, analysis.hist_head],
+            d: [dt * 60.0, analysis.centroid, analysis.idle, analysis.energy],
+            e: [
+                low.pulse * react,
+                mid.pulse * react,
+                high.pulse * react,
+                analysis.harmony,
+            ],
+            f: [low.count, mid.count, high.count, analysis.tonal],
+            beat_ages: analysis.beat.ages,
+            low_ages: low.ages,
+            mid_ages: mid.ages,
+            high_ages: high.ages,
+            g: [react, analysis.bassline, analysis.melody, analysis.pitch],
+            note_ages: analysis.note.ages,
+            kick_hits: low.hits,
+            snare_hits: mid.hits,
+            hat_hits: high.hits,
+            note_hits: analysis.note.hits,
+            note_pitches: analysis.note_pitch,
+            h: [analysis.note.pulse * react, analysis.note.count, 0.0, 0.0],
+            i: [grid.tempo, grid.beat, grid.bar, grid.lock],
+            j: [grid.bars, grid.beat_of_bar, grid.meter() as f32, analysis.form.drop_age],
+            k: [
+                chords.chord.root as f32,
+                chords.chord.minor as u8 as f32,
+                chords.sure,
+                chords.held,
+            ],
+            l: [
+                chords.before.root as f32,
+                chords.before.minor as u8 as f32,
+                chords.bass.map_or(-1.0, |pc| pc as f32),
+                analysis.form.next_in,
+            ],
+            m: [
+                chords.key.root as f32,
+                chords.key.minor as u8 as f32,
+                chords.key_sure,
+                analysis.form.drop_in,
+            ],
+            n: [analysis.width, analysis.balance, analysis.stereo, analysis.form.drops],
+            o: [
+                analysis.form.part as f32,
+                analysis.form.changes,
+                analysis.form.age,
+                analysis.form.build,
+            ],
+            p: [analysis.form.songs, analysis.form.song_age, s.song_zw[0], s.song_zw[1]],
+            hear: s.hear,
+            grid: s.grid,
+            arc: s.arc,
+            ahead: s.ahead,
+            moment: s.moment,
+            phrase: s.phrase,
+            part: s.part,
+            pull: s.pull,
+            key_change: s.key_change,
+            roles: s.roles,
+            lead: s.lead,
+            tune: s.tune,
+            drive: [[0.0; 4]; PARAMS],
+        }
+    }
 }
 
 /// Mirrors `Post` in `shaders/post.wgsl`.
@@ -1221,81 +1304,7 @@ impl Renderer {
             write_texture(&gpu.queue, &self.hist_tex, 1, &analysis.hist);
             analysis.hist_dirty = false;
         }
-        let (sw, sh) = self.scene_size;
-        let [low, mid, high] = &analysis.onsets;
-        let (grid, chords) = (&analysis.grid, &analysis.chords);
-        // A pulse is as tall as the picture is asked to react.
-        let react = analysis.reactivity.clamp(0.0, 1.0);
-        let beat = analysis.beat.pulse * react;
-        // (What is sensed beyond the beat, the notes and the form, as it
-        // was gathered: sense.rs.)
-        let s = analysis.sense;
-        let mut globals = Globals {
-            a: [sw as f32, sh as f32, time, dt],
-            b: [analysis.bass, analysis.mid, analysis.treb, analysis.level],
-            c: [beat, analysis.phase, analysis.beat.count, analysis.hist_head],
-            d: [dt * 60.0, analysis.centroid, analysis.idle, analysis.energy],
-            e: [
-                low.pulse * react,
-                mid.pulse * react,
-                high.pulse * react,
-                analysis.harmony,
-            ],
-            f: [low.count, mid.count, high.count, analysis.tonal],
-            beat_ages: analysis.beat.ages,
-            low_ages: low.ages,
-            mid_ages: mid.ages,
-            high_ages: high.ages,
-            g: [react, analysis.bassline, analysis.melody, analysis.pitch],
-            note_ages: analysis.note.ages,
-            kick_hits: low.hits,
-            snare_hits: mid.hits,
-            hat_hits: high.hits,
-            note_hits: analysis.note.hits,
-            note_pitches: analysis.note_pitch,
-            h: [analysis.note.pulse * react, analysis.note.count, 0.0, 0.0],
-            i: [grid.tempo, grid.beat, grid.bar, grid.lock],
-            j: [grid.bars, grid.beat_of_bar, grid.meter() as f32, analysis.form.drop_age],
-            k: [
-                chords.chord.root as f32,
-                chords.chord.minor as u8 as f32,
-                chords.sure,
-                chords.held,
-            ],
-            l: [
-                chords.before.root as f32,
-                chords.before.minor as u8 as f32,
-                chords.bass.map_or(-1.0, |pc| pc as f32),
-                analysis.form.next_in,
-            ],
-            m: [
-                chords.key.root as f32,
-                chords.key.minor as u8 as f32,
-                chords.key_sure,
-                analysis.form.drop_in,
-            ],
-            n: [analysis.width, analysis.balance, analysis.stereo, analysis.form.drops],
-            o: [
-                analysis.form.part as f32,
-                analysis.form.changes,
-                analysis.form.age,
-                analysis.form.build,
-            ],
-            p: [analysis.form.songs, analysis.form.song_age, s.song_zw[0], s.song_zw[1]],
-            hear: s.hear,
-            grid: s.grid,
-            arc: s.arc,
-            ahead: s.ahead,
-            moment: s.moment,
-            phrase: s.phrase,
-            part: s.part,
-            pull: s.pull,
-            key_change: s.key_change,
-            roles: s.roles,
-            lead: s.lead,
-            tune: s.tune,
-            drive: [[0.0; 4]; PARAMS],
-        };
+        let mut globals = Globals::of(analysis, &analysis.sense, self.scene_size, time, dt);
 
         let mut mix = 0.0;
         if let Some(t) = self.transition {
@@ -1310,7 +1319,8 @@ impl Renderer {
         }
         let post = Post {
             a: [mix, 0.75, 0.5, self.glow],
-            b: [beat, time, 0.005, 0.028],
+            // (The beat, as the presets have it.)
+            b: [globals.c[0], time, 0.005, 0.028],
             c: [0.55, 0.85, 1.0 / self.bloom.len() as f32, 0.0],
             d: [self.out_size.0 as f32, self.out_size.1 as f32, 0.0, 0.0],
         };
@@ -1431,7 +1441,29 @@ impl Renderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audio::sense::tests::{NUMBERS, put, values};
+    use std::collections::BTreeMap;
     use std::mem::offset_of;
+
+    /// The shaders as naga reads them: a preset's whole module.
+    fn shaders() -> naga::Module {
+        let preset = &PRESETS[0];
+        let source = presets::assemble(preset.source, preset);
+        naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)))
+    }
+
+    /// The members of the shaders' `Globals`.
+    fn rows(module: &naga::Module) -> (&[naga::StructMember], usize) {
+        let (_, globals) = module
+            .types
+            .iter()
+            .find(|(_, t)| t.name.as_deref() == Some("Globals"))
+            .expect("the shaders' Globals");
+        let naga::TypeInner::Struct { members, span } = &globals.inner else {
+            panic!("the shaders' Globals is not a struct");
+        };
+        (members, *span as usize)
+    }
 
     /// What every preset is told each frame is laid out in Rust as the
     /// shaders read it: the same members in the same order, each at the
@@ -1486,19 +1518,10 @@ mod tests {
             FIELDS[FIELDS.len() - 1].1 + size_of::<[[f32; 4]; PARAMS]>(),
             size_of::<Globals>()
         );
-        let preset = &PRESETS[0];
-        let source = presets::assemble(preset.source, preset);
-        let module = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
-        let (_, globals) = module
-            .types
-            .iter()
-            .find(|(_, t)| t.name.as_deref() == Some("Globals"))
-            .expect("the shaders' Globals");
-        let naga::TypeInner::Struct { members, span } = &globals.inner else {
-            panic!("the shaders' Globals is not a struct");
-        };
+        let module = shaders();
+        let (members, span) = rows(&module);
         assert_eq!(
-            *span as usize,
+            span,
             size_of::<Globals>(),
             "the shaders' Globals is not the size of Rust's"
         );
@@ -1516,5 +1539,202 @@ mod tests {
             768,
             "Globals has outgrown the 768 bytes a step of the uniform buffer holds: no 13th row of the song's shape. Anything more goes into Sense (src/audio/sense.rs), for drivers and the readout"
         );
+    }
+
+    /// `loadGlobals`, walked through as naga reads it: what each of the
+    /// `u*` holds once it has run, given the numbers of `Globals`.
+    struct Walk<'a> {
+        module: &'a naga::Module,
+        function: &'a naga::Function,
+        numbers: &'a [f32],
+        held: BTreeMap<&'a str, Vec<f32>>,
+    }
+
+    impl<'a> Walk<'a> {
+        fn through(module: &'a naga::Module, numbers: &'a [f32]) -> BTreeMap<&'a str, Vec<f32>> {
+            let (_, function) = module
+                .functions
+                .iter()
+                .find(|(_, f)| f.name.as_deref() == Some("loadGlobals"))
+                .expect("loadGlobals");
+            let mut walk = Self {
+                module,
+                function,
+                numbers,
+                held: BTreeMap::new(),
+            };
+            for statement in function.body.iter() {
+                match statement {
+                    naga::Statement::Store { pointer, value } => {
+                        let value = walk.value(*value);
+                        walk.held.insert(walk.variable(*pointer), value);
+                    }
+                    naga::Statement::Emit(_) | naga::Statement::Return { .. } => {}
+                    other => panic!("loadGlobals does what this walk cannot follow: {other:?}"),
+                }
+            }
+            walk.held
+        }
+
+        fn variable(&self, at: naga::Handle<naga::Expression>) -> &'a str {
+            let naga::Expression::GlobalVariable(at) = self.function.expressions[at] else {
+                panic!("loadGlobals reads or sets what is no variable of its own");
+            };
+            self.module.global_variables[at].name.as_deref().unwrap_or("?")
+        }
+
+        /// What stands where a pointer points: a row of `Globals`, one
+        /// number of a row, or a variable set before.
+        fn at(&self, pointer: naga::Handle<naga::Expression>) -> Vec<f32> {
+            match self.function.expressions[pointer] {
+                naga::Expression::AccessIndex { base, index } => {
+                    if !matches!(self.function.expressions[base], naga::Expression::GlobalVariable(_)) {
+                        return vec![self.at(base)[index as usize]];
+                    }
+                    assert_eq!(self.variable(base), "G");
+                    let (members, span) = rows(self.module);
+                    let from = members[index as usize].offset as usize;
+                    let to = members.get(index as usize + 1).map_or(span, |m| m.offset as usize);
+                    self.numbers[from / 4..to / 4].to_vec()
+                }
+                _ => self.held[self.variable(pointer)].clone(),
+            }
+        }
+
+        fn value(&self, of: naga::Handle<naga::Expression>) -> Vec<f32> {
+            use naga::{BinaryOperator as Op, Expression as E, MathFunction as Math};
+            let both = |a, b, f: fn(f32, f32) -> f32| {
+                let (a, b): (Vec<f32>, Vec<f32>) = (self.value(a), self.value(b));
+                assert_eq!((a.len(), b.len()), (1, 1));
+                vec![f(a[0], b[0])]
+            };
+            match self.function.expressions[of] {
+                E::Load { pointer } => self.at(pointer),
+                E::AccessIndex { base, index } => vec![self.value(base)[index as usize]],
+                E::Swizzle { size, vector, pattern } => {
+                    let vector = self.value(vector);
+                    pattern[..size as usize].iter().map(|&c| vector[c as usize]).collect()
+                }
+                E::Literal(naga::Literal::F32(x)) => vec![x],
+                E::Select {
+                    condition,
+                    accept,
+                    reject,
+                } => {
+                    let yes = self.value(condition)[0] != 0.0;
+                    self.value(if yes { accept } else { reject })
+                }
+                E::Binary { op, left, right } => match op {
+                    Op::Divide => both(left, right, |a, b| a / b),
+                    Op::Modulo => both(left, right, |a, b| a % b),
+                    Op::GreaterEqual => both(left, right, |a, b| (a >= b) as u8 as f32),
+                    Op::Greater => both(left, right, |a, b| (a > b) as u8 as f32),
+                    op => panic!("loadGlobals does what this walk cannot follow: {op:?}"),
+                },
+                E::Math {
+                    fun: fun @ (Math::Max | Math::Min),
+                    arg,
+                    arg1: Some(other),
+                    ..
+                } => both(arg, other, if fun == Math::Max { f32::max } else { f32::min }),
+                ref other => panic!("loadGlobals does what this walk cannot follow: {other:?}"),
+            }
+        }
+    }
+
+    /// Where the row and the place in it stand, in numbers from the first
+    /// of `Globals`.
+    fn place(module: &naga::Module, row: &str, at: usize) -> usize {
+        let member = rows(module).0.iter().find(|m| m.name.as_deref() == Some(row));
+        member.unwrap_or_else(|| panic!("no row {row}")).offset as usize / 4 + at
+    }
+
+    /// The shaders unpack each number sensed of the music from where the one
+    /// table has it (`sense::tests::NUMBERS`), and have nothing of the rows
+    /// that are sensed that the table does not name.
+    #[test]
+    fn the_shaders_unpack_what_is_sensed_from_where_it_is_put() {
+        let module = shaders();
+        // (Each number of `Globals` says which it is.)
+        let which: Vec<f32> = (0..size_of::<Globals>() / 4).map(|i| i as f32).collect();
+        let held = Walk::through(&module, &which);
+        let one = |name: &str| -> f32 {
+            let (name, at) = name.split_once('.').unwrap_or((name, "x"));
+            let held = held.get(name).unwrap_or_else(|| panic!("loadGlobals sets no {name}"));
+            held["xyzw".find(at).expect("one of four")]
+        };
+        let mut named = Vec::new();
+        for n in &NUMBERS {
+            let place = place(&module, n.row, n.at);
+            named.push(place);
+            if n.preset == "uKeyWas" {
+                // (The two of it: which tonic, and whether minor.)
+                let said = (one("uKeyWasTonic"), one("uKeyWasMinor"));
+                assert_eq!(said, ((place % 12) as f32, (place >= 12) as u8 as f32));
+            } else {
+                assert_eq!(one(n.preset) as usize, place, "{} is unpacked from elsewhere", n.preset);
+            }
+        }
+        // (The two spare places are unpacked with their rows, or not.)
+        named.extend([place(&module, "hear", 3), place(&module, "grid", 3)]);
+        let sensed = place(&module, "hear", 0)..place(&module, "drive", 0);
+        for (name, held) in &held {
+            for x in held.iter().map(|&x| x as usize).filter(|x| sensed.contains(x)) {
+                assert!(
+                    named.contains(&x),
+                    "{name} is unpacked from {x}, which the table does not name"
+                );
+            }
+        }
+        assert_eq!(
+            named.len(),
+            2 + sensed.len(),
+            "a place of the rows sensed that the table does not name"
+        );
+    }
+
+    /// And the renderer puts each there, whatever else it says: every one a
+    /// value of its own, the one its reader and a trace have.
+    #[test]
+    fn what_is_sensed_is_put_where_the_shaders_unpack_it() {
+        let module = shaders();
+        let mut s = Sense::UNKNOWN;
+        for (k, n) in NUMBERS.iter().enumerate() {
+            // (The key before is packed: C minor.)
+            put(&mut s, n, if n.preset == "uKeyWas" { 12.0 } else { 30.0 + k as f32 });
+        }
+        let globals = Globals::of(&Analysis::new(), &s, (1920, 1080), 1.0, 1.0 / 60.0);
+        let numbers: &[f32] = bytemuck::cast_slice(bytemuck::bytes_of(&globals));
+        let held = Walk::through(&module, numbers);
+        let names = Sense::trace_header();
+        for n in &NUMBERS {
+            let x = (n.read)(&s);
+            assert_eq!(
+                numbers[place(&module, n.row, n.at)],
+                x,
+                "{} is not put where the table has it",
+                n.preset
+            );
+            let at = names.split('\t').position(|name| name == n.trace).expect("a name");
+            assert_eq!(values(&s)[at].parse(), Ok(x), "{} is traced by another name", n.trace);
+        }
+        assert_eq!((&held["uKeyWasTonic"], &held["uKeyWasMinor"]), (&vec![0.0], &vec![1.0]));
+        // The key before comes apart in the shaders as it does in Rust.
+        for packed in [-1.0, 0.0, 9.0, 11.0, 12.0, 21.0, 23.0] {
+            let s = Sense {
+                key_change: [10.0, packed, 0.0, 0.0],
+                ..Sense::UNKNOWN
+            };
+            let globals = Globals::of(&Analysis::new(), &s, (1920, 1080), 1.0, 1.0 / 60.0);
+            let held = Walk::through(&module, bytemuck::cast_slice(bytemuck::bytes_of(&globals)));
+            let (tonic, minor) = s
+                .key_before()
+                .map_or((-1.0, 0.0), |(tonic, minor)| (tonic as f32, minor as u8 as f32));
+            assert_eq!(
+                (&held["uKeyWasTonic"], &held["uKeyWasMinor"]),
+                (&vec![tonic], &vec![minor]),
+                "packed as {packed}"
+            );
+        }
     }
 }
