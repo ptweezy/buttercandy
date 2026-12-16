@@ -15,6 +15,7 @@
 - Press `E` to see what buttercandy hears: the song and its part, the tempo and the beat, the key and the chord, and who is singing or playing.
 - The beat is followed better in real music, fast music such as drum and bass at its real tempo, and it is found sooner when a song begins, and again after a pause or a change of song.
 - The first beat of each bar is found right more often, and sooner when a song begins.
+- Bars keep their place when the tempo doubles or halves.
 - A music file's beats, bars and parts are worked out from the whole song.
 - The chord shown is right far more often, and changes less often.
 - Changes from one part of a song to the next are found far more often, and a part that comes back is known again.

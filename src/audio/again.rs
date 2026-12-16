@@ -32,6 +32,8 @@
 //! there, measured, the beat of a song skipped to was found better, and of
 //! one that another had faded into less well: such songs are left as they
 //! were.
+//!
+//! None of this is done for now: see `REPLAY`.
 
 use std::collections::VecDeque;
 
@@ -54,6 +56,13 @@ const WITH_IT: usize = A_SECOND;
 /// net first, for the beat is what is seen first. (Not at a hop at which a
 /// look has just been made, for all the nets hear that one.)
 const CATCH_UP: usize = 4;
+
+/// Whether a song told is heard again (a test may turn it on or off, to
+/// measure it: `BUTTERCANDY_REPLAY`). Not for now. Measured on songs as they
+/// follow one another in a day's listening, the beat in the ten seconds after
+/// a song was told was found no better for it, and after one told in error,
+/// of which there are nearly as many, it was found less well.
+const REPLAY: bool = false;
 
 /// Whether the bars of the count before stay where the song told turns out
 /// to be the same one after all (`grid::Stood`; a test may turn it on or
@@ -79,15 +88,14 @@ pub(super) struct Again {
     pub began: Option<f32>,
 }
 
-/// Whether songs are heard again (a test may say otherwise, to measure it:
-/// `BUTTERCANDY_REPLAY=0`).
+/// Whether songs are heard again (see `REPLAY`).
 pub(super) fn wanted() -> bool {
     #[cfg(test)]
     {
-        std::env::var("BUTTERCANDY_REPLAY").ok().is_none_or(|v| v != "0")
+        std::env::var("BUTTERCANDY_REPLAY").map_or(REPLAY, |v| v != "0")
     }
     #[cfg(not(test))]
-    true
+    REPLAY
 }
 
 /// Whether the bars may stay (see `SAME_SONG`).

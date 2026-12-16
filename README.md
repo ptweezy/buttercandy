@@ -81,11 +81,9 @@ or a **microphone**.
   are playing. In music from system audio or a microphone, where nothing
   says what is playing, it also tells when another song has begun, however
   the last gave way to it (played on, faded across, skipped or cut), and
-  tells a pause from a change of song; the new song's first seconds are then
-  heard again by themselves, so its beat and its parts are found sooner. The
-  mind was taught on songs laid one after another in every way music follows
-  music, where the truth is known for free. Five more small nets follow the
-  music twenty times a second:
+  tells a pause from a change of song. It was taught on songs laid one
+  after another in every way music follows music, where the truth is known
+  for free. Five more small nets follow the music twenty times a second:
   one keeps a fingerprint of the song, by which the mind tells one song
   from another; one says how fast the beat goes and where it falls, which
   the grid weighs against what it finds in the sound, and shows until it

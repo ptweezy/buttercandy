@@ -54,7 +54,7 @@
 //! - `BUTTERCANDY_EACH` prints a line for each stream.
 //! - `BUTTERCANDY_FPS=<rate>` hears as a display of that rate would, a
 //!   frame at a time (unset, a hundredth of a second at a time).
-//! - `BUTTERCANDY_REPLAY=0` hears no told song again from where it began
+//! - `BUTTERCANDY_REPLAY=1` hears a told song again from where it began
 //!   (again.rs).
 
 use std::collections::HashMap;

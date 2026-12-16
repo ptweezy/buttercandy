@@ -1806,11 +1806,12 @@ impl Analysis {
     ///   music: about a tenth of a second after its first sound;
     /// - by the mind, some seconds in: at the hop after the one the mind says
     ///   so in, whose look and notes the parts heard as before, or later
-    ///   where it was held back (`tell_allowed`). It has evidence of where
-    ///   the song began (`Mind::began`), from where the nets hear it again
-    ///   (again.rs): that may be further back than a part keeps what it
-    ///   heard (the grid takes the last second and a half for the new
-    ///   song's, and as much more as it was held back for);
+    ///   where it was held back (`tell_allowed`). The grid takes the last
+    ///   second and a half for the new song's (and as much more as it was
+    ///   held back for). Where told songs are heard again (again.rs), the
+    ///   parts are told when it began by the mind's evidence of it instead
+    ///   (`Mind::began`): that may be further back than a part keeps what
+    ///   it heard;
     /// - by the grid, where the music goes on at another tempo with another
     ///   sound: the last four seconds are the new song's.
     ///
@@ -1830,9 +1831,9 @@ impl Analysis {
     }
 
     /// How long ago the song just told began, in seconds. Where the mind
-    /// told of it, a hop ago, by its evidence of it (`hear_again`); else as
-    /// the grid reckons it: as much of what it heard as it goes on by, which
-    /// it takes to be the new song's.
+    /// told of it, a hop ago, and it is heard again, by the mind's evidence
+    /// of it (`hear_again`); else as the grid reckons it: as much of what it
+    /// heard as it goes on by, which it takes to be the new song's.
     fn song_ago(&self) -> f32 {
         match self.again.began {
             Some(ago) => ago + self.pace,
@@ -4283,8 +4284,20 @@ pub(crate) mod tests {
     /// been unsure of it by then, nor where the grid has told one itself.
     #[test]
     fn a_song_that_may_not_be_told_yet_is_told_later() {
+        // (The parts are told that it began where the grid takes it to have;
+        // or, where told songs are heard again, where the mind had evidence
+        // of it: it was sure at its second thought of it, half a second
+        // after the first.)
+        told_later(false, 1.5);
+        told_later(true, 0.71);
+    }
+
+    /// The same, where told songs are heard again or not, and the parts are
+    /// told that it began `before` seconds before the mind told of it.
+    fn told_later(heard_again: bool, before: f64) {
         let tap = Tap::new();
         let mut a = Analysis::new().mindful();
+        a.again.on = heard_again;
         // (One song, played on and on.)
         let played = std::cell::Cell::new(0.0f32);
         let play = |a: &mut Analysis, seconds: f32| {
@@ -4309,9 +4322,7 @@ pub(crate) mod tests {
         assert_eq!(a.form.songs, 1.0);
         // Held back for three seconds, and told when it may be: the grid
         // goes by what came from a second and a half before the mind told
-        // of it, as ever; and the parts are told that it began where the
-        // mind had evidence of it (it was sure at its second thought of it,
-        // half a second after the first).
+        // of it, as ever.
         a.tells_held = true;
         let said = tells(&mut a);
         play(&mut a, 3.0);
@@ -4328,7 +4339,7 @@ pub(crate) mod tests {
         assert!(at - said > 2.95, "told {} s after the mind told of it", at - said);
         let began = said - (at - ago as f64);
         assert!(
-            (began - 0.71).abs() < 0.07,
+            (began - before).abs() < 0.07,
             "began {began} s before the mind told of it"
         );
         // (Told once.)
