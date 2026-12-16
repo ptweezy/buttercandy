@@ -10,8 +10,9 @@
 //! - `rwc-p` (as in real.rs): the RWC Music Database, Popular Music (Goto,
 //!   Hashiguchi, Nishimura and Oka, 2002), with the AIST Annotation (Goto,
 //!   2006), and the chords Cho and Bello marked in its songs. No key is
-//!   marked: a song's key is taken as the one whose scale best fits the
-//!   notes of its marked chords, as teach/marks.py takes one from BTC's.
+//!   marked: a song's keys, one after another, are taken from its marked
+//!   chords (`key_stretches`), the key of each stretch being the one whose
+//!   scale best fits their notes, as teach/marks.py takes one from BTC's.
 //! - `aam`: AAM, the Artificial Audio Multitracks (Ostermann and Vatolkin,
 //!   CC BY 4.0), whose makers wrote down the key of every part of every
 //!   song. Only the tenth kept back from teaching is heard (the songs
@@ -20,9 +21,10 @@
 //!
 //! `BUTTERCANDY_HELD` set hears the held half instead (RWC's odd songs,
 //! AAM's odd tens), `BUTTERCANDY_SETS=rwc-p` or `aam` only that set,
-//! `BUTTERCANDY_EACH` set prints every recording's own line, and
-//! `BUTTERCANDY_AAM` names AAM's folder (`~/buttercandy-teach/aam` if not
-//! given). `BUTTERCANDY_CHORDS_AFRESH=1` has the harmony net begin again
+//! `BUTTERCANDY_EACH` set prints every recording's own line,
+//! `BUTTERCANDY_TELLINGS` names a folder `real_keys` writes every chord and
+//! key told to (`Tellings`), and `BUTTERCANDY_AAM` names AAM's folder
+//! (`~/buttercandy-teach/aam` if not given). `BUTTERCANDY_CHORDS_AFRESH=1` has the harmony net begin again
 //! after a silence (pull.rs), and `BUTTERCANDY_KEYS_BY_SONG=1` shows the
 //! key heard song by song (harmony.rs).
 
@@ -36,6 +38,7 @@ use crate::audio::judge::Score;
 use crate::audio::player;
 use crate::audio::real::{self, each};
 use crate::audio::ring::Tap;
+use crate::audio::scores;
 
 /// What is kept of a song of the band's as it is heard for the scoreboard,
 /// and its score (trials/mod.rs).
@@ -59,12 +62,18 @@ const NEAR: f64 = 0.35;
 const KEY_TOLD: f32 = 0.3;
 /// A whole song's key is judged from this far in (seconds).
 const SETTLED: f64 = 30.0;
-/// Of AAM's parts, those at least this long are judged (seconds), from
-/// this far into each.
-const PART_LONG: f64 = 12.0;
-const PART_IN: f64 = 8.0;
+/// A told key is judged where one key stands at least this long (seconds),
+/// from this far into it.
+const KEY_LONG: f64 = 12.0;
+const KEY_IN: f64 = 8.0;
 /// A change of key counts as told if it is told within this long of it.
 const KEY_WITHIN: f64 = 8.0;
+/// What a change of key has to be worth where a song's keys are taken from
+/// its marked chords: this many seconds of chords that fit the new key
+/// perfectly and the old one not at all. (About what eight bars in a
+/// distant key come to, there and back: chords fit their own key 0.6 to 0.8
+/// better than one a semitone, a tone or a third away.)
+const CHANGE: f64 = 5.0;
 /// How long after a change of song the key is judged, in three spans.
 const AFTER: [f64; 4] = [0.0, 10.0, 30.0, 60.0];
 
@@ -205,13 +214,17 @@ pub(super) fn marked_notes(label: &str) -> Option<([bool; 12], u8)> {
 /// triad (none where none is marked, or another kind of chord).
 type Marked = (f64, f64, Option<Chord>);
 
+/// A stretch of a piece of music in one key: from when to when (seconds),
+/// and the key.
+type InKey = (f64, f64, Chord);
+
 /// An RWC popular song: its name, where it is, its marked chords, and the
-/// key they fit.
+/// keys they stand in.
 struct Song {
     name: String,
     audio: PathBuf,
     chords: Vec<Marked>,
-    key: Option<Chord>,
+    keys: Vec<InKey>,
 }
 
 /// The RWC popular songs of the half heard, every other one as in real.rs.
@@ -232,51 +245,86 @@ fn rwc_songs() -> Vec<Song> {
                     Some((from, to, triad(cells.next()?.trim())))
                 })
                 .collect();
-            let key = fitted_key(&chords);
+            let keys = key_stretches(&chords);
             Song {
                 name,
                 audio,
                 chords,
-                key,
+                keys,
             }
         })
         .collect()
 }
 
-/// The key whose scale best fits the notes of the marked chords, each for
-/// as long as it lasts (by the Krumhansl-Kessler profiles, as
-/// teach/marks.py fits a key to a song's chords); `None` where fewer than
-/// ten seconds of chords are marked.
-fn fitted_key(chords: &[Marked]) -> Option<Chord> {
-    let mut whole = [0.0f64; 12];
-    for &(from, to, chord) in chords {
-        if let Some(chord) = chord {
-            for n in chord.notes() {
-                whole[n as usize] += to - from;
+/// The keys of a song, one after another, taken from its marked chords: of
+/// all ways through them, the one whose chords fit the keys they stand in
+/// best, each for as long as it lasts, less `CHANGE` for every change of
+/// key. How well a chord fits a key is the correlation of its three notes
+/// with the key's Krumhansl-Kessler profile; so over one stretch the key is
+/// the one whose scale best fits the notes of its chords, as teach/marks.py
+/// fits one to a whole song. The first key stands from the song's start,
+/// the last for good. None where fewer than ten seconds of chords are
+/// marked.
+fn key_stretches(chords: &[Marked]) -> Vec<InKey> {
+    let chords: Vec<(f64, f64, Chord)> = chords
+        .iter()
+        .filter_map(|&(from, to, c)| Some((from, to, c?)))
+        .collect();
+    if chords.iter().map(|c| c.1 - c.0).sum::<f64>() < 10.0 {
+        return Vec::new();
+    }
+    let greatest = |v: &[f64; 24]| (0..24).fold(0, |b, k| if v[k] > v[b] { k } else { b });
+    // How well the best way that stands in each key now has done; and, at
+    // each chord, the key each such way stood in before it.
+    let mut best = [0.0f64; 24];
+    let mut came: Vec<[usize; 24]> = Vec::with_capacity(chords.len());
+    for &(from, to, chord) in &chords {
+        let mut notes = [0.0f64; 12];
+        for n in chord.notes() {
+            notes[n as usize] = 1.0;
+        }
+        let top = greatest(&best);
+        let was: [usize; 24] = std::array::from_fn(|k| if best[k] >= best[top] - CHANGE { k } else { top });
+        best = std::array::from_fn(|k| {
+            let key = Chord::of(k);
+            let profile = if key.minor { &MINOR } else { &MAJOR };
+            let fit = pearson(&notes, |pc| profile[(pc + 12 - key.root as usize) % 12]);
+            best[was[k]] - if was[k] == k { 0.0 } else { CHANGE } + (to - from) * fit
+        });
+        came.push(was);
+    }
+    // Back through the best of them all, and its stretches.
+    let mut key = greatest(&best);
+    let mut path = Vec::with_capacity(chords.len());
+    for was in came.iter().rev() {
+        path.push(key);
+        key = was[key];
+    }
+    let mut out: Vec<InKey> = Vec::new();
+    for (&(from, ..), key) in chords.iter().zip(path.into_iter().rev().map(Chord::of)) {
+        match out.last_mut() {
+            Some(last) if last.2 == key => {}
+            Some(last) => {
+                last.1 = from;
+                out.push((from, f64::INFINITY, key));
             }
+            None => out.push((0.0, f64::INFINITY, key)),
         }
     }
-    // (Each chord counts its three notes: thirty seconds of notes.)
-    if whole.iter().sum::<f64>() < 30.0 {
-        return None;
-    }
-    let mut best = (f64::MIN, None);
-    for minor in [false, true] {
-        let profile = if minor { &MINOR } else { &MAJOR };
-        for root in 0..12 {
-            let fit = pearson(&whole, |pc| profile[(pc + 12 - root) % 12]);
-            if fit > best.0 {
-                best = (
-                    fit,
-                    Some(Chord {
-                        root: root as u8,
-                        minor,
-                    }),
-                );
-            }
-        }
-    }
-    best.1
+    out
+}
+
+/// The key standing at `t`, and since when.
+fn standing(keys: &[InKey], t: f64) -> Option<(Chord, f64)> {
+    let &(from, _, key) = keys.iter().find(|k| t >= k.0 && t < k.1)?;
+    Some((key, from))
+}
+
+/// The key a told one is judged against at `t`: where one stands for
+/// `KEY_LONG` or more, from `KEY_IN` into it.
+fn judged(keys: &[InKey], t: f64) -> Option<Chord> {
+    let &(from, to, key) = keys.iter().find(|k| t >= k.0 && t < k.1)?;
+    (to - from >= KEY_LONG && t >= from + KEY_IN).then_some(key)
 }
 
 /// Pearson's correlation between `v` and `p` over the twelve pitch classes.
@@ -350,24 +398,119 @@ fn median_and_90th(v: &mut [f64]) -> (f64, f64) {
     (v[v.len() / 2], v[(v.len() * 9 / 10).min(v.len() - 1)])
 }
 
-/// How many equal spans of belief (0..1) its calibration is counted in.
-const FIFTHS: usize = 5;
+/// How far a belief (0..1) is to be believed: in each of five equal spans
+/// of it, how many moments it lay there, their belief summed, and how many
+/// of them were right.
+#[derive(Clone, Copy, Default)]
+struct Believed([(usize, f64, usize); 5]);
+
+impl Believed {
+    fn add(&mut self, belief: f32, right: bool) {
+        let belief = belief.clamp(0.0, 1.0);
+        let fifths = self.0.len();
+        let fifth = &mut self.0[((belief * fifths as f32) as usize).min(fifths - 1)];
+        *fifth = (fifth.0 + 1, fifth.1 + belief as f64, fifth.2 + right as usize);
+    }
+
+    fn sum(all: impl Iterator<Item = Self>) -> Self {
+        let mut out = Self::default();
+        for one in all {
+            for (sum, one) in out.0.iter_mut().zip(one.0) {
+                *sum = (sum.0 + one.0, sum.1 + one.1, sum.2 + one.2);
+            }
+        }
+        out
+    }
+
+    /// The expected calibration error: how far the share right lies from the
+    /// belief in each fifth, weighed by how many moments it holds.
+    fn error(&self) -> f64 {
+        let all: usize = self.0.iter().map(|f| f.0).sum();
+        self.0.iter().map(|f| (f.2 as f64 - f.1).abs()).sum::<f64>() / all.max(1) as f64
+    }
+
+    /// Whether the share right rises with each fifth that holds any moments.
+    fn rises(&self) -> bool {
+        let shares: Vec<f64> = self
+            .0
+            .iter()
+            .filter(|f| f.0 > 0)
+            .map(|f| f.2 as f64 / f.0 as f64)
+            .collect();
+        shares.windows(2).all(|w| w[1] > w[0])
+    }
+
+    fn line(&self) -> String {
+        let all: usize = self.0.iter().map(|f| f.0).sum();
+        let cells: Vec<String> = self
+            .0
+            .iter()
+            .enumerate()
+            .map(|(i, f)| {
+                let of = |n: f64| n / f.0.max(1) as f64;
+                format!(
+                    "{:.1}-{:.1}: {:.1}% of the time, right {:.1}% (belief {:.2})",
+                    i as f64 / self.0.len() as f64,
+                    (i + 1) as f64 / self.0.len() as f64,
+                    100.0 * f.0 as f64 / all.max(1) as f64,
+                    100.0 * of(f.2 as f64),
+                    of(f.1)
+                )
+            })
+            .collect();
+        format!(
+            "{}; expected calibration error {:.3}; the share right rises with each fifth: {}",
+            cells.join("; "),
+            self.error(),
+            if self.rises() { "yes" } else { "no" }
+        )
+    }
+}
 
 /// What came of hearing one RWC song: the changes of chord told (when each
 /// began, as dated back, and when it was told), and of the chord settled;
-/// the marked ones; how often the chord told and the chord settled were the
-/// marked triad (right, of how many moments); in each fifth of the chord's
-/// belief, how many moments, their belief summed and how many were right;
-/// and how long the song is (minutes).
+/// both as chords dated back (`date_back`); the marked ones; how often the
+/// chord told and the chord settled were the marked triad (right, of how
+/// many moments), and the moments counted with their marked triad; the
+/// chord's belief over them, and the harmony net's own word on the chord
+/// told; and how long the song is (minutes).
 struct Told {
     changes: Vec<(f64, f64)>,
     settled: Vec<(f64, f64)>,
+    told_line: Vec<(f64, Chord)>,
+    settled_line: Vec<(f64, Chord)>,
     marked: Vec<f64>,
     right: usize,
     settled_right: usize,
     all: usize,
-    belief: [(usize, f64, usize); FIFTHS],
+    moments: Vec<(f64, Chord)>,
+    belief: Believed,
+    word: Believed,
     minutes: f64,
+}
+
+/// A stream of chords as it would read dated back: `chord` from `began`
+/// on, cutting short any told before it that it is dated back past.
+fn date_back(line: &mut Vec<(f64, Chord)>, began: f64, chord: Chord) {
+    while line.last().is_some_and(|l| l.0 >= began) {
+        line.pop();
+    }
+    line.push((began, chord));
+}
+
+/// Of the `moments` counted (each with its marked triad, in order), how
+/// many a stream dated back (`line`, from `date_back`) has right.
+fn right_dated_back(line: &[(f64, Chord)], moments: &[(f64, Chord)]) -> usize {
+    let mut i = 0;
+    moments
+        .iter()
+        .filter(|&&(t, marked)| {
+            while i + 1 < line.len() && line[i + 1].0 <= t {
+                i += 1;
+            }
+            line.get(i).is_some_and(|l| l.0 <= t && l.1 == marked)
+        })
+        .count()
 }
 
 /// Each marked change (`marked`, in order) matched with the first change
@@ -418,21 +561,37 @@ fn real_pull() {
         let mut out = Told {
             changes: Vec::new(),
             settled: Vec::new(),
+            told_line: Vec::new(),
+            settled_line: Vec::new(),
             marked: marked_changes(&song.chords),
             right: 0,
             settled_right: 0,
             all: 0,
-            belief: [(0, 0.0, 0); FIFTHS],
+            moments: Vec::new(),
+            belief: Believed::default(),
+            word: Believed::default(),
             minutes: audio.len() as f64 / (2.0 * RATE as f64 * 60.0),
         };
         let (mut last, mut last_settled) = (None, None);
         hear(&audio, |a, t| {
             let (chord, settled) = (a.chords.chord, a.pull.settled);
-            if last.is_some_and(|l| l != chord) {
-                out.changes.push((t - a.chords.held as f64, t));
+            match last {
+                None => date_back(&mut out.told_line, f64::NEG_INFINITY, chord),
+                Some(l) if l != chord => {
+                    let began = t - a.chords.held as f64;
+                    out.changes.push((began, t));
+                    date_back(&mut out.told_line, began, chord);
+                }
+                _ => {}
             }
-            if last_settled.is_some_and(|l| l != settled) {
-                out.settled.push((t - (a.time - a.pull.settled_since), t));
+            match last_settled {
+                None => date_back(&mut out.settled_line, f64::NEG_INFINITY, settled),
+                Some(l) if l != settled => {
+                    let began = t - (a.time - a.pull.settled_since);
+                    out.settled.push((began, t));
+                    date_back(&mut out.settled_line, began, settled);
+                }
+                _ => {}
             }
             (last, last_settled) = (Some(chord), Some(settled));
             // (As real_chords counts: not in a marked chord's first 0.3 s.)
@@ -442,13 +601,9 @@ fn real_pull() {
                 out.all += 1;
                 out.right += (chord == marked) as usize;
                 out.settled_right += (settled == marked) as usize;
-                let belief = a.chords.belief.clamp(0.0, 1.0);
-                let fifth = &mut out.belief[((belief * FIFTHS as f32) as usize).min(FIFTHS - 1)];
-                *fifth = (
-                    fifth.0 + 1,
-                    fifth.1 + belief as f64,
-                    fifth.2 + (chord == marked) as usize,
-                );
+                out.moments.push((t, marked));
+                out.belief.add(a.chords.belief, chord == marked);
+                out.word.add(a.chords.chords_heard[chord.index()], chord == marked);
             }
         });
         out
@@ -479,7 +634,7 @@ fn real_pull() {
     let minutes: f64 = told.iter().map(|t| t.minutes).sum();
     let all_told: usize = told.iter().map(|t| t.changes.len()).sum();
     let all_marked: usize = told.iter().map(|t| t.marked.len()).sum();
-    let (f, found_share, right_share) = f_found_right(found, all_told, all_marked);
+    let (change_f, found_share, right_share) = f_found_right(found, all_told, all_marked);
     let right = told.iter().map(|t| t.right as f64 / t.all.max(1) as f64).sum::<f64>() / told.len() as f64;
     let (late, late90) = median_and_90th(&mut late);
     let (dated, _) = median_and_90th(&mut dated);
@@ -495,60 +650,20 @@ fn real_pull() {
         all_marked as f64 / minutes
     );
     println!(
-        "the changes told, dated back to when they began, against the marked, within {NEAR} s: F {f:.1}% (found {found_share:.1}%, right {right_share:.1}%)"
+        "the changes told, dated back to when they began, against the marked, within {NEAR} s: F {change_f:.1}% (found {found_share:.1}%, right {right_share:.1}%)"
     );
     println!(
         "a change told, after the marked one: median {late:.2} s, 90th percentile {late90:.2} s; dated back to {dated:+.2} s of it (median)"
     );
     println!("-- new --");
-    // B1: in each fifth of belief, the share of moments the chord was right,
-    // against the belief itself; the expected calibration error over all.
-    let mut fifths = [(0usize, 0.0f64, 0usize); FIFTHS];
-    for t in &told {
-        for (sum, one) in fifths.iter_mut().zip(&t.belief) {
-            *sum = (sum.0 + one.0, sum.1 + one.1, sum.2 + one.2);
-        }
-    }
-    let moments: usize = fifths.iter().map(|f| f.0).sum();
-    let ece: f64 = fifths
-        .iter()
-        .filter(|f| f.0 > 0)
-        .map(|f| f.0 as f64 / moments.max(1) as f64 * (f.2 as f64 / f.0 as f64 - f.1 / f.0 as f64).abs())
-        .sum();
-    let shares: Vec<Option<f64>> = fifths
-        .iter()
-        .map(|f| (f.0 > 0).then(|| f.2 as f64 / f.0 as f64))
-        .collect();
-    let rises = shares.windows(2).all(|w| match (w[0], w[1]) {
-        (Some(a), Some(b)) => b > a,
-        _ => true,
-    });
-    let cells: Vec<String> = fifths
-        .iter()
-        .enumerate()
-        .map(|(i, f)| {
-            format!(
-                "{:.1}-{:.1}: {:4.1}% of the time, right {}",
-                i as f64 / FIFTHS as f64,
-                (i + 1) as f64 / FIFTHS as f64,
-                100.0 * f.0 as f64 / moments.max(1) as f64,
-                if f.0 > 0 {
-                    format!(
-                        "{:5.1}% (belief {:.2})",
-                        100.0 * f.2 as f64 / f.0 as f64,
-                        f.1 / f.0 as f64
-                    )
-                } else {
-                    "-".to_string()
-                }
-            )
-        })
-        .collect();
-    println!(
-        "B1, the chord's belief over the same moments: {}; expected calibration error {ece:.3}; the share right rises with each fifth: {}",
-        cells.join("; "),
-        if rises { "yes" } else { "no" }
+    // B1: the belief of the chord told; and, to see what it is made of, the
+    // net's own word on that chord, before it is eased.
+    let (belief, word) = (
+        Believed::sum(told.iter().map(|t| t.belief)),
+        Believed::sum(told.iter().map(|t| t.word)),
     );
+    println!("B1, the chord's belief over the same moments: {}", belief.line());
+    println!("(the net's own word on the chord told, not eased: {})", word.line());
     // B2: the chord settled, against the chord told.
     let all_settled: usize = told.iter().map(|t| t.settled.len()).sum();
     let (f, found_share, right_share) = f_found_right(settled_found, all_settled, all_marked);
@@ -558,14 +673,39 @@ fn real_pull() {
         .sum::<f64>()
         / told.len() as f64;
     let (settled_late, settled_late90) = median_and_90th(&mut settled_late);
+    // (Each song counts alike, as above.)
+    let dated_back = |line: fn(&Told) -> &[(f64, Chord)]| {
+        told.iter()
+            .map(|t| right_dated_back(line(t), &t.moments) as f64 / t.all.max(1) as f64)
+            .sum::<f64>()
+            / told.len() as f64
+    };
+    let (told_back, settled_back) = (dated_back(|t| &t.told_line), dated_back(|t| &t.settled_line));
     println!(
-        "B2, the chord settled (a chord told, once it has held a beat): {:.1} changes a minute (told {:.1}, marked {:.1}); against the marked within {NEAR} s, dated back: F {f:.1}% (found {found_share:.1}%, right {right_share:.1}%); right {:.1}% of the time (told {:.1}%); a settled change known a median {settled_late:.2} s after the marked one (90th percentile {settled_late90:.2} s)",
+        "B2, the chord settled (a chord told, once it has held a beat): {:.1} changes a minute (told {:.1}, marked {:.1}); against the marked within {NEAR} s, dated back: F {f:.1}% (found {found_share:.1}%, right {right_share:.1}%); a settled change known a median {settled_late:.2} s after the marked one (90th percentile {settled_late90:.2} s)",
         all_settled as f64 / minutes,
         all_told as f64 / minutes,
         all_marked as f64 / minutes,
-        100.0 * settled_right,
-        100.0 * right
     );
+    println!(
+        "B2, the chord right over the same moments: settled {:.1}% as it stands at each (told {:.1}%); dated back, settled {:.1}% (told {:.1}%)",
+        100.0 * settled_right,
+        100.0 * right,
+        100.0 * settled_back,
+        100.0 * told_back
+    );
+    for (name, value) in [
+        ("chord right", 100.0 * right),
+        ("change F", change_f),
+        ("changes a minute", all_told as f64 / minutes),
+        ("belief error", belief.error()),
+        ("settled changes a minute", all_settled as f64 / minutes),
+        ("settled change F", f),
+        ("settled right dated back", 100.0 * settled_back),
+        ("told right dated back", 100.0 * told_back),
+    ] {
+        scores::row("real_pull", "rwc-p", name, value);
+    }
 }
 
 /// An AAM song of the half heard: its number, its mix, and its parts (when
@@ -613,6 +753,22 @@ fn aam_parts(text: &str) -> Vec<(f64, Option<Chord>)> {
         .collect()
 }
 
+/// The stretches of one key in an AAM song: its parts, those that follow
+/// one another in the same key taken together. (A part with no key is in
+/// none, and ends one.)
+fn runs(parts: &[(f64, Option<Chord>)]) -> Vec<InKey> {
+    let mut out: Vec<InKey> = Vec::new();
+    for w in parts.windows(2) {
+        let (from, to) = (w[0].0, w[1].0);
+        let Some(key) = w[0].1 else { continue };
+        match out.last_mut() {
+            Some(last) if last.1 == from && last.2 == key => last.1 = to,
+            _ => out.push((from, to, key)),
+        }
+    }
+    out
+}
+
 /// The songs kept back of AAM (numbered in tens), of the half heard.
 fn aam_songs() -> Vec<AamSong> {
     let root = aam_root();
@@ -633,10 +789,11 @@ fn aam_songs() -> Vec<AamSong> {
         .collect()
 }
 
-/// The key as the app tells it, on the RWC popular songs (whose key is
+/// The key as the app tells it, on the RWC popular songs (whose keys are
 /// taken from their marked chords) and on AAM's songs (whose every part's
-/// key is known): how often it is right, how often it changes where it
-/// should not, how soon it is first told, and how soon a change of key is.
+/// key is known): how often it is right, how often it changes to a key that
+/// does not stand, how soon it is first told, and how soon a change of key
+/// is.
 #[test]
 #[ignore = "needs the recordings; prints a table"]
 fn real_keys() {
@@ -668,46 +825,191 @@ impl Which {
     }
 }
 
-/// What came of hearing one RWC song's key: after its first 30 s, the
-/// key's score summed, of how many moments, and how many of those exactly
-/// right, and how many times it changed then; when it was first told, and
-/// how it scored then.
-#[derive(Default)]
+/// A change of key marked in a song: when, until when the new key stands,
+/// which it is, and how long after the change it was told, if it was
+/// before the next one (or within `KEY_WITHIN`).
+#[derive(Clone)]
+struct KeyTurn {
+    at: f64,
+    to: f64,
+    key: Chord,
+    told: Option<f64>,
+}
+
+/// What came of following a key through one song: over the moments it is
+/// judged at (`judged`), their number, its score summed (`key_score`), how
+/// often it was exactly right, and how often it changed there to a key that
+/// was not the one standing; how often it changed in all; the song's own
+/// changes of key; and when a key was first told, and how it scored then.
+#[derive(Clone, Default)]
 struct KeyHeard {
-    score: f64,
     all: usize,
+    score: f64,
     exact: usize,
+    wrong: usize,
     switches: usize,
+    turns: Vec<KeyTurn>,
     first: Option<(f64, f64)>,
     last: Option<Chord>,
 }
 
+impl KeyHeard {
+    /// Of a song in `keys`, nothing heard yet.
+    fn new(keys: &[InKey]) -> Self {
+        let turns = keys
+            .windows(2)
+            .filter(|w| w[0].1 == w[1].0)
+            .map(|w| KeyTurn {
+                at: w[1].0,
+                to: w[1].1,
+                key: w[1].2,
+                told: None,
+            })
+            .collect();
+        Self {
+            turns,
+            ..Self::default()
+        }
+    }
+
+    /// The key told `t` seconds into a song in `keys`, and how sure, judged
+    /// from `from` on.
+    fn hear(&mut self, keys: &[InKey], from: f64, t: f64, (key, sure): (Chord, f32)) {
+        if self.first.is_none() && sure >= KEY_TOLD {
+            let score = standing(keys, t).map_or(0.0, |(right, _)| key_score(key, right));
+            self.first = Some((t, score));
+        }
+        let switched = self.last.is_some_and(|l| l != key);
+        self.last = Some(key);
+        self.switches += (switched && t >= from) as usize;
+        if t >= from
+            && let Some(right) = judged(keys, t)
+        {
+            self.all += 1;
+            self.score += key_score(key, right);
+            self.exact += (key == right) as usize;
+            self.wrong += (switched && key != right) as usize;
+        }
+        if switched {
+            for turn in self.turns.iter_mut().filter(|turn| turn.told.is_none()) {
+                if key == turn.key && t > turn.at && t <= turn.to.max(turn.at + KEY_WITHIN) {
+                    turn.told = Some(t - turn.at);
+                }
+            }
+        }
+    }
+
+    /// How long it was judged (minutes).
+    fn minutes(&self) -> f64 {
+        self.all as f64 / 6000.0
+    }
+}
+
+/// The line for how soon the changes of key marked in the songs are told.
+fn key_turns_line(heard: &[&KeyHeard]) -> (String, f64) {
+    let all: usize = heard.iter().map(|h| h.turns.len()).sum();
+    let told: Vec<f64> = heard
+        .iter()
+        .flat_map(|h| h.turns.iter().filter_map(|t| t.told))
+        .collect();
+    let (mut soon, mut late): (Vec<f64>, Vec<f64>) = told.into_iter().partition(|&t| t <= KEY_WITHIN);
+    let share = |n: usize| 100.0 * n as f64 / all.max(1) as f64;
+    let (soon_share, late_share) = (share(soon.len()), share(late.len()));
+    let line = format!(
+        "{all} changes of key: {soon_share:.1}% told within {KEY_WITHIN:.0} s (median {:.1} s after), {late_share:.1}% later, before the next (median {:.1} s after)",
+        median_and_90th(&mut soon).0,
+        median_and_90th(&mut late).0
+    );
+    (line, soon_share)
+}
+
+/// Everything told of the chord and the key through a song, line by line,
+/// to be looked into and scored again elsewhere: `C`, a change of the chord
+/// told (when it began, as dated back, when it was told, its root, and
+/// whether it is minor); `K` and `k`, the key shown and the key heard song
+/// by song where they change (when, the root, whether minor); `S` and `s`,
+/// when each was first told; `E`, where the song ends.
+#[derive(Default)]
+struct Tellings {
+    text: String,
+    chord: Option<Chord>,
+    keys: [Option<Chord>; 2],
+    told: [bool; 2],
+}
+
+impl Tellings {
+    fn hear(&mut self, a: &Analysis, t: f64) {
+        use std::fmt::Write as _;
+        let chord = a.chords.chord;
+        if self.chord.is_some_and(|l| l != chord) {
+            let began = t - a.chords.held as f64;
+            let _ = writeln!(
+                self.text,
+                "C\t{began:.4}\t{t:.2}\t{}\t{}",
+                chord.root, chord.minor as u8
+            );
+        }
+        self.chord = Some(chord);
+        for (which, [change, first]) in WHICH.into_iter().zip([["K", "S"], ["k", "s"]]) {
+            let (key, sure) = which.of(a);
+            if self.keys[which as usize] != Some(key) {
+                let _ = writeln!(self.text, "{change}\t{t:.2}\t{}\t{}", key.root, key.minor as u8);
+            }
+            self.keys[which as usize] = Some(key);
+            if !self.told[which as usize] && sure >= KEY_TOLD {
+                self.told[which as usize] = true;
+                let _ = writeln!(self.text, "{first}\t{t:.2}");
+            }
+        }
+    }
+
+    /// Written as `<BUTTERCANDY_TELLINGS>/<set>/<name>.tsv`, if that names a
+    /// folder.
+    fn keep(self, set: &str, name: &str, seconds: f64) {
+        let Some(dir) = std::env::var_os("BUTTERCANDY_TELLINGS") else {
+            return;
+        };
+        let dir = PathBuf::from(dir).join(set);
+        std::fs::create_dir_all(&dir).expect("the tellings' folder");
+        let text = format!("{}E\t{seconds:.4}\n", self.text);
+        std::fs::write(dir.join(format!("{name}.tsv")), text).expect("the tellings");
+    }
+}
+
+/// Hears `audio`, a song in `keys`, and follows both keys told (`WHICH`)
+/// through it, judged from `from` on. Everything told is kept where
+/// `BUTTERCANDY_TELLINGS` says, as `name` of `set`.
+fn follow_keys(audio: &[f32], keys: &[InKey], from: f64, set: &str, name: &str) -> [KeyHeard; 2] {
+    let mut out = [KeyHeard::new(keys), KeyHeard::new(keys)];
+    let mut tellings = Tellings::default();
+    hear(audio, |a, t| {
+        for (out, which) in out.iter_mut().zip(WHICH) {
+            out.hear(keys, from, t, which.of(a));
+        }
+        tellings.hear(a, t);
+    });
+    tellings.keep(set, name, audio.len() as f64 / (2.0 * RATE as f64));
+    out
+}
+
+/// What a row of the scores is called for a key of `WHICH`.
+fn key_row(set: &str, which: Which, name: &str, value: f64) {
+    let name = match which {
+        Which::Shown => name.to_string(),
+        Which::BySong => format!("{name}, song by song"),
+    };
+    scores::row("real_keys", set, &name, value);
+}
+
 fn rwc_keys() {
-    let songs: Vec<Song> = rwc_songs().into_iter().filter(|s| s.key.is_some()).collect();
+    let songs: Vec<Song> = rwc_songs().into_iter().filter(|s| !s.keys.is_empty()).collect();
     if songs.is_empty() {
         println!("rwc-p: not there (looked in {})", real::root().display());
         return;
     }
     let heard: Vec<[KeyHeard; 2]> = each(&songs, |song| {
         let audio = player::decode(&song.audio, RATE).unwrap_or_else(|e| panic!("{}: {e}", song.name));
-        let right = song.key.unwrap_or_default();
-        let mut out: [KeyHeard; 2] = Default::default();
-        hear(&audio, |a, t| {
-            for (h, which) in out.iter_mut().zip(WHICH) {
-                let (key, sure) = which.of(a);
-                if h.first.is_none() && sure >= KEY_TOLD {
-                    h.first = Some((t, key_score(key, right)));
-                }
-                if t >= SETTLED {
-                    h.score += key_score(key, right);
-                    h.all += 1;
-                    h.exact += (key == right) as usize;
-                    h.switches += h.last.is_some_and(|l| l != key) as usize;
-                }
-                h.last = Some(key);
-            }
-        });
-        out
+        follow_keys(&audio, &song.keys, SETTLED, "rwc", &song.name)
     });
     for which in WHICH {
         if let Which::BySong = which {
@@ -715,75 +1017,66 @@ fn rwc_keys() {
             println!("the key heard song by song:");
         }
         let heard: Vec<&KeyHeard> = heard.iter().map(|h| &h[which as usize]).collect();
-        rwc_key_lines(&songs, &heard);
+        rwc_key_lines(&songs, &heard, which);
     }
 }
 
 /// The lines for the key heard in the RWC songs.
-fn rwc_key_lines(songs: &[Song], heard: &[&KeyHeard]) {
+fn rwc_key_lines(songs: &[Song], heard: &[&KeyHeard], which: Which) {
     let n = songs.len() as f64;
     let score = heard.iter().map(|h| h.score / h.all.max(1) as f64).sum::<f64>() / n;
     let exact = heard.iter().map(|h| h.exact as f64 / h.all.max(1) as f64).sum::<f64>() / n;
     let switches = heard.iter().map(|h| h.switches as f64).sum::<f64>() / n;
-    let steady = heard.iter().filter(|h| h.switches == 0).count();
+    let wrong = heard.iter().map(|h| h.wrong as f64).sum::<f64>() / n;
+    let steady = heard.iter().filter(|h| h.wrong == 0).count();
     let mut firsts: Vec<f64> = heard.iter().filter_map(|h| h.first.map(|f| f.0)).collect();
     let first_right = heard.iter().filter(|h| h.first.is_some_and(|f| f.1 == 1.0)).count();
     let first_relative = heard.iter().filter(|h| h.first.is_some_and(|f| f.1 == 0.5)).count();
     let (first, first90) = median_and_90th(&mut firsts);
-    let minor = songs.iter().filter(|s| s.key.is_some_and(|k| k.minor)).count();
     if std::env::var("BUTTERCANDY_EACH").is_ok() {
         for (song, h) in songs.iter().zip(heard) {
+            let keys: Vec<String> = song
+                .keys
+                .iter()
+                .map(|(from, _, key)| format!("{} from {from:.0}", key.name()))
+                .collect();
             println!(
-                "{:12} key {:9} after 30 s {:5.1}% (exactly {:5.1}%), {:3} switches, first told {}",
+                "{:12} after 30 s {:5.1}% (exactly {:5.1}%), {:3} switches, {:3} false, first told {}; in {}",
                 song.name,
-                song.key.map_or("-".into(), |k| format!(
-                    "{}{}",
-                    k.name(),
-                    if k.minor { "" } else { " maj" }
-                )),
                 100.0 * h.score / h.all.max(1) as f64,
                 100.0 * h.exact as f64 / h.all.max(1) as f64,
                 h.switches,
-                h.first.map_or("never".into(), |f| format!("at {:.1} s", f.0))
+                h.wrong,
+                h.first.map_or("never".into(), |f| format!("at {:.1} s", f.0)),
+                keys.join(", ")
             );
         }
     }
     println!(
-        "rwc-p, {} songs ({}; keys fitted to the marked chords: {} major, {minor} minor)",
+        "rwc-p, {} songs ({}; their keys taken from the marked chords: {} stay in one)",
         songs.len(),
         half_name(),
-        songs.len() - minor
+        songs.iter().filter(|s| s.keys.len() == 1).count()
     );
     println!(
-        "the key after a song's first {SETTLED:.0} s: right {:.1}% (1 for the key, 0.5 for its relative), exactly {:.1}%",
+        "the key after a song's first {SETTLED:.0} s, from {KEY_IN:.0} s into each stretch of {KEY_LONG:.0} s or more in one key: right {:.1}% (1 for the key, 0.5 for its relative), exactly {:.1}%",
         100.0 * score,
         100.0 * exact
     );
     println!(
-        "switches of key told after {SETTLED:.0} s: {switches:.2} a song ({steady} of {} songs with none)",
+        "false changes of key told there (to a key that does not stand): {wrong:.2} a song ({steady} of {} songs with none); all told after {SETTLED:.0} s: {switches:.2} a song",
         songs.len()
     );
+    let (turns, soon) = key_turns_line(heard);
+    println!("{turns}");
     println!(
         "the first key told (sure {KEY_TOLD} or more): median {first:.1} s in, 90th percentile {first90:.1} s; right then in {first_right} songs, its relative in {first_relative}, never told in {}",
         heard.iter().filter(|h| h.first.is_none()).count()
     );
-}
-
-/// What came of hearing one AAM song: in its long parts, from a few
-/// seconds in, the moments the key was exactly right, of how many, and the
-/// changes of key told there (none should be); its changes of key, and for
-/// each how long until the new key was told, if it was soon enough; and
-/// when the key was first told.
-#[derive(Clone)]
-struct AamHeard {
-    right: usize,
-    all: usize,
-    false_changes: usize,
-    steady_minutes: f64,
-    changes: Vec<Option<f64>>,
-    first: Option<f64>,
-    minutes: f64,
-    last: Option<Chord>,
+    key_row("rwc-p", which, "key right after 30 s", 100.0 * score);
+    key_row("rwc-p", which, "key exactly right after 30 s", 100.0 * exact);
+    key_row("rwc-p", which, "false key changes a song", wrong);
+    key_row("rwc-p", which, "key changes told within 8 s", soon);
 }
 
 fn aam_keys() {
@@ -792,114 +1085,64 @@ fn aam_keys() {
         println!("aam: not there (looked in {})", aam_root().display());
         return;
     }
-    let heard: Vec<[AamHeard; 2]> = each(&songs, |song| {
+    let heard: Vec<(f64, [KeyHeard; 2])> = each(&songs, |song| {
         let audio = player::decode(&song.audio, RATE).unwrap_or_else(|e| panic!("{}: {e}", song.number));
-        let parts = &song.parts;
-        // Each span judged: from a few seconds into a long part to its end,
-        // and its key.
-        let judged: Vec<(f64, f64, Chord)> = parts
-            .windows(2)
-            .filter_map(|w| {
-                let (from, to) = (w[0].0, w[1].0);
-                (to - from >= PART_LONG).then_some((from + PART_IN, to, w[0].1?))
-            })
-            .collect();
-        // Each change of key: when, and to which.
-        let changes: Vec<(f64, Chord)> = parts
-            .windows(2)
-            .filter_map(|w| match (w[0].1, w[1].1) {
-                (Some(a), Some(b)) if a != b && w[1].0 < parts[parts.len() - 1].0 => Some((w[1].0, b)),
-                _ => None,
-            })
-            .collect();
-        let one = AamHeard {
-            right: 0,
-            all: 0,
-            false_changes: 0,
-            steady_minutes: judged.iter().map(|j| j.1 - j.0).sum::<f64>() / 60.0,
-            changes: vec![None; changes.len()],
-            first: None,
-            minutes: audio.len() as f64 / (2.0 * RATE as f64 * 60.0),
-            last: None,
-        };
-        let mut out = [one.clone(), one];
-        hear(&audio, |a, t| {
-            for (out, which) in out.iter_mut().zip(WHICH) {
-                let (key, sure) = which.of(a);
-                if out.first.is_none() && sure >= KEY_TOLD {
-                    out.first = Some(t);
-                }
-                let switched = out.last.is_some_and(|l| l != key);
-                out.last = Some(key);
-                if let Some(&(_, _, right)) = judged.iter().find(|j| t >= j.0 && t < j.1) {
-                    out.all += 1;
-                    out.right += (key == right) as usize;
-                    out.false_changes += switched as usize;
-                }
-                if switched {
-                    for (told, &(at, to)) in out.changes.iter_mut().zip(&changes) {
-                        if told.is_none() && key == to && t > at && t <= at + KEY_WITHIN {
-                            *told = Some(t - at);
-                        }
-                    }
-                }
-            }
-        });
-        out
+        let minutes = audio.len() as f64 / (2.0 * RATE as f64 * 60.0);
+        let keys = runs(&song.parts);
+        (
+            minutes,
+            follow_keys(&audio, &keys, 0.0, "aam", &format!("{:04}", song.number)),
+        )
     });
+    let minutes: f64 = heard.iter().map(|h| h.0).sum();
     for which in WHICH {
         if let Which::BySong = which {
             println!("-- new --");
             println!("the key heard song by song:");
         }
-        let heard: Vec<&AamHeard> = heard.iter().map(|h| &h[which as usize]).collect();
-        aam_key_lines(&songs, &heard);
+        let heard: Vec<&KeyHeard> = heard.iter().map(|h| &h.1[which as usize]).collect();
+        aam_key_lines(&songs, minutes, &heard, which);
     }
 }
 
 /// The lines for the key heard in AAM's songs.
-fn aam_key_lines(songs: &[AamSong], heard: &[&AamHeard]) {
-    let minutes: f64 = heard.iter().map(|h| h.minutes).sum();
-    let (right, all) = (
-        heard.iter().map(|h| h.right).sum::<usize>(),
-        heard.iter().map(|h| h.all).sum::<usize>(),
-    );
-    let changes: usize = heard.iter().map(|h| h.changes.len()).sum();
-    let mut told: Vec<f64> = heard.iter().flat_map(|h| h.changes.iter().flatten().copied()).collect();
-    let steady: f64 = heard.iter().map(|h| h.steady_minutes).sum();
-    let false_changes: usize = heard.iter().map(|h| h.false_changes).sum();
-    let mut firsts: Vec<f64> = heard.iter().filter_map(|h| h.first).collect();
+fn aam_key_lines(songs: &[AamSong], minutes: f64, heard: &[&KeyHeard], which: Which) {
+    let all: usize = heard.iter().map(|h| h.all).sum();
+    let exact = 100.0 * heard.iter().map(|h| h.exact).sum::<usize>() as f64 / all.max(1) as f64;
+    let steady: f64 = heard.iter().map(|h| h.minutes()).sum();
+    let wrong = heard.iter().map(|h| h.wrong).sum::<usize>() as f64 / steady.max(1e-9);
+    let mut firsts: Vec<f64> = heard.iter().filter_map(|h| h.first.map(|f| f.0)).collect();
     let (first, first90) = median_and_90th(&mut firsts);
-    let found = told.len();
-    let (soon, _) = median_and_90th(&mut told);
     if std::env::var("BUTTERCANDY_EACH").is_ok() {
         for (song, h) in songs.iter().zip(heard) {
             println!(
-                "{:04} key right {:5.1}% of {:5.1} min in long parts; {:2} of {:2} changes told; {:2} told where none is",
+                "{:04} key right {:5.1}% of {:4.1} min judged; {:2} of {:2} changes told within {KEY_WITHIN:.0} s; {:2} false",
                 song.number,
-                100.0 * h.right as f64 / h.all.max(1) as f64,
-                h.steady_minutes,
-                h.changes.iter().flatten().count(),
-                h.changes.len(),
-                h.false_changes
+                100.0 * h.exact as f64 / h.all.max(1) as f64,
+                h.minutes(),
+                h.turns
+                    .iter()
+                    .filter(|t| t.told.is_some_and(|t| t <= KEY_WITHIN))
+                    .count(),
+                h.turns.len(),
+                h.wrong
             );
         }
     }
     println!(
-        "aam, {} songs kept back ({}), {minutes:.0} minutes, {steady:.0} of them in parts of {PART_LONG:.0} s or more from {PART_IN:.0} s in:",
+        "aam, {} songs kept back ({}), {minutes:.0} minutes, {steady:.0} of them judged: from {KEY_IN:.0} s into each stretch of {KEY_LONG:.0} s or more in one key (parts that follow in the same key taken together)",
         songs.len(),
         half_name()
     );
     println!(
-        "the part's key exactly right {:.1}% of that time; {:.2} changes of key told a minute in it (none are there)",
-        100.0 * right as f64 / all.max(1) as f64,
-        false_changes as f64 / steady.max(1e-9)
+        "the key exactly right {exact:.1}% of that time; {wrong:.2} false changes of key told a minute in it (to a key that does not stand)"
     );
-    println!(
-        "{changes} changes of key: {:.1}% told within {KEY_WITHIN:.0} s (median {soon:.1} s after)",
-        100.0 * found as f64 / changes.max(1) as f64
-    );
+    let (turns, soon) = key_turns_line(heard);
+    println!("{turns}");
     println!("the first key told (sure {KEY_TOLD} or more): median {first:.1} s in, 90th percentile {first90:.1} s");
+    key_row("aam", which, "key exactly right", exact);
+    key_row("aam", which, "false key changes a minute", wrong);
+    key_row("aam", which, "key changes told within 8 s", soon);
 }
 
 /// What came of one song following another: of each key (`WHICH`), its
@@ -914,10 +1157,10 @@ struct Across {
 /// that has one (seconds).
 const GAP: f64 = 2.0;
 
-/// The key as one song follows another: how often the key told is the new
-/// song's (1 for it, 0.5 for its relative) in the first ten seconds after
-/// the change, from ten to thirty, and from thirty to sixty; and the
-/// chord right in the first thirty. The songs and the ways they follow
+/// The key as one song follows another: how often the key told is the one
+/// the new song stands in just then (1 for it, 0.5 for its relative) in the
+/// first ten seconds after the change, from ten to thirty, and from thirty
+/// to sixty; and the chord right in the first thirty. The songs and the ways they follow
 /// are song_changes' (changes.rs), heard on for a minute after the change.
 /// After `-- new --`: the key heard song by song, and the songs parted by a
 /// silence of `GAP` seconds (as an album may play), the one way of following
@@ -943,7 +1186,8 @@ fn keys_across_songs() {
     let results: Vec<Option<Across>> = each(&jobs, |&(how, i)| {
         let next = (i + n / 2 + 3) % n;
         let (song, after) = (&songs[i], &songs[next]);
-        let right = after.key?;
+        let keys = &after.keys;
+        (!keys.is_empty()).then_some(())?;
         let read = |s: &Song| player::decode(&s.audio, RATE).unwrap_or_else(|e| panic!("{}: {e}", s.name));
         let (a, b) = (read(song), read(after));
         let mut heard = changes::heard(how.unwrap_or(How::PlaysOn), &a, &b);
@@ -970,7 +1214,12 @@ fn keys_across_songs() {
         let mut chord = (0, 0);
         hear(&heard.audio, |a, t| {
             let since = t - at;
-            if let Some(span) = (0..3).find(|&s| since >= AFTER[s] && since < AFTER[s + 1]) {
+            // (Judged against the key standing in the next song just then,
+            // but for the first moments of a change of key of its own.)
+            if let Some(span) = (0..3).find(|&s| since >= AFTER[s] && since < AFTER[s + 1])
+                && let Some((right, from)) = standing(keys, t - shift)
+                && (from == 0.0 || t - shift >= from + KEY_IN)
+            {
                 for (spans, which) in spans.iter_mut().zip(WHICH) {
                     spans[span].0 += key_score(which.of(a).0, right);
                     spans[span].1 += 1;
@@ -1009,14 +1258,27 @@ fn keys_across_songs() {
             .filter(|r| r.chord.1 > 0)
             .map(|r| r.chord.0 as f64 / r.chord.1 as f64)
             .collect();
+        let chord = 100.0 * chords.iter().sum::<f64>() / chords.len().max(1) as f64;
         println!(
-            "{name:11} {:7} | {:6.1}%  {:6.1}%  {:6.1}%                  | {:5.1}%",
+            "{name:11} {:7} | {:6.1}%  {:6.1}%  {:6.1}%                  | {chord:5.1}%",
             of.len(),
             share(0),
             share(1),
-            share(2),
-            100.0 * chords.iter().sum::<f64>() / chords.len().max(1) as f64
+            share(2)
         );
+        let after = match which {
+            Which::Shown => format!("{name}: "),
+            Which::BySong => format!("{name}, song by song: "),
+        };
+        for (s, span) in ["0-10 s", "10-30 s", "30-60 s"].into_iter().enumerate() {
+            scores::row(
+                "keys_across_songs",
+                "rwc-p",
+                &format!("{after}key right {span}"),
+                share(s),
+            );
+        }
+        scores::row("keys_across_songs", "rwc-p", &format!("{after}chord right 30 s"), chord);
     };
     let of = |way: Option<How>| -> Vec<&Across> {
         jobs.iter()
@@ -1075,37 +1337,53 @@ fn marked_chords_are_read_note_by_note() {
     assert_eq!(triad("N"), None);
 }
 
+/// `chords` (root, whether minor) two seconds each, `rounds` times over,
+/// from `at` on, as marked.
+fn marked_round(at: f64, rounds: usize, chords: &[(u8, bool)]) -> Vec<Marked> {
+    (0..rounds * chords.len())
+        .map(|i| {
+            let (root, minor) = chords[i % chords.len()];
+            let from = at + 2.0 * i as f64;
+            (from, from + 2.0, Some(Chord { root: root % 12, minor }))
+        })
+        .collect()
+}
+
 #[test]
-fn a_key_is_fitted_to_the_marked_chords() {
+fn the_keys_of_a_song_are_found_in_its_marked_chords() {
+    let key = |root, minor| Chord { root, minor };
     let chord = |root, minor| Some(Chord { root, minor });
-    // I IV V I vi in C, two seconds each, over and over.
-    let c: Vec<Marked> = (0..10)
-        .flat_map(|k| {
-            [(0, false), (5, false), (7, false), (0, false), (9, true)]
-                .into_iter()
-                .enumerate()
-                .map(move |(i, (root, minor))| {
-                    let at = 10.0 * k as f64 + 2.0 * i as f64;
-                    (at, at + 2.0, chord(root, minor))
-                })
-        })
-        .collect();
-    assert_eq!(fitted_key(&c), chord(0, false));
+    // I IV V I vi in C.
+    let c = marked_round(0.0, 10, &[(0, false), (5, false), (7, false), (0, false), (9, true)]);
+    assert_eq!(key_stretches(&c), vec![(0.0, f64::INFINITY, key(0, false))]);
     // i iv i VI V in E minor.
-    let e: Vec<Marked> = (0..10)
-        .flat_map(|k| {
-            [(4, true), (9, true), (4, true), (0, false), (11, false)]
-                .into_iter()
-                .enumerate()
-                .map(move |(i, (root, minor))| {
-                    let at = 10.0 * k as f64 + 2.0 * i as f64;
-                    (at, at + 2.0, chord(root, minor))
-                })
-        })
-        .collect();
-    assert_eq!(fitted_key(&e), chord(4, true));
+    let e = marked_round(0.0, 10, &[(4, true), (9, true), (4, true), (0, false), (11, false)]);
+    assert_eq!(key_stretches(&e), vec![(0.0, f64::INFINITY, key(4, true))]);
     // Too few chords: no key.
-    assert_eq!(fitted_key(&c[..2]), None);
+    assert_eq!(key_stretches(&c[..4]), vec![]);
+    // The last eight bars of C a semitone up are a change of key, dated to
+    // the first chord there; and eight bars in the middle, there and back.
+    let round = |up: u8| [(up, false), (up + 5, false), (up + 7, false), (up + 9, true)];
+    let mut lifted = marked_round(0.0, 10, &round(0));
+    lifted.extend(marked_round(80.0, 2, &round(1)));
+    assert_eq!(
+        key_stretches(&lifted),
+        vec![(0.0, 80.0, key(0, false)), (80.0, f64::INFINITY, key(1, false))]
+    );
+    lifted.extend(marked_round(96.0, 10, &round(0)));
+    assert_eq!(
+        key_stretches(&lifted),
+        vec![
+            (0.0, 80.0, key(0, false)),
+            (80.0, 96.0, key(1, false)),
+            (96.0, f64::INFINITY, key(0, false))
+        ]
+    );
+    // Two bars of other chords are none.
+    let mut passing = marked_round(0.0, 10, &round(0));
+    passing.extend(marked_round(80.0, 1, &[(1, false), (6, false)]));
+    passing.extend(marked_round(84.0, 10, &round(0)));
+    assert_eq!(key_stretches(&passing), vec![(0.0, f64::INFINITY, key(0, false))]);
     // A key scores as the band's does.
     let (a_minor, c_major) = (Chord { root: 9, minor: true }, Chord { root: 0, minor: false });
     assert_eq!(key_score(a_minor, a_minor), 1.0);
@@ -1139,4 +1417,54 @@ fn aam_parts_are_read_with_their_keys() {
             (177.02129, None),
         ]
     );
+    // Parts that follow in one key are one stretch; a part with none ends it.
+    let (b, e) = (Chord { root: 11, minor: false }, Chord { root: 4, minor: true });
+    let parts = [
+        (0.0, Some(b)),
+        (10.0, Some(b)),
+        (20.0, Some(e)),
+        (30.0, None),
+        (35.0, Some(e)),
+        (45.0, None),
+    ];
+    assert_eq!(runs(&parts), vec![(0.0, 20.0, b), (20.0, 30.0, e), (35.0, 45.0, e)]);
+}
+
+#[test]
+fn a_key_told_late_is_not_a_false_one() {
+    let (c, d, f) = (
+        Chord { root: 0, minor: false },
+        Chord { root: 2, minor: false },
+        Chord { root: 5, minor: false },
+    );
+    // A song in C for 40 s, then in D for 40 s.
+    let keys = [(0.0, 40.0, c), (40.0, 80.0, d)];
+    let follow = |told: &dyn Fn(f64) -> Chord| {
+        let mut out = KeyHeard::new(&keys);
+        for n in 1..8000 {
+            let t = n as f64 * 0.01;
+            out.hear(&keys, 0.0, t, (told(t), 1.0));
+        }
+        out
+    };
+    // Told ten seconds late: late, not false, and wrong for two seconds (of
+    // the 64 judged, from 8 s into each key).
+    let late = follow(&|t| if t < 50.0 { c } else { d });
+    assert_eq!((late.wrong, late.switches), (0, 1));
+    assert!((late.turns[0].told.unwrap() - 10.0).abs() < 0.02);
+    assert!((late.all - late.exact).abs_diff(200) <= 1, "{}", late.all - late.exact);
+    assert!((late.minutes() - 64.0 / 60.0).abs() < 0.001);
+    // A key that does not stand, for a moment: one false change there, and
+    // none back.
+    let astray = follow(&|t| {
+        if (20.0..25.0).contains(&t) {
+            f
+        } else if t < 43.0 {
+            c
+        } else {
+            d
+        }
+    });
+    assert_eq!((astray.wrong, astray.switches), (1, 3));
+    assert!((astray.turns[0].told.unwrap() - 3.0).abs() < 0.02);
 }

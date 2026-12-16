@@ -21,14 +21,14 @@ pub struct Chord {
 }
 
 impl Chord {
-    fn of(index: usize) -> Self {
+    pub(super) fn of(index: usize) -> Self {
         Self {
             root: (index % 12) as u8,
             minor: index >= 12,
         }
     }
 
-    fn index(self) -> usize {
+    pub(super) fn index(self) -> usize {
         self.root as usize + if self.minor { 12 } else { 0 }
     }
 
