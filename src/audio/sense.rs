@@ -11,6 +11,35 @@
 //! heard. A value reads as unknown (`Sense::UNKNOWN`) until what it says
 //! has been measured to be worth showing, and then each part's
 //! `gather_<part>` copies it, and sets its bit in `knows`.
+//!
+//! What a part is told, and when. The analyzer hears the music a hop at a
+//! time (`analysis::PACE`, 200 a second), and makes a look of it twenty
+//! times a second (looks.rs):
+//!
+//! - `hear_level` and `hear_arc` are told of each look, and `hear_roles`
+//!   where there is a mind; `hear_phrase` and `hear_pull` of each hop,
+//!   whether a look came in it or not (what the nets say is new only where
+//!   one did); `hear_note` of each note, where there is a mind.
+//! - Hops and looks go on through silences and pauses, as silence. Music
+//!   is taken to have stopped 1.4 seconds into a silence, and as soon as it
+//!   is paused; and to play again a tenth of a second after its first sound
+//!   (`music`, as the grid and the chords are told).
+//! - How long it has been silent as the mind hears it (`hushed`) is
+//!   counted only where there is a mind. Without one it stays at `FORGET`,
+//!   as in a long silence.
+//! - `begin_song_<part>` is told of another song, after its first sounds,
+//!   and how long ago it began (`Analysis::begin_song_parts`). Not of a
+//!   first song that sounds within a second of the analyzer's own start, so
+//!   a part is whole from its `Default`; nor of a pause, nor of the music
+//!   taken up at another place in the song, which looks like one
+//!   (`expect_same`).
+//! - A file is heard up to three times over: as it plays, seconds ahead of
+//!   that (ahead.rs), and through from its start (survey.rs). The parts
+//!   hear it each time, but for what is told only where there is a mind.
+//! - `follow_<part>` is told of each frame of the picture, by the analyzer
+//!   the picture is drawn to alone; its `dt` is a tenth of a second at
+//!   most, however long the frame was. (And of what came in a frame longer
+//!   than a fifth of a second, only the newest fifth is heard.)
 
 use super::analysis::Analysis;
 
@@ -190,7 +219,13 @@ impl Default for Sense {
 
 /// The bits of `Sense::knows`, one for each value or group of values that
 /// is measured together, and the readers drivers and the readout use (by
-/// name, never by row).
+/// name, never by row). Where a group is more than its name says: `PHRASE`
+/// is the line's four numbers and the count of lines (`phrases`),
+/// `LEAD_PITCH` the pitch and how long ago the lead note began
+/// (`lead_note_age`), `TUNE_HEIGHT` the height and the tune's span
+/// (`tune_span`), `MOMENT` the four and the count of peaks, `HOME` the age,
+/// the strength and the count, `SONG_HOW` since when the song has played
+/// and how it came in. (`tests::NUMBERS` and `REST` have each number's.)
 #[allow(dead_code)] // (read as each value comes to be shown)
 impl Sense {
     pub const SONG_NEW: u64 = 1 << 0;
@@ -493,8 +528,235 @@ impl Sense {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use crate::audio::ring::Tap;
+    use crate::audio::survey::{Song, Surveyor};
+    use crate::audio::{band, real};
+
+    /// One of the numbers the presets are given of what is sensed, by every
+    /// name it goes by.
+    pub(crate) struct Number {
+        /// What a preset has it as once `loadGlobals` has run
+        /// (`shaders/preset_footer.wgsl`).
+        pub preset: &'static str,
+        /// Where it stands in `Globals`: in which row, and where in that.
+        pub row: &'static str,
+        pub at: usize,
+        /// What a trace calls it (`Sense::trace_header`).
+        pub trace: &'static str,
+        /// The bit that says it is known (`Sense::knows`).
+        pub bit: u64,
+        /// How far apart it may be at one moment where the picture is drawn
+        /// at one frame rate and at another.
+        within: f32,
+        /// What drivers and the readout read it by.
+        pub read: fn(&Sense) -> f32,
+    }
+
+    /// (What each kind of number may be apart by: a share, one eased toward
+    /// what it is in under half a second, by a frame of 60 a second; an age or
+    /// a time to come, by two; a pitch, by a twentieth of a semitone; and a
+    /// count or a name not at all.)
+    const SHARE: f32 = 0.04;
+    const SECONDS: f32 = 0.035;
+    const PITCH: f32 = 0.05;
+    const SAME: f32 = 0.0;
+
+    const fn number(
+        (preset, row, at): (&'static str, &'static str, usize),
+        trace: &'static str,
+        bit: u64,
+        within: f32,
+        read: fn(&Sense) -> f32,
+    ) -> Number {
+        Number {
+            preset,
+            row,
+            at,
+            trace,
+            bit,
+            within,
+            read,
+        }
+    }
+
+    /// The one table of them, which everything that names one, reads one or
+    /// puts one anywhere is held to: here, and in the tests of the renderer,
+    /// which packs them, and of the shaders, which unpack them.
+    #[rustfmt::skip]
+    pub(crate) const NUMBERS: [Number; 48] = [
+        number(("uSongNew", "p", 2),                "uSongNew",          Sense::SONG_NEW,    SHARE,   Sense::song_new),
+        number(("uSongMixed", "p", 3),              "uSongMixed",        Sense::SONG_MIXED,  SHARE,   Sense::song_mixed),
+        number(("uHear.x", "hear", 0),              "uHear.music",       Sense::HEAR,        SHARE,   Sense::music),
+        number(("uHear.y", "hear", 1),              "uHear.talk",        Sense::HEAR,        SHARE,   Sense::talk),
+        number(("uHear.z", "hear", 2),              "uHear.room",        Sense::HEAR,        SHARE,   Sense::room),
+        number(("uHold", "grid", 0),                "uHold",             Sense::HOLD,        SHARE,   Sense::hold),
+        number(("uBarSure", "grid", 1),             "uBarSure",          Sense::BAR_SURE,    SHARE,   Sense::bar_sure),
+        number(("uLevelSure", "grid", 2),           "uLevelSure",        Sense::LEVEL,       SHARE,   Sense::level_sure),
+        number(("uArc", "arc", 0),                  "uArc",              Sense::ARC,         SHARE,   Sense::arc_now),
+        number(("uArcTrend", "arc", 1),             "uArcTrend",         Sense::ARC_TREND,   SHARE,   Sense::arc_trend),
+        number(("uThrough", "arc", 2),              "uThrough",          Sense::THROUGH,     SHARE,   Sense::through),
+        number(("uLast", "arc", 3),                 "uLast",             Sense::LAST,        SHARE,   Sense::last),
+        number(("uLiftIn", "ahead", 0),             "uLiftIn",           Sense::LIFT,        SECONDS, Sense::lift_in),
+        number(("uLiftSure", "ahead", 1),           "uLiftSure",         Sense::LIFT,        SHARE,   Sense::lift_sure),
+        number(("uEndIn", "ahead", 2),              "uEndIn",            Sense::END,         SECONDS, Sense::end_in),
+        number(("uEndSure", "ahead", 3),            "uEndSure",          Sense::END,         SHARE,   Sense::end_sure),
+        number(("uMoment.x", "moment", 0),          "uMoment.build",     Sense::MOMENT,      SHARE,   Sense::build),
+        number(("uMoment.y", "moment", 1),          "uMoment.peak",      Sense::MOMENT,      SHARE,   Sense::peak),
+        number(("uMoment.z", "moment", 2),          "uMoment.breakdown", Sense::MOMENT,      SHARE,   Sense::breakdown),
+        number(("uMoment.w", "moment", 3),          "uMoment.outro",     Sense::MOMENT,      SHARE,   Sense::outro),
+        number(("uPhrase.x", "phrase", 0),          "uPhrase.bar",       Sense::PHRASE,      SHARE,   Sense::bar_of_eight),
+        number(("uPhrase.y", "phrase", 1),          "uPhrase.sure4",     Sense::PHRASE,      SHARE,   Sense::sure4),
+        number(("uPhrase.z", "phrase", 2),          "uPhrase.sure8",     Sense::PHRASE,      SHARE,   Sense::sure8),
+        number(("uPhrase.w", "phrase", 3),          "uPhrase.line_in",   Sense::PHRASE,      SECONDS, Sense::line_in),
+        number(("uKind", "part", 0),                "uKind",             Sense::KIND,        SAME,    |s| s.kind() as f32),
+        number(("uKindSure", "part", 1),            "uKindSure",         Sense::KIND,        SHARE,   Sense::kind_sure),
+        number(("uPartFor", "part", 2),             "uPartFor",          Sense::PART_FOR,    SECONDS, Sense::part_for),
+        number(("uPhrases", "part", 3),             "uPhrases",          Sense::PHRASE,      SAME,    Sense::phrases),
+        number(("uTension", "pull", 0),             "uTension",          Sense::TENSION,     SHARE,   Sense::tension),
+        number(("uChordNext", "pull", 1),           "uChordNext",        Sense::CHORD_NEXT,  SHARE,   Sense::chord_next),
+        number(("uHomeAge", "pull", 2),             "uHomeAge",          Sense::HOME,        SECONDS, Sense::home_age),
+        number(("uHomeStrength", "pull", 3),        "uHomeStrength",     Sense::HOME,        SHARE,   Sense::home_strength),
+        number(("uKeyAge", "key_change", 0),        "uKeyAge",           Sense::KEY_CHANGE,  SECONDS, Sense::key_age),
+        // (A preset has the two of it apart: uKeyWasTonic, uKeyWasMinor.)
+        number(("uKeyWas", "key_change", 1),        "uKeyWas",           Sense::KEY_CHANGE,  SAME,    key_was),
+        number(("uKeyStep", "key_change", 2),       "uKeyStep",          Sense::KEY_CHANGE,  SAME,    Sense::key_step),
+        number(("uSurprise", "key_change", 3),      "uSurprise",         Sense::SURPRISE,    SHARE,   Sense::surprise),
+        number(("uLead", "roles", 0),               "uLead",             Sense::LEAD,        SHARE,   Sense::lead_role),
+        number(("uPad", "roles", 1),                "uPad",              Sense::PAD,         SHARE,   Sense::pad),
+        number(("uComp", "roles", 2),               "uComp",             Sense::COMP,        SHARE,   Sense::comp),
+        number(("uArp", "roles", 3),                "uArp",              Sense::ARP,         SHARE,   Sense::arp),
+        number(("uSinging", "lead", 0),             "uSinging",          Sense::SINGING,     SHARE,   Sense::singing),
+        number(("uLeadPitch", "lead", 1),           "uLeadPitch",        Sense::LEAD_PITCH,  PITCH,   Sense::lead_pitch),
+        number(("uTuneHeight", "lead", 2),          "uTuneHeight",       Sense::TUNE_HEIGHT, SHARE,   Sense::tune_height),
+        number(("uTuneSlope", "lead", 3),           "uTuneSlope",        Sense::TUNE_SLOPE,  SHARE,   Sense::tune_slope),
+        number(("uTuneSpan", "tune", 0),            "uTuneSpan",         Sense::TUNE_HEIGHT, SHARE,   Sense::tune_span),
+        number(("uTuneArch", "tune", 1),            "uTuneArch",         Sense::TUNE_ARCH,   SHARE,   Sense::tune_arch),
+        number(("uLeapAge", "tune", 2),             "uLeapAge",          Sense::LEAPS,       SECONDS, Sense::leap_age),
+        number(("uLeadNoteAge", "tune", 3),         "uLeadNoteAge",      Sense::LEAD_PITCH,  SECONDS, Sense::lead_note_age),
+    ];
+
+    /// The key before, packed as the row holds it, by what reads it.
+    fn key_was(s: &Sense) -> f32 {
+        s.key_before()
+            .map_or(-1.0, |(tonic, minor)| tonic as f32 + if minor { 12.0 } else { 0.0 })
+    }
+
+    /// The rest of what a trace holds, which no preset is given: what it
+    /// calls each, the bit that says it is known, and how far apart it may
+    /// be. (No bit where the number says by itself that it is not known, or
+    /// is a plain measure of how the sound comes in.)
+    const REST: [(&str, u64, f32); 23] = [
+        ("uHear.w", 0, SAME),
+        ("grid.w", 0, SAME),
+        ("fall_in", Sense::FALL, SECONDS),
+        ("fall_sure", Sense::FALL, SHARE),
+        ("peaks", Sense::MOMENT, SAME),
+        ("song_length", 0, SECONDS),
+        ("home_n", Sense::HOME, SAME),
+        ("chord_belief", Sense::BELIEF, SHARE),
+        ("chords_per_bar", 0, SHARE),
+        ("key_drift", 0, SHARE),
+        ("song_for", Sense::SONG_HOW, SECONDS),
+        ("came_in", Sense::SONG_HOW, SAME),
+        ("part_no", Sense::PART_FOR, SAME),
+        ("floor_db", 0, 0.1),
+        ("over_db", 0, 0.1),
+        ("delay_s", 0, 0.001),
+        ("clipping", 0, 0.01),
+        ("level_odds.half", Sense::LEVEL, SHARE),
+        ("level_odds.x1", Sense::LEVEL, SHARE),
+        ("level_odds.x2", Sense::LEVEL, SHARE),
+        ("level_odds.none", Sense::LEVEL, SHARE),
+        ("knows", 0, SAME),
+        ("unknowing", 0, SAME),
+    ];
+
+    /// Every value of a trace in the order it has them: its name, the bit
+    /// that says it is known and how far apart it may be.
+    fn traced() -> Vec<(String, u64, f32)> {
+        let known = NUMBERS.iter().map(|n| (n.trace, n.bit, n.within));
+        let all: Vec<(&str, u64, f32)> = known.chain(REST).collect();
+        let named: Vec<(String, u64, f32)> = Sense::trace_header()
+            .split('\t')
+            .map(|name| {
+                let of: Vec<_> = all.iter().filter(|value| value.0 == name).collect();
+                assert_eq!(of.len(), 1, "{name} is in the tables {} times", of.len());
+                (name.to_owned(), of[0].1, of[0].2)
+            })
+            .collect();
+        assert_eq!(named.len(), all.len(), "the tables name what no trace does");
+        named
+    }
+
+    /// The values of a trace row.
+    pub(crate) fn values(s: &Sense) -> Vec<String> {
+        s.trace_row().split('\t').map(str::to_owned).collect()
+    }
+
+    /// What `s` says that is not what it would say unknown, with no bit set
+    /// to say it is known: a part gathered it and forgot the bit, and whoever
+    /// asks first takes it for unknown.
+    fn unbacked(s: &Sense) -> Vec<String> {
+        let (now, unknown) = (values(s), values(&Sense::UNKNOWN));
+        traced()
+            .into_iter()
+            .zip(now.into_iter().zip(unknown))
+            .filter(|((_, bit, _), (now, unknown))| *bit != 0 && now != unknown && !s.knows(*bit))
+            .map(|((name, ..), _)| name)
+            .collect()
+    }
+
+    /// Puts `x` where `s` holds the number `n`.
+    pub(crate) fn put(s: &mut Sense, n: &Number, x: f32) {
+        let row: &mut [f32] = match n.row {
+            // (The first two of that row are the songs told, the form's.)
+            "p" => return s.song_zw[n.at - 2] = x,
+            "hear" => &mut s.hear,
+            "grid" => &mut s.grid,
+            "arc" => &mut s.arc,
+            "ahead" => &mut s.ahead,
+            "moment" => &mut s.moment,
+            "phrase" => &mut s.phrase,
+            "part" => &mut s.part,
+            "pull" => &mut s.pull,
+            "key_change" => &mut s.key_change,
+            "roles" => &mut s.roles,
+            "lead" => &mut s.lead,
+            "tune" => &mut s.tune,
+            row => panic!("{row} is no row of what is sensed"),
+        };
+        row[n.at] = x;
+    }
+
+    /// Each number stands in a place of its own, and is read there by the
+    /// reader that has its name and traced there by its name; and one that
+    /// says something has the bit that says it is known, or it is found out.
+    #[test]
+    fn each_number_is_read_and_traced_by_its_name() {
+        let names: Vec<String> = traced().into_iter().map(|value| value.0).collect();
+        for n in &NUMBERS {
+            // (A number no other has; the key before is packed, and 20 is
+            // A flat minor.)
+            let x = 20.0;
+            let mut s = Sense::UNKNOWN;
+            put(&mut s, n, x);
+            assert_eq!((n.read)(&s), x, "{} is read elsewhere", n.trace);
+            let moved: Vec<&String> = names
+                .iter()
+                .zip(values(&s).into_iter().zip(values(&Sense::UNKNOWN)))
+                .filter(|(_, (now, unknown))| now != unknown)
+                .map(|(name, _)| name)
+                .collect();
+            assert_eq!(moved, [n.trace]);
+            assert_eq!(unbacked(&s), [n.trace]);
+            s.knows = n.bit;
+            assert_eq!(unbacked(&s), [""; 0]);
+            assert_eq!(n.bit.count_ones(), 1, "{} has one bit", n.trace);
+        }
+        assert_eq!(unbacked(&Sense::UNKNOWN), [""; 0]);
+    }
 
     /// Nothing is known before anything has been heard, and what is not
     /// known reads as `UNKNOWN` says; `unknowing` keeps it so.
@@ -518,24 +780,29 @@ mod tests {
         assert_eq!(Sense::UNKNOWN.key_before(), None);
     }
 
-    /// What is sensed of the demo track, played as a display of `fps`
-    /// frames a second hears it (each frame's update, then `follow`, as
-    /// the app does), at every twelfth of a second: the moments at which
-    /// the frames of 60, 144 and 240 a second all end.
-    fn sensed(fps: f32, seconds: f32) -> Vec<Sense> {
-        let tap = crate::audio::ring::Tap::new();
-        let mut a = Analysis::new();
-        let mut synth = crate::audio::demo::DemoSynth::new(48_000);
-        let (mut audio, mut played, mut out) = (Vec::new(), 0, Vec::new());
+    /// What is sensed of `audio` (48 kHz, stereo) by the analyzer the app
+    /// listens with, played as a display of `fps` frames a second hears it:
+    /// each frame's update, then `follow`, with what is known of it where it
+    /// is a file heard through before (`file`). At every twelfth of a second:
+    /// the moments at which the frames of 60, 144 and 240 a second all end.
+    fn sensed(audio: &[f32], file: Option<&Song>, fps: f32) -> Vec<Sense> {
+        let tap = Tap::new();
+        let mut a = Analysis::new().mindful();
+        a.songs_by_ear(file.is_none());
+        if file.is_some() {
+            a.expect_song();
+        }
+        let (mut played, mut out) = (0, Vec::new());
         let every = (fps / 12.0).round() as usize;
-        for frame in 0..(seconds * fps) as usize {
-            let until = ((frame + 1) as f64 * 48_000.0 / fps as f64).round() as usize;
-            audio.resize((until - played) * 2, 0.0f32);
+        let rate = band::RATE as f64;
+        for frame in 0..((audio.len() / 2) as f64 / rate * fps as f64) as usize {
+            let until = ((frame + 1) as f64 * rate / fps as f64).round() as usize;
+            tap.push_interleaved(&audio[2 * played..2 * until], 2);
             played = until;
-            synth.render(&mut audio);
-            tap.push_interleaved(&audio, 2);
             a.update(Some(&tap), 1.0 / fps);
-            a.follow(None);
+            a.follow(file.and_then(|song| song.at(a.heard_to() as f64 / rate)));
+            let unbacked = unbacked(&a.sense);
+            assert!(unbacked.is_empty(), "{unbacked:?} said, and not said to be known");
             if (frame + 1) % every == 0 {
                 out.push(a.sense);
             }
@@ -543,57 +810,57 @@ mod tests {
         out
     }
 
-    /// What is sensed is the same whether the picture is drawn 60, 144 or
-    /// 240 times a second, at the moments all of them draw: what eases or
-    /// counts down does so where it is heard, or by the frames' time. (A
-    /// value counted down a frame at a time may be a frame apart; one eased
-    /// frame by frame, a little more.)
-    #[test]
-    fn the_demo_is_sensed_alike_at_every_frame_rate() {
-        let near = |a: f32, b: f32| (a - b).abs() <= 0.03 + 0.02 * a.abs().max(b.abs());
-        let traces = [60.0, 144.0, 240.0].map(|fps| sensed(fps, 20.0));
-        for (fps, trace) in [144, 240].into_iter().zip(&traces[1..]) {
+    /// What is sensed of `audio` is the same at 60, 144 and 240 frames a
+    /// second, at the moments all of them draw, each value as near as the
+    /// tables say it must be.
+    fn sensed_alike(audio: &[f32], file: Option<&Song>) {
+        const FPS: [f32; 3] = [60.0, 144.0, 240.0];
+        let traces = real::each(&FPS, |&fps| sensed(audio, file, fps));
+        let traced = traced();
+        for (fps, trace) in FPS.iter().zip(&traces).skip(1) {
             assert_eq!(trace.len(), traces[0].len());
             for (k, (s, at60)) in trace.iter().zip(&traces[0]).enumerate() {
-                let when = format!("at {fps} fps, {:.3} s in", (k + 1) as f32 / 12.0);
-                let numbers = |s: &Sense| -> Vec<f32> {
-                    let rows = [
-                        s.hear,
-                        s.grid,
-                        s.arc,
-                        s.ahead,
-                        s.moment,
-                        s.phrase,
-                        s.part,
-                        s.pull,
-                        s.key_change,
-                        s.roles,
-                        s.lead,
-                        s.tune,
-                        s.level_odds,
-                    ];
-                    let mut all: Vec<f32> = rows.concat();
-                    all.extend(s.song_zw.iter().chain(&s.fall));
-                    all.extend([
-                        s.song_length,
-                        s.chord_belief,
-                        s.chords_per_bar,
-                        s.key_drift,
-                        s.song_for,
-                        s.floor_db,
-                        s.over_db,
-                        s.delay_s,
-                        s.clipping,
-                    ]);
-                    all
-                };
-                for (i, (x, y)) in numbers(s).into_iter().zip(numbers(at60)).enumerate() {
-                    assert!(near(x, y), "value {i} is {x} {when}, {y} at 60");
+                for ((name, _, within), (x, y)) in traced.iter().zip(values(s).iter().zip(&values(at60))) {
+                    let number = |x: &str| x.parse::<f32>().unwrap_or(f32::NAN);
+                    let mut apart = (number(x) - number(y)).abs();
+                    // (The line of eight goes round: its last bar's end is
+                    // its first's beginning.)
+                    if name == "uPhrase.bar" {
+                        apart = apart.min(8.0 - apart);
+                    }
+                    assert!(
+                        x == y || apart <= *within,
+                        "{name} is {x} at {fps} fps, {:.3} s in, and {y} at 60",
+                        (k + 1) as f32 / 12.0
+                    );
                 }
-                let counts = |s: &Sense| (s.peaks, s.home_n, s.came_in, s.part_no, s.knows, s.unknowing);
-                assert_eq!(counts(s), counts(at60), "{when}");
             }
         }
+    }
+
+    /// What is sensed is the same whether the picture is drawn 60, 144 or
+    /// 240 times a second: what eases or counts down does so where it is
+    /// heard, or by the frames' time. The demo track, after a silence, and
+    /// then one of the band's songs cut in, which goes over from its verse
+    /// to its chorus after nine seconds.
+    #[test]
+    fn the_demo_is_sensed_alike_at_every_frame_rate() {
+        let at = |seconds: f32| 2 * (seconds * band::RATE as f32) as usize;
+        let mut audio = vec![0.0f32; at(1.5) + at(12.0)];
+        crate::audio::demo::DemoSynth::new(band::RATE).render(&mut audio[at(1.5)..]);
+        audio.extend(&band::song("pop").audio[at(7.5)..at(27.5)]);
+        sensed_alike(&audio, None);
+    }
+
+    /// And so it is where the music is a file heard through before, whose
+    /// parts to come are known.
+    #[test]
+    fn a_file_is_sensed_alike_at_every_frame_rate() {
+        let audio = &band::song("pop").audio[..2 * 24 * band::RATE as usize];
+        let (mut song, mut surveyor) = (Song::new(1), Surveyor::new(band::RATE));
+        surveyor.hear(audio, &mut song);
+        surveyor.finish(&mut song);
+        sensed_alike(audio, Some(&song));
     }
 
     /// A trace names every value it prints.

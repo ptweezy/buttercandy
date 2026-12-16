@@ -275,7 +275,8 @@ var<private> uSongMixed: f32;
 var<private> uHear: vec4f;
 // Not heard yet: always 0.
 // How firmly the count holds, 0..1, so that what stands on the grid can
-// keep in step through a fill.
+// keep in step through a fill. Where it is not heard there is only uLock to
+// go by: take the greater of the two.
 var<private> uHold: f32;
 // Not heard yet: always 0.
 // How sure it is which beat begins the bar, 0..1.

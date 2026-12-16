@@ -57,6 +57,10 @@ pub const PACE: f64 = 0.005;
 /// silence: 68 dB under full scale, about where the picture's spectrum
 /// begins to show anything.
 const QUIET: f32 = 3.87e-4;
+/// After a silence, how long the music may have sounded before the grid is
+/// told that there is any, in seconds: until `idle` has fallen from 1 to one
+/// half (ln 2 / 6 of a second), and the hops on either side of that.
+const HELD_BACK: f32 = 0.13;
 const F_MIN: f32 = 30.0;
 const F_MAX: f32 = 16_000.0;
 const DB_FLOOR: f32 = -70.0;
@@ -1075,8 +1079,9 @@ pub struct Analysis {
     /// How far on from the last of the music listened to the picture's
     /// clock stood at the last update, in seconds.
     pub(super) lead: f32,
-    /// How long the last frame was (the last update's `dt`), for what
-    /// follows the picture's frames (`follow`).
+    /// How long the last frame was (the last update's `dt`, and so never
+    /// more than a tenth of a second), for what follows the picture's
+    /// frames (`follow`).
     pub(super) frame_dt: f32,
     /// Where the music comes from, as whoever plays it says (`heard_by`):
     /// a file, the demo, the system's sound or a microphone (`None` until
@@ -1246,6 +1251,12 @@ pub struct Analysis {
     pub(super) hushed: f32,
     /// Whether the mind is asked where songs begin (see `songs_by_ear`).
     pub(super) by_ear: bool,
+    /// A song the mind has told of that the grid may not be told of yet
+    /// (`tell_allowed`): for how many seconds it has waited.
+    untold: Option<f32>,
+    /// For the tests: none may be told just now.
+    #[cfg(test)]
+    pub(super) tells_held: bool,
     /// How much new sound the low end has taken lately: the size of a kick,
     /// to measure its click against.
     pub(super) kick_weight: f32,
@@ -1253,6 +1264,16 @@ pub struct Analysis {
     pub(super) heard_for: f32,
     pub(super) clock: f32,
     pub(super) silent_for: f32,
+    /// When what sounds now began to: the first sound after the last
+    /// silence of a second or more, as `time` has it.
+    sounds_from: f64,
+    /// For the tests: every song the parts were told of (when, and how long
+    /// ago it was said to have begun).
+    #[cfg(test)]
+    songs_told: Vec<(f64, f32)>,
+    /// And every note they were handed: its pitch, how hard, and when.
+    #[cfg(test)]
+    notes_handed: Vec<(f32, f32, f64)>,
     pub(super) stale_for: f32,
     pub(super) last_written: u64,
     pub(super) hist_acc: f32,
@@ -1438,10 +1459,18 @@ impl Analysis {
             same_for: 0.0,
             hushed: FORGET,
             by_ear: true,
+            untold: None,
+            #[cfg(test)]
+            tells_held: false,
             kick_weight: 0.0,
             heard_for: 0.0,
             clock: 0.0,
             silent_for: 10.0,
+            sounds_from: 0.0,
+            #[cfg(test)]
+            songs_told: Vec::new(),
+            #[cfg(test)]
+            notes_handed: Vec::new(),
             stale_for: 10.0,
             last_written: 0,
             hist_acc: 0.0,
@@ -1473,6 +1502,7 @@ impl Analysis {
     pub fn songs_by_ear(&mut self, by_ear: bool) {
         if self.mind.is_some() && self.by_ear != by_ear {
             self.by_ear = by_ear;
+            self.untold = None;
             self.grid.leave_songs_to_the_mind(by_ear);
         }
     }
@@ -1690,10 +1720,10 @@ impl Analysis {
     }
 
     /// Gathers what is sensed of the music (`sense`) from the parts that
-    /// sense it, as a copy. The app does so once a frame, at the end of
-    /// `follow`; whatever hears music and never follows it (a measure, the
-    /// headless renderer) calls this itself after each update, or `sense`
-    /// stays unknown.
+    /// sense it, as a copy: at the end of `follow`, so once a frame of the
+    /// picture. Where the music is heard and never followed (a survey, the
+    /// scorer ahead, a measure of what is heard alone), `sense` stays
+    /// unknown.
     pub fn gather_sense(&mut self) {
         let mut sense = self.sense;
         sense.gather(self);
@@ -1701,19 +1731,50 @@ impl Analysis {
     }
 
     /// Another song has begun: each part begins again with it, after the
-    /// form and the feel. (However it was told: by the mind, by the grid's
-    /// own rules, or at the first sound after a silence too long to hear
-    /// through, `FORGOTTEN` in grid.rs. The mind's own forgetting in such a
-    /// silence, `FORGET`, begins no song: where whoever plays the music has
-    /// said the same song goes on, none has begun. A part that hears with
-    /// the mind sees it in `hushed`.)
-    fn begin_song_parts(&mut self) {
-        self.begin_song_hearing();
-        self.begin_song_level();
-        self.begin_song_arc();
-        self.begin_song_phrase();
-        self.begin_song_pull();
-        self.begin_song_roles();
+    /// form and the feel.
+    ///
+    /// It is told late, and the parts have heard its first sounds by then,
+    /// as they heard the song before: what they heard in the last `ago`
+    /// seconds is the new song's, and is theirs to keep. (What came to a
+    /// part at `time - ago` or later. A part with a net, which cannot let go of
+    /// the one song and keep the other, may begin it again and have it hear the
+    /// looks of that time anew.) How late it is depends on how the song
+    /// was told (`song_ago`):
+    ///
+    /// - by the silence before it, or on the word of whoever plays the
+    ///   music: about a tenth of a second after its first sound;
+    /// - by the mind, a second or two in: at the hop after the one the mind
+    ///   says so in, whose look and notes the parts heard as before. The
+    ///   grid takes the last second and a half for the new song's (and as
+    ///   much more as it was held back for, `tell_allowed`);
+    /// - by the grid, where the music goes on at another tempo with another
+    ///   sound: the last four seconds are the new song's.
+    ///
+    /// (The mind's own forgetting in a long silence, `FORGET`, begins no
+    /// song: where whoever plays the music has said that the same one goes
+    /// on, none has begun. A part that hears with the mind sees it in
+    /// `hushed`.)
+    fn begin_song_parts(&mut self, ago: f32) {
+        #[cfg(test)]
+        self.songs_told.push((self.time, ago));
+        self.begin_song_hearing(ago);
+        self.begin_song_level(ago);
+        self.begin_song_arc(ago);
+        self.begin_song_phrase(ago);
+        self.begin_song_pull(ago);
+        self.begin_song_roles(ago);
+    }
+
+    /// How long ago the song just told began, in seconds, as the grid
+    /// reckons it: as much of what it heard as it goes on by, which it
+    /// takes to be the new song's. And where that is all there has been
+    /// since a silence, since the first sound after it, which came a moment
+    /// before the grid was told that there was any.
+    fn song_ago(&self) -> f32 {
+        let kept = self.grid.goes_by();
+        // (From the beginning of the hop that first sound came in.)
+        let sounded = (self.time - self.sounds_from) as f32 + self.pace;
+        if sounded < kept + HELD_BACK { sounded } else { kept }
     }
 
     /// Hear the next `hop` of the music: the window of it that ends at
@@ -1748,6 +1809,9 @@ impl Analysis {
         if loudest < QUIET {
             self.silent_for += dt;
         } else {
+            if self.silent_for > 1.0 {
+                self.sounds_from = self.time;
+            }
             self.silent_for = 0.0;
         }
         let idle_target = if self.silent_for > 1.0 { 1.0 } else { 0.0 };
@@ -2007,9 +2071,14 @@ impl Analysis {
             false
         });
         // (Each note confirmed in this hop, the first first, for the
-        // tune's shape: its pitch, as `note_pitch` has it, and when.)
-        for k in (0..confirmed.min(self.note_pitch.len())).rev() {
-            self.hear_note(self.note_pitch[k], self.time);
+        // tune's shape, which is heard beside the mind only.)
+        if self.mind.is_some() {
+            for k in (0..confirmed.min(self.note_pitch.len())).rev() {
+                let (pitch, hard) = (self.note_pitch[k], self.note.hits[k]);
+                #[cfg(test)]
+                self.notes_handed.push((pitch, hard, self.time));
+                self.hear_note(pitch, hard, self.time);
+            }
         }
 
         // ---- chroma: energy per pitch class ----------------------------------
@@ -2300,10 +2369,11 @@ impl Analysis {
         if let (Some(look), Some(looks)) = (look, &mut self.looks) {
             looks.push(look);
         }
-        // (Each part begins again with another song too, before it hears
-        // anything of it.)
+        // (Each part begins again with another song too, whose first sounds
+        // it has heard by now; before this hop's look, which is the new
+        // song's.)
         if begun {
-            self.begin_song_parts();
+            self.begin_song_parts(self.song_ago());
         }
         // The nets' word on each look, and each part's.
         if let Some(look) = &look {
@@ -2398,7 +2468,9 @@ impl Analysis {
 
     /// The mind's word on the song (where this analyzer has one): who
     /// plays, and whether another song has begun, which the grid is told
-    /// where the mind is asked (`songs_by_ear`) and the tell is allowed.
+    /// where the mind is asked (`songs_by_ear`): at once, or once the tell
+    /// is allowed (`tell_allowed`), if the mind has not been unsure of it by
+    /// then.
     fn hear_mind(&mut self, look: &Look) {
         let Some(mind) = &mut self.mind else {
             return;
@@ -2415,11 +2487,20 @@ impl Analysis {
             mind.begin_again();
         }
         let another = self.hushed < FORGET && mind.see(look);
+        let unsure = mind.unsure_since();
         for (shown, sure) in self.playing.iter_mut().zip(mind.playing()) {
             *shown += PLAYING * (sure - *shown);
         }
-        if another && self.by_ear && self.same_for <= 0.0 && self.tell_allowed() {
-            self.grid.another_song();
+        // (It says so once. So a song that may not be told yet is kept.)
+        if another && self.by_ear && self.same_for <= 0.0 {
+            self.untold = Some(0.0);
+        }
+        if let Some(waited) = self.untold.take().filter(|_| !unsure) {
+            if self.tell_allowed() {
+                self.grid.another_song(waited);
+            } else {
+                self.untold = Some(waited + 1.0 / looks::A_SECOND as f32);
+            }
         }
         self.hear_roles(look);
     }
@@ -3352,6 +3433,8 @@ pub(crate) mod tests {
                 let now = tap.written();
                 a.ahead = Some(Ahead::of(hits, 1, now, now + (REACH * 48_000.0) as u64, 48_000));
             }
+            // (As each frame of the app ends: what is sensed is gathered.)
+            a.follow(None);
             each(frame, &a);
         }
     }
@@ -3691,6 +3774,44 @@ pub(crate) mod tests {
         }
     }
 
+    /// The parts are handed each note once it is confirmed, where there is
+    /// a mind: its pitch as a MIDI note number, how hard it was, and when
+    /// that was. Where there is none, nothing: what is made of the tune is
+    /// not heard there.
+    #[test]
+    fn each_note_is_handed_on_where_there_is_a_mind() {
+        // (Every other note is struck half as hard.)
+        let struck = |t: f32| tune(t) * [1.0, 0.5][(t / 0.35) as usize % 2];
+        let hear = |mut a: Analysis| {
+            let tap = Tap::new();
+            a.reactivity = 1.0;
+            feed(&tap, &mut a, 0.35 * 2.0 * TUNE.len() as f32, struck);
+            a
+        };
+        let a = hear(Analysis::new());
+        assert!(a.note.count >= 20.0, "{} notes", a.note.count);
+        assert!(a.notes_handed.is_empty(), "{} handed on", a.notes_handed.len());
+        let a = hear(Analysis::new().mindful());
+        let notes = &a.notes_handed;
+        assert_eq!(notes.len() as f32, a.note.count);
+        assert!(notes.len() >= 20, "{} notes", notes.len());
+        let mut hard = [Vec::new(), Vec::new()];
+        for &(pitch, how, at) in notes {
+            // (Confirmed a few hundredths of a second after it sounds.)
+            let nth = (at as f32 / 0.35) as usize;
+            let after = at as f32 - nth as f32 * 0.35;
+            assert!((0.02..0.12).contains(&after), "told {after} s after it sounds");
+            let right = TUNE[nth % TUNE.len()];
+            assert!((pitch - right).abs() < 0.5, "{pitch} handed on, not {right}, at {at} s");
+            hard[nth % 2].push(how);
+        }
+        let [full, half] = hard.map(|how| how.iter().sum::<f32>() / how.len() as f32);
+        assert!(half < 0.9 * full, "{half} as hard as {full}");
+        // (As hard as the picture is told it was.)
+        let last: Vec<f32> = notes.iter().rev().take(4).map(|n| n.1).collect();
+        assert_eq!(last, a.note.hits);
+    }
+
     #[test]
     fn a_known_songs_time_is_shown_in_place_of_the_grids_own() {
         let tap = Tap::new();
@@ -3929,6 +4050,63 @@ pub(crate) mod tests {
         assert_eq!(a.form.songs, 4.0);
     }
 
+    /// The parts are told of a song a moment after it began, having heard
+    /// its first sounds already, and how long ago that was: so that they
+    /// keep those, and none of the song before.
+    #[test]
+    fn the_parts_are_told_how_long_ago_a_song_began() {
+        let tap = Tap::new();
+        let mut a = Analysis::new();
+        a.grid.leave_songs_to_the_mind(true);
+        // Plays `seconds` of a song, and says when it began to sound, when
+        // the parts were told of it and how long ago it was said to have
+        // begun (each by the analyzer's clock).
+        let play = |a: &mut Analysis, seconds: f32, f: &dyn Fn(f32) -> f32| {
+            let (from, told) = (a.time, a.songs_told.len());
+            feed(&tap, a, seconds, f);
+            assert_eq!(a.songs_told.len(), told + 1, "told once");
+            let (at, ago) = a.songs_told[told];
+            (from, at, ago as f64)
+        };
+        let one = |t: f32| song(t + 0.2, 100.0, 220.0, 0.0);
+        let other = |t: f32| song(t + 0.2, 141.0, 311.0, 1.0);
+        let with_its_first_sound = |from: f64, at: f64, ago: f64| {
+            let late = at - ago - from;
+            assert!(late.abs() < 0.015, "began {late} s after its first sound");
+        };
+        // After a silence that the picture came to rest in: a tenth of a
+        // second late, and it began with its first sound.
+        feed(&tap, &mut a, 3.0, |_| 0.0);
+        let (from, at, ago) = play(&mut a, 14.0, &one);
+        assert!((0.1..0.14).contains(&(at - from)), "told {} s in", at - from);
+        with_its_first_sound(from, at, ago);
+        // A song put on over another: told with its first sound, and
+        // nothing of the other is the new one's.
+        a.expect_song();
+        let (from, at, ago) = play(&mut a, 14.0, &one);
+        assert!(at - from < 0.02, "told {} s in", at - from);
+        with_its_first_sound(from, at, ago);
+        // One that the mind tells of: as much is the new song's as the
+        // grid keeps.
+        a.grid.another_song(0.0);
+        let (from, at, ago) = play(&mut a, 2.0, &one);
+        assert!(at - from < 0.02);
+        assert!((ago - 1.5).abs() < 0.02, "began {ago} s ago");
+        feed(&tap, &mut a, 12.0, one);
+        // And where a silence came less than that before, no further back
+        // than the first sound since.
+        feed(&tap, &mut a, 3.0, |_| 0.0);
+        let from = a.time;
+        feed(&tap, &mut a, 0.8, one);
+        a.grid.another_song(0.0);
+        let (_, at, ago) = play(&mut a, 20.0, &one);
+        with_its_first_sound(from, at, ago);
+        // One told by its tempo and its sound: the last few seconds.
+        let (from, at, ago) = play(&mut a, 10.0, &other);
+        assert!(at - from > 3.0, "told {} s in", at - from);
+        assert!((ago - 4.0).abs() < 0.02, "began {ago} s ago");
+    }
+
     #[test]
     fn left_to_the_mind_a_short_silence_alone_is_no_other_song() {
         // (No mind here: only what the grid still tells of by itself.)
@@ -3960,6 +4138,73 @@ pub(crate) mod tests {
         a.expect_song();
         feed(&tap, &mut a, 0.2, |t| song(t, 141.0, 311.0, 1.0));
         assert_eq!(a.form.songs, 4.0);
+    }
+
+    /// A song the mind tells of while none may be told is told once one may
+    /// be, as having begun that much longer ago: but not where the mind has
+    /// been unsure of it by then, nor where the grid has told one itself.
+    #[test]
+    fn a_song_that_may_not_be_told_yet_is_told_later() {
+        let tap = Tap::new();
+        let mut a = Analysis::new().mindful();
+        // (One song, played on and on.)
+        let played = std::cell::Cell::new(0.0f32);
+        let play = |a: &mut Analysis, seconds: f32| {
+            let from = played.replace(played.get() + seconds);
+            feed(&tap, a, seconds, |t| song(from + t, 100.0, 220.0, 0.0));
+        };
+        let certain = |a: &mut Analysis, another: bool| a.mind.as_mut().expect("a mind").certain(another);
+        // (Plays on until the mind has told of a song: when it did.)
+        let tells = |a: &mut Analysis| {
+            certain(a, true);
+            for _ in 0..40 {
+                play(a, 0.05);
+                if a.untold.is_some() {
+                    return a.time;
+                }
+            }
+            panic!("the mind tells of no song");
+        };
+        certain(&mut a, false);
+        feed(&tap, &mut a, 1.5, |_| 0.0);
+        play(&mut a, 11.0);
+        assert_eq!(a.form.songs, 1.0);
+        // Held back for three seconds, and told when it may be: from a
+        // second and a half before the mind told of it, as ever.
+        a.tells_held = true;
+        let said = tells(&mut a);
+        play(&mut a, 3.0);
+        assert_eq!(a.form.songs, 1.0);
+        a.tells_held = false;
+        play(&mut a, 0.1);
+        assert_eq!(a.form.songs, 2.0);
+        let (at, ago) = a.songs_told[1];
+        assert!(at - said > 2.95, "told {} s after the mind told of it", at - said);
+        let began = said - (at - ago as f64);
+        assert!((began - 1.5).abs() < 0.07, "began {began} s before the mind told of it");
+        // (Told once.)
+        play(&mut a, 3.0);
+        assert_eq!((a.form.songs, a.untold), (2.0, None));
+        certain(&mut a, false);
+        play(&mut a, 8.0);
+        // Held back until the mind is unsure of it: never told.
+        a.tells_held = true;
+        tells(&mut a);
+        certain(&mut a, false);
+        play(&mut a, 1.0);
+        a.tells_held = false;
+        play(&mut a, 8.0);
+        assert_eq!((a.form.songs, a.untold), (2.0, None));
+        // Held back until the grid has told of a song by itself: that is
+        // the one, however long ago it was by then.
+        a.tells_held = true;
+        tells(&mut a);
+        a.expect_song();
+        play(&mut a, 11.0);
+        assert_eq!(a.form.songs, 3.0);
+        a.tells_held = false;
+        play(&mut a, 1.0);
+        assert_eq!((a.form.songs, a.untold), (3.0, None));
     }
 
     #[test]
