@@ -1882,7 +1882,9 @@ impl Analysis {
             ((F_MAX / bin_hz) as usize).min(n / 2 - 1),
         );
         let loudest = self.mags[k0..=k1].iter().cloned().fold(0.0, f32::max);
-        if loudest < QUIET {
+        // (Nor where a microphone hears nothing but the room it stands in.)
+        let room = self.hear_room(bin_hz);
+        if loudest < QUIET || room {
             self.silent_for += dt;
         } else {
             if self.silent_for > 1.0 {
@@ -1907,12 +1909,15 @@ impl Analysis {
         // yet, and a band holding only the faint edge of what is arriving
         // elsewhere would count it as a hit. Until there is something to go
         // by, a band has to hold a real share of the sound to fire.
-        if whole > 1e-3 {
+        if whole > 1e-3 && !room {
             self.heard_for += dt;
         } else if self.silent_for > 1.0 {
             self.heard_for = 0.0;
         }
-        let floor = if self.heard_for < 0.15 {
+        let floor = if room {
+            // (Nothing in the room is ever struck or played.)
+            floor.max(whole * 20.0)
+        } else if self.heard_for < 0.15 {
             floor.max(whole * 0.3)
         } else {
             floor
@@ -2109,6 +2114,9 @@ impl Analysis {
         if let Some(strength) = self.note.judge(flux, keen, dt) {
             self.pending.push((CONFIRM, strength));
         }
+        if room {
+            self.pending.clear();
+        }
         // A note does not count until it has waited a moment: a bass note
         // brings its overtones into the mids, and they are no note of the
         // tune's. Not if at any time while it waits, the ladder born there
@@ -2211,6 +2219,15 @@ impl Analysis {
                 *semi += weight;
             }
         }
+        // (The looks are made of all this as it was heard. To everything else
+        // the room alone is a silence.)
+        let as_heard = (classes, grid_flux);
+        let (classes, grid_flux, grid_level) = if room {
+            (tunes, tune) = ([0.0; 12], 0.0);
+            ([0.0; 12], [0.0; 5], [0.0; 5])
+        } else {
+            (classes, grid_flux, grid_level)
+        };
 
         // ---- the continuous voices: bass line and melody ---------------------
         // The bass line is the low end while it holds steady. A kick does
@@ -2428,9 +2445,9 @@ impl Analysis {
         let look = self.looker.hear(&Heard {
             mags: &self.mags,
             bin_hz,
-            classes: &classes,
+            classes: &as_heard.0,
             semis: &semis,
-            flux: &grid_flux,
+            flux: &as_heard.1,
             hits: std::array::from_fn(|v| if hits[v] { voices[v].hits[0] } else { 0.0 }),
             measures: [
                 self.bassline,
@@ -2446,6 +2463,7 @@ impl Analysis {
         if let (Some(look), Some(looks)) = (look, &mut self.looks) {
             looks.push(look);
         }
+        let look = look.map(|look| if room { looks::silenced(&look) } else { look });
         // (Each part begins again with another song too, whose first sounds
         // it has heard by now; before this hop's look, which is the new
         // song's.)

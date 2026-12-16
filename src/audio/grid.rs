@@ -1425,6 +1425,13 @@ impl Grid {
         self.awaited = true;
     }
 
+    /// It has been quiet for `ago` seconds already, as it turns out: what
+    /// sounded since was only the room that a microphone stands in
+    /// (hearing.rs).
+    pub fn was_quiet(&mut self, ago: f32) {
+        self.quiet = self.quiet.max(ago);
+    }
+
     /// Leave to the mind (mind.rs), which hears a change of song in the
     /// sound itself, whether what follows a silence is another song: a
     /// silence may be a pause. The grid then tells of a song on the word

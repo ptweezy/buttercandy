@@ -395,7 +395,9 @@ impl Ear {
     }
 
     /// The Hearing row (hearing.rs).
-    fn of_hearing(&mut self, _a: &Analysis) {}
+    fn of_hearing(&mut self, a: &Analysis) {
+        (self.floor_db, self.over_db) = (a.sense.floor_db, a.sense.over_db);
+    }
 
     /// The count's hold and the bar's first beat (grid.rs).
     fn of_grid(&mut self, _a: &Analysis) {}

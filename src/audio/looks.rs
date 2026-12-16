@@ -50,6 +50,17 @@ pub const WIDTH: usize = EARLY + 5;
 
 pub type Look = [f32; WIDTH];
 
+/// A look as it would be had nothing sounded: of what it holds, only the
+/// analyzer's measures stay, which have come to rest by themselves.
+/// (Looks are made and kept as the sound was heard. Where that was only the
+/// room a microphone stands in (hearing.rs), whoever is to take it for a
+/// silence is given this instead, as the nets are.)
+pub fn silenced(look: &Look) -> Look {
+    let mut silent = [0.0; WIDTH];
+    silent[MEASURES..SEMIS].copy_from_slice(&look[MEASURES..SEMIS]);
+    silent
+}
+
 /// What the analyzer says of one hop.
 pub struct Heard<'a> {
     /// The spectrum (amplitudes), and how many Hz apart its bins are.
