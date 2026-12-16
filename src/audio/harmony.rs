@@ -6,11 +6,12 @@
 //! whose notes best account for the chroma, with the bass note as the
 //! deciding vote. (An A minor seventh holds every note of C major as well as
 //! of A minor; it is the A in the bass that makes it A minor.) The key is the
-//! scale that best accounts for the chroma of the last half minute or so, by
-//! the Krumhansl-Kessler profiles: how strongly listeners hear each note of
-//! a scale as belonging to it. It is followed twice: through all the music,
-//! as it always was, and song by song, starting over when another song
-//! begins and standing still while no music plays.
+//! one believed from what the harmony net has heard (key.rs). Until the net
+//! has heard something, it is the scale that best accounts for the chroma of
+//! the last half minute or so, by the Krumhansl-Kessler profiles: how
+//! strongly listeners hear each note of a scale as belonging to it. Either
+//! is followed song by song: it starts over when another song begins, and
+//! stands still while no music plays.
 
 use super::form::SINCE;
 use super::key::KeyBelief;
@@ -78,13 +79,11 @@ const MINOR: [f32; 12] = [6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 
 /// Whether the key shown (`key`, `key_sure`: what the presets and the
 /// readout are given) is the key heard song by song (`song_key`), rather than
 /// the key followed through all the music.
-const KEYS_BY_SONG: bool = false;
+const KEYS_BY_SONG: bool = true;
 /// Whether the key told is the one believed (key.rs), as soon as the harmony
 /// net has said what sounds, rather than the one the notes of the last while
 /// fit best.
-const BY_BELIEF: bool = false;
-/// Whether a change of key is sensed (`key_age`, `key_before`, `key_step`).
-pub const KEY_CHANGE_KNOWN: bool = KEYS_BY_SONG && BY_BELIEF;
+const BY_BELIEF: bool = true;
 /// How sure of a song's key the app has to be for it to be known, where it is
 /// told by its notes.
 const KNOWN: f32 = 0.3;
@@ -124,8 +123,8 @@ pub struct Harmony {
     pub held: f32,
     /// On the frame a change is told, how many seconds ago it happened.
     pub changed: Option<f32>,
-    /// The key shown, as a chord on its tonic, and how sure, 0..1 (see
-    /// `KEYS_BY_SONG`).
+    /// The key shown, as a chord on its tonic, and how sure, 0..1: the
+    /// song's (see `KEYS_BY_SONG`).
     pub key: Chord,
     pub key_sure: f32,
     /// The key heard song by song, and how sure, 0..1: it starts over when

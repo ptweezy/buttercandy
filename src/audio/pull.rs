@@ -504,7 +504,6 @@ impl Analysis {
 
 #[cfg(test)]
 mod tests {
-    use super::super::harmony::KEY_CHANGE_KNOWN;
     use super::super::sense::Sense;
     use super::*;
 
@@ -763,10 +762,7 @@ mod tests {
         assert_eq!(a.sense, Sense::UNKNOWN);
         assert!(a.chords.hear_net(&[0.0; 75]));
         a.gather_sense();
-        let mut all = Sense::BELIEF | Sense::TENSION | Sense::CHORD_NEXT | Sense::SURPRISE;
-        if KEY_CHANGE_KNOWN {
-            all |= Sense::KEY_CHANGE;
-        }
+        let all = Sense::BELIEF | Sense::TENSION | Sense::CHORD_NEXT | Sense::SURPRISE | Sense::KEY_CHANGE;
         assert_eq!(
             a.sense,
             Sense {
@@ -781,9 +777,7 @@ mod tests {
         let s = &a.sense;
         assert_eq!((s.tension(), s.chord_next(), s.surprise()), (0.4, 0.3, 0.6));
         assert_eq!(s.chords_per_bar, 1.5);
-        if KEY_CHANGE_KNOWN {
-            assert_eq!((s.key_age(), s.key_before(), s.key_step()), (4.0, Some((9, true)), 2.0));
-        }
+        assert_eq!((s.key_age(), s.key_before(), s.key_step()), (4.0, Some((9, true)), 2.0));
     }
 
     #[test]

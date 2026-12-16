@@ -339,17 +339,15 @@ var<private> uChordNext: f32;
 var<private> uHomeAge: f32;
 // Not heard yet: always 0.
 var<private> uHomeStrength: f32;
-// Not heard yet: always 10.
-// Seconds since the key changed.
+// Seconds since the key (uKeyTonic, uKeyMinor) last changed, up to 10: within
+// the song, or with another one.
 var<private> uKeyAge: f32;
-// Not heard yet: always -1.
-// The key before it changed: its tonic (0 is C, up to 11), or -1 for none.
+// The last key known before it changed: its tonic (0 is C, up to 11), or -1
+// for none.
 var<private> uKeyWasTonic: f32;
-// Not heard yet: always 0.
 // 1 if the key before was minor.
 var<private> uKeyWasMinor: f32;
-// Not heard yet: always 0.
-// How far the key stepped, in semitones (-5 to 6).
+// How far the key stepped, in semitones (-5 to 6; 0 with another song).
 var<private> uKeyStep: f32;
 // How surprising the last change of chord was, 0..1. It stays until the
 // next, and is 0 for a song's first chord.

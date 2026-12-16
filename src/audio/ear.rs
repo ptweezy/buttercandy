@@ -319,7 +319,7 @@ impl Ear {
     /// The bar's first beat, accented by how sure it is.
     pub const SHOWN_BAR_SURE: bool = false;
     /// A change of key, for ten seconds after it.
-    pub const SHOWN_KEY_CHANGE: bool = super::harmony::KEY_CHANGE_KNOWN;
+    pub const SHOWN_KEY_CHANGE: bool = true;
     /// The chord dimmed by how much it is to be believed.
     pub const SHOWN_BELIEF: bool = true;
     /// How often the chord changes, beside it.

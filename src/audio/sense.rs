@@ -218,16 +218,13 @@ impl Sense {
         (self.pull[0], self.pull[1]) = (pull.tension, pull.next);
         self.chords_per_bar = pull.per_bar;
         self.key_change[3] = pull.surprise;
-        self.knows |= Self::BELIEF | Self::TENSION | Self::CHORD_NEXT | Self::SURPRISE;
-        if super::harmony::KEY_CHANGE_KNOWN {
-            // (Long ago, where it has not changed.)
-            self.key_change[0] = chords.key_age.clamp(0.0, 10.0);
-            self.key_change[1] = chords
-                .key_before
-                .map_or(-1.0, |key| key.root as f32 + key.minor as u8 as f32 * 12.0);
-            self.key_change[2] = chords.key_step as f32;
-            self.knows |= Self::KEY_CHANGE;
-        }
+        // (Long ago, where it has not changed.)
+        self.key_change[0] = chords.key_age.clamp(0.0, 10.0);
+        self.key_change[1] = chords
+            .key_before
+            .map_or(-1.0, |key| key.root as f32 + key.minor as u8 as f32 * 12.0);
+        self.key_change[2] = chords.key_step as f32;
+        self.knows |= Self::BELIEF | Self::TENSION | Self::CHORD_NEXT | Self::SURPRISE | Self::KEY_CHANGE;
     }
 
     /// Who plays the lead, a pad, chords or an arpeggio, and the shape of
