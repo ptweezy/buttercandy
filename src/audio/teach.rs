@@ -30,6 +30,7 @@ use std::path::{Path, PathBuf};
 
 use super::analysis::Analysis;
 use super::band::Rng;
+use super::capture;
 use super::changes::{self, How};
 use super::drums;
 use super::looks::{A_SECOND, Look, WIDTH};
@@ -41,12 +42,17 @@ use super::ring::Tap;
 const SOUNDS: [&str; 9] = ["mp3", "flac", "m4a", "aac", "ogg", "opus", "wav", "aiff", "aif"];
 
 /// Every look of a piece of music (stereo, at `rate`), as the app would
-/// take them.
+/// take them: through the capture condition `BUTTERCANDY_CAPTURE` names, or
+/// with `draw` through one drawn for the piece, if it names one.
 pub fn looks_of(audio: &[f32], rate: u32) -> Vec<Look> {
-    let tap = Tap::new();
-    tap.set_rate(rate);
     let mut a = Analysis::new();
     a.looks = Some(Vec::new());
+    if let Some(c) = capture::for_teaching(audio) {
+        capture::hand_over(&c, audio, rate, &mut a, 100.0, |_, _| {});
+        return a.looks.take().unwrap_or_default();
+    }
+    let tap = Tap::new();
+    tap.set_rate(rate);
     for chunk in audio.chunks(2 * rate as usize / 100) {
         tap.push_interleaved(chunk, 2);
         a.update(Some(&tap), 0.01);
@@ -108,6 +114,33 @@ fn sounds(dir: &Path, under: &Path, only: Option<&str>, found: &mut Vec<PathBuf>
     }
 }
 
+/// Refuses to write looks into `to` unless it holds looks heard as they are
+/// asked for now. Heard through a capture condition (`BUTTERCANDY_CAPTURE`,
+/// `draw` among them), the folder is stamped with it in a file `CAPTURE`
+/// (one with no stamp must be new or empty); heard with none, it must have
+/// no stamp. So looks heard otherwise are never mixed in with these, nor
+/// written over them.
+fn stamped(to: &Path) {
+    let file = to.join("CAPTURE");
+    match (capture::kept_as(), std::fs::read(&file).ok()) {
+        (None, None) => {}
+        (None, Some(_)) => panic!("{} holds looks heard through a capture condition", to.display()),
+        (Some((_, stamp)), Some(have)) => {
+            assert!(
+                have == stamp,
+                "{} holds looks heard through another condition",
+                to.display()
+            );
+        }
+        (Some((_, stamp)), None) => {
+            let empty = std::fs::read_dir(to).map_or(true, |mut entries| entries.next().is_none());
+            assert!(empty, "{} holds looks heard with no capture condition", to.display());
+            std::fs::create_dir_all(to).unwrap_or_else(|e| panic!("{}: {e}", to.display()));
+            std::fs::write(&file, stamp).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+        }
+    }
+}
+
 fn folder(name: &str) -> PathBuf {
     let given = std::env::var(name).unwrap_or_else(|_| panic!("{name} names no folder"));
     match given.strip_prefix("~/") {
@@ -125,6 +158,7 @@ fn write_looks() {
         .ok()
         .and_then(|r| r.parse().ok())
         .unwrap_or(48_000);
+    stamped(&to);
     let mut found = Vec::new();
     sounds(&from, Path::new(""), only.as_deref(), &mut found);
     let out = |song: &Path| {

@@ -32,12 +32,16 @@
 //! `BUTTERCANDY_SETS=<set>[,<set>...]` hears only those sets,
 //! `BUTTERCANDY_EACH=1` prints every recording's own line, and
 //! `BUTTERCANDY_FPS` is the display's frame rate (60 if not given).
+//! `BUTTERCANDY_CAPTURE=<condition>` hears every recording as it would
+//! reach the analyzer through a microphone or system audio (capture.rs
+//! names the conditions; what is kept of it, `Cache` says).
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use super::analysis::{Analysis, PACE};
 use super::band::{RATE, Track, Truth};
+use super::capture;
 use super::feel::{Feel, Kind};
 use super::form::Form;
 use super::grid::{Grid, Told};
@@ -369,8 +373,16 @@ pub(super) fn marked_beats(text: &str) -> (Vec<f64>, Vec<f64>, usize) {
     (beats, firsts, meter)
 }
 
-/// What the grid is told of a piece of music (48 kHz stereo), hop by hop.
+/// What the grid is told of a piece of music (48 kHz stereo), hop by hop:
+/// as it would reach the analyzer through the capture condition
+/// `BUTTERCANDY_CAPTURE` names (capture.rs), if it names one.
 pub(super) fn told(audio: &[f32]) -> Vec<Told> {
+    if let Some(c) = capture::from_env() {
+        let mut a = Analysis::new();
+        a.told = Some(Vec::new());
+        capture::hand_over(&c, audio, RATE, &mut a, 100.0, |_, _| {});
+        return a.told.take().unwrap_or_default();
+    }
     let tap = Tap::new();
     let mut a = Analysis::new();
     a.told = Some(Vec::new());
@@ -429,10 +441,11 @@ pub(super) fn replay(told: &[Told]) -> (Vec<judge::Frame>, Grid) {
 /// the last time. Hearing all of the Ballroom set takes minutes and a
 /// grid told it again a second or two, so a grid can be tried over and
 /// over on what was heard once. (What was kept is of the analyzer as it
-/// was then: remove it when the hearing changes.)
+/// was then: remove it when the hearing changes. Heard through a capture
+/// condition, it is kept as `Cache` says.)
 pub(super) fn all_told<T: Sync>(name: &str, pieces: &[T], audio: impl Fn(&T) -> Vec<f32> + Sync) -> Vec<Vec<Told>> {
-    let kept = std::env::var_os("BUTTERCANDY_CACHE").map(|dir| PathBuf::from(dir).join(name));
-    if let Some(bytes) = kept.as_ref().and_then(|path| std::fs::read(path).ok()) {
+    let kept = Cache::named(name);
+    if let Some(bytes) = kept.as_ref().and_then(Cache::read) {
         let mut words = bytes.as_chunks::<4>().0.iter().map(|w| f32::from_le_bytes(*w));
         // (Kept with other numbers to a hop, it is of another analyzer.)
         let each = words.next().unwrap_or(0.0) as usize;
@@ -446,7 +459,7 @@ pub(super) fn all_told<T: Sync>(name: &str, pieces: &[T], audio: impl Fn(&T) -> 
         }
     }
     let all = each(pieces, |piece| told(&audio(piece)));
-    if let Some(path) = kept {
+    if let Some(kept) = kept {
         let mut bytes = (Told::NUMBERS as f32).to_le_bytes().to_vec();
         for told in &all {
             bytes.extend((told.len() as f32).to_le_bytes());
@@ -454,9 +467,68 @@ pub(super) fn all_told<T: Sync>(name: &str, pieces: &[T], audio: impl Fn(&T) -> 
                 bytes.extend(hop.numbers().iter().flat_map(|n| n.to_le_bytes()));
             }
         }
-        keep(&path, &bytes);
+        kept.write(&bytes);
     }
     all
+}
+
+/// Where what a measure heard is kept, in the folder `BUTTERCANDY_CACHE`
+/// names. Heard through a capture condition (`BUTTERCANDY_CAPTURE`), it is
+/// kept as `<name>@<condition>`, stamped with the condition's definition
+/// and the simulator's version; it is read only under the same stamp (one
+/// kept under another is refused, not heard again over), and written only
+/// with `BUTTERCANDY_CAPTURE_CACHE=1`.
+pub(super) struct Cache {
+    path: PathBuf,
+    stamp: Vec<u8>,
+    writes: bool,
+}
+
+impl Cache {
+    pub(super) fn named(name: &str) -> Option<Self> {
+        let dir = PathBuf::from(std::env::var_os("BUTTERCANDY_CACHE")?);
+        let writes = std::env::var("BUTTERCANDY_CAPTURE_CACHE").is_ok_and(|v| v == "1");
+        Some(Self::at(&dir, name, capture::kept_as(), writes))
+    }
+
+    /// `name` in `dir`, heard as `kept_as` (`capture::kept_as`) says.
+    fn at(dir: &Path, name: &str, kept_as: Option<(String, Vec<u8>)>, writes: bool) -> Self {
+        match kept_as {
+            None => Self {
+                path: dir.join(name),
+                stamp: Vec::new(),
+                writes: true,
+            },
+            Some((condition, stamp)) => Self {
+                path: dir.join(format!("{name}@{condition}")),
+                stamp,
+                writes,
+            },
+        }
+    }
+
+    /// What is kept, past its stamp, if anything is.
+    pub(super) fn read(&self) -> Option<Vec<u8>> {
+        let mut bytes = std::fs::read(&self.path).ok()?;
+        assert!(
+            bytes.starts_with(&self.stamp),
+            "{} was kept through another make of its capture condition: remove it",
+            self.path.display()
+        );
+        bytes.drain(..self.stamp.len());
+        Some(bytes)
+    }
+
+    pub(super) fn write(&self, bytes: &[u8]) {
+        if !self.writes {
+            return;
+        }
+        if self.stamp.is_empty() {
+            keep(&self.path, bytes);
+        } else {
+            keep(&self.path, &[self.stamp.as_slice(), bytes].concat());
+        }
+    }
 }
 
 /// Keeps `bytes` as the file at `path`: written whole under another name
@@ -471,11 +543,41 @@ pub(super) fn keep(path: &Path, bytes: &[u8]) {
         .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
 }
 
+#[test]
+fn a_capture_cache_is_read_only_under_its_own_stamp() {
+    let dir = std::env::temp_dir().join(format!("buttercandy-cache-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let living = capture::stamp_for(Some("living"));
+    let kept = Cache::at(&dir, "songs.told", living.clone(), true);
+    assert_eq!(kept.path, dir.join("songs.told@living"));
+    assert_eq!(kept.read(), None);
+    kept.write(b"what was heard");
+    assert_eq!(kept.read().as_deref(), Some(&b"what was heard"[..]));
+    // Not written unless asked for.
+    let unasked = Cache::at(&dir, "more.told", living, false);
+    unasked.write(b"more");
+    assert_eq!(unasked.read(), None);
+    // Heard with no condition, kept as it always was.
+    let clean = Cache::at(&dir, "songs.told", None, false);
+    clean.write(b"clean");
+    assert_eq!(std::fs::read(dir.join("songs.told")).unwrap(), b"clean");
+    assert_eq!(clean.read().as_deref(), Some(&b"clean"[..]));
+    // Kept through another make of the condition: refused.
+    let other = (
+        "living".to_string(),
+        b"buttercandy capture living 0000000000000000\n".to_vec(),
+    );
+    let refused = Cache::at(&dir, "songs.told", Some(other), true);
+    let read = std::panic::catch_unwind(|| refused.read());
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(read.is_err());
+}
+
 /// Every look of each piece (looks.rs), as `all_told` has what the grid
 /// is told: kept where `BUTTERCANDY_CACHE` says, as `name`.
 pub(super) fn all_looks<T: Sync>(name: &str, pieces: &[T], audio: impl Fn(&T) -> Vec<f32> + Sync) -> Vec<Vec<Look>> {
-    let kept = std::env::var_os("BUTTERCANDY_CACHE").map(|dir| PathBuf::from(dir).join(name));
-    if let Some(bytes) = kept.as_ref().and_then(|path| std::fs::read(path).ok()) {
+    let kept = Cache::named(name);
+    if let Some(bytes) = kept.as_ref().and_then(Cache::read) {
         let mut words = bytes.as_chunks::<4>().0.iter().map(|w| f32::from_le_bytes(*w));
         // (Kept with other numbers to a look, it is of another looker.)
         let wide = words.next().unwrap_or(0.0) as usize;
@@ -489,7 +591,7 @@ pub(super) fn all_looks<T: Sync>(name: &str, pieces: &[T], audio: impl Fn(&T) ->
         }
     }
     let all = each(pieces, |piece| super::teach::looks_of(&audio(piece), RATE));
-    if let Some(path) = kept {
+    if let Some(kept) = kept {
         let mut bytes = (WIDTH as f32).to_le_bytes().to_vec();
         for looks in &all {
             bytes.extend((looks.len() as f32).to_le_bytes());
@@ -497,7 +599,7 @@ pub(super) fn all_looks<T: Sync>(name: &str, pieces: &[T], audio: impl Fn(&T) ->
                 bytes.extend(look.iter().flat_map(|n| n.to_le_bytes()));
             }
         }
-        keep(&path, &bytes);
+        kept.write(&bytes);
     }
     all
 }
@@ -1236,7 +1338,6 @@ fn real_chords() {
             })
             .collect();
         let audio = player::decode(audio, RATE).unwrap_or_else(|e| panic!("{name}: {e}"));
-        let tap = Tap::new();
         let mut a = Analysis::new();
         let (mut right, mut root_right, mut all) = (0usize, 0usize, 0usize);
         // (How often the chord told changes, against how often the
@@ -1244,20 +1345,31 @@ fn real_chords() {
         let (mut told, mut last) = (0usize, a.chords.chord);
         let marked = chords.windows(2).filter(|w| w[0].2 != w[1].2).count();
         let minutes = audio.len() as f64 / (2.0 * RATE as f64 * 60.0);
-        for (n, chunk) in audio.chunks(2 * RATE as usize / 100).enumerate() {
-            tap.push_interleaved(chunk, 2);
-            a.update(Some(&tap), 0.01);
+        // (After each update, `t` seconds into the music.)
+        let mut look = |a: &mut Analysis, t: f64| {
             told += (a.chords.chord != last) as usize;
             last = a.chords.chord;
-            let t = (n + 1) as f64 * 0.01;
             let i = chords.partition_point(|c| c.0 <= t);
             let Some(&(from, to, Some((pitch, minor)))) = i.checked_sub(1).and_then(|i| chords.get(i)) else {
-                continue;
+                return;
             };
             if t < to && t - from > 0.3 {
                 all += 1;
                 right += (a.chords.chord.root == pitch && a.chords.chord.minor == minor) as usize;
                 root_right += (a.chords.chord.root == pitch) as usize;
+            }
+        };
+        // (Through the capture condition `BUTTERCANDY_CAPTURE` names, if it
+        // names one: `t` is then how far into the music the analyzer has
+        // been given.)
+        if let Some(c) = capture::from_env() {
+            capture::hand_over(&c, &audio, RATE, &mut a, 100.0, &mut look);
+        } else {
+            let tap = Tap::new();
+            for (n, chunk) in audio.chunks(2 * RATE as usize / 100).enumerate() {
+                tap.push_interleaved(chunk, 2);
+                a.update(Some(&tap), 0.01);
+                look(&mut a, (n + 1) as f64 * 0.01);
             }
         }
         (

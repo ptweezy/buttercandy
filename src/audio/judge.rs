@@ -89,6 +89,19 @@ pub fn play(track: &Track, fps: f32, known: bool, mut each: impl FnMut(f64, &Ana
         super::resample::Resampler::new(RATE, rate).process(&track.audio, &mut brought);
     }
     let audio = if rate == RATE { &track.audio } else { &brought };
+    // (Through the capture condition `BUTTERCANDY_CAPTURE` names, if it
+    // names one: music from elsewhere, so not known ahead.)
+    if let Some(c) = super::capture::from_env() {
+        assert!(
+            !known,
+            "music the app plays itself is not heard through a capture condition"
+        );
+        super::capture::hand_over(&c, audio, rate, &mut a, fps, |a, t| {
+            a.gather_sense();
+            each(t, a);
+        });
+        return;
+    }
     tap.set_rate(rate);
     let hits = known.then(|| ahead::score(audio, rate, a.sensitivity, a.reactivity));
     let total = audio.len() / 2;

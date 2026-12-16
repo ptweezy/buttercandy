@@ -36,6 +36,7 @@
 use std::f32::consts::{FRAC_1_SQRT_2, LN_10, PI, TAU};
 use std::ops::Range;
 
+use super::Source;
 use super::analysis::Analysis;
 use super::band::Rng;
 use super::resample::Resampler;
@@ -279,7 +280,79 @@ pub fn wanted(value: Option<&str>) -> Option<Condition> {
     }
 }
 
+/// The condition a song is taught through: as `wanted` reads
+/// `BUTTERCANDY_CAPTURE`, or with `draw`, one drawn for the song from its
+/// own seed (`Condition::draw`).
+pub fn for_teaching(music: &[f32]) -> Option<Condition> {
+    taught(std::env::var("BUTTERCANDY_CAPTURE").ok().as_deref(), music)
+}
+
+/// `for_teaching`, for a value of `BUTTERCANDY_CAPTURE`.
+pub fn taught(value: Option<&str>, music: &[f32]) -> Option<Condition> {
+    match value.map(str::trim) {
+        Some("draw") => Some(Condition::draw(seed_of(music))),
+        value => wanted(value),
+    }
+}
+
+/// What is heard through the condition `BUTTERCANDY_CAPTURE` names is kept
+/// as: the condition's name, and a stamp of its definition and of the
+/// simulator's version (for `draw`, of the version alone: the ranges drawn
+/// from are the code's). None when no condition is named.
+pub fn kept_as() -> Option<(String, Vec<u8>)> {
+    stamp_for(std::env::var("BUTTERCANDY_CAPTURE").ok().as_deref())
+}
+
+/// `kept_as`, for a value of `BUTTERCANDY_CAPTURE`.
+pub fn stamp_for(value: Option<&str>) -> Option<(String, Vec<u8>)> {
+    let (name, digest) = match value.map(str::trim) {
+        Some("draw") => (
+            "draw".to_string(),
+            fnv(format!("{VERSION}:draw:{TEACH_SALT}").as_bytes()),
+        ),
+        value => {
+            let c = wanted(value)?;
+            (c.name.clone(), c.digest())
+        }
+    };
+    let stamp = format!("buttercandy capture {name} {digest:016x}\n").into_bytes();
+    Some((name, stamp))
+}
+
+/// A piece of music's seed, from its samples: so a song is heard through a
+/// condition alike in every measure, wherever it stands in whatever list.
+pub fn seed_of(music: &[f32]) -> u64 {
+    music.iter().fold(0xcbf2_9ce4_8422_2325, |h, v| {
+        (h ^ v.to_bits() as u64).wrapping_mul(0x0000_0100_0000_01b3)
+    })
+}
+
+/// Hand `music` (stereo, at `rate`) to `a` as it would reach the analyzer
+/// through `c`, at `fps` frames of the picture a second (`feed`), the
+/// analyzer told where the music comes from as the app would tell it.
+pub fn hand_over(
+    c: &Condition,
+    music: &[f32],
+    rate: u32,
+    a: &mut Analysis,
+    fps: f32,
+    each: impl FnMut(&mut Analysis, f64),
+) {
+    a.heard_by(c.source());
+    feed(&c.apply(music, rate, seed_of(music)), a, fps, each);
+}
+
 impl Condition {
+    /// Where the app would say the music comes from: a microphone, or the
+    /// system's own sound.
+    pub fn source(&self) -> Source {
+        if self.mic.is_some() {
+            Source::Mic
+        } else {
+            Source::System
+        }
+    }
+
     /// A key for what this condition makes of the music: its whole
     /// definition and the simulator's version. Sound kept under another key
     /// is not this condition's.
@@ -2794,7 +2867,7 @@ mod tests {
     use crate::audio::band::{self, RATE};
     use crate::audio::grid::Told;
     use crate::audio::looks::Look;
-    use crate::audio::teach;
+    use crate::audio::{real, teach};
 
     /// The first `seconds` of a band song.
     fn excerpt(name: &str, seconds: f32) -> Vec<f32> {
@@ -2845,21 +2918,12 @@ mod tests {
     }
 
     /// How `real::told` hears a song today (its loop, as it stands).
-    fn told_as_today(audio: &[f32]) -> Vec<Told> {
-        let tap = Tap::new();
-        let mut a = Analysis::new();
-        a.told = Some(Vec::new());
-        for chunk in audio.chunks(2 * RATE as usize / 100) {
-            tap.push_interleaved(chunk, 2);
-            a.update(Some(&tap), 0.01);
-        }
-        a.told.take().unwrap_or_default()
-    }
-
     #[test]
     fn clean_feeds_as_before() {
         let numbers = |t: &[Told]| t.iter().flat_map(|t| t.numbers().map(f32::to_bits)).collect::<Vec<_>>();
         let looks = |l: &[Look]| l.iter().flat_map(|l| l.map(f32::to_bits)).collect::<Vec<_>>();
+        // (Against the measures as they hear with no condition named.)
+        assert!(from_env().is_none(), "heard with BUTTERCANDY_CAPTURE unset");
         // A whole song, and part of one that ends partway through a piece.
         for (name, seconds) in [("house", 600.0), ("waltz", 20.004)] {
             let audio = excerpt(name, seconds);
@@ -2871,7 +2935,7 @@ mod tests {
             feed(&heard, &mut a, 100.0, |_, _| {});
             let told = a.told.take().unwrap();
             assert!(!told.is_empty());
-            assert_eq!(numbers(&told), numbers(&told_as_today(&audio)), "{name}: what is told");
+            assert_eq!(numbers(&told), numbers(&real::told(&audio)), "{name}: what is told");
             assert_eq!(
                 looks(&a.looks.take().unwrap()),
                 looks(&teach::looks_of(&audio, RATE)),
@@ -3749,6 +3813,36 @@ mod tests {
         let (a, b) = (living.apply(&music, RATE, 2), plain.apply(&music, RATE, 2));
         assert_eq!(bits(&a.audio), bits(&b.audio), "the same room, noise and microphone");
         assert_ne!(bits(&a.audio), bits(&suppressed.apply(&music, RATE, 2).audio));
+    }
+
+    #[test]
+    fn the_switch_reads_as_defined() {
+        let (house, rock) = (excerpt("house", 3.0), excerpt("rock", 3.0));
+        // A song's seed is of its samples alone.
+        assert_eq!(seed_of(&house), seed_of(&house.clone()));
+        assert_ne!(seed_of(&house), seed_of(&rock));
+        // Teaching: a named condition as the measures have it, or one drawn
+        // for each song.
+        assert_eq!(taught(Some("living"), &house), named("living"));
+        assert_eq!(taught(None, &house), None);
+        assert_eq!(taught(Some("draw"), &house), Some(Condition::draw(seed_of(&house))));
+        assert_ne!(taught(Some("draw"), &house), taught(Some("draw"), &rock));
+        // What is kept is stamped with the definition and the version.
+        assert_eq!(stamp_for(None), None);
+        assert_eq!(stamp_for(Some("clean")), None);
+        let (name, stamp) = stamp_for(Some("living")).unwrap();
+        assert_eq!(name, "living");
+        let digest = format!("{:016x}", named("living").unwrap().digest());
+        assert_eq!(
+            String::from_utf8(stamp).unwrap(),
+            format!("buttercandy capture living {digest}\n")
+        );
+        assert_ne!(stamp_for(Some("draw")), stamp_for(Some("living")));
+        // Where the app would say the music comes from.
+        assert_eq!(named("system").unwrap().source(), Source::System);
+        assert_eq!(named("blocks").unwrap().source(), Source::System);
+        assert_eq!(named("living").unwrap().source(), Source::Mic);
+        assert_eq!(Condition::draw(1).source(), Source::Mic);
     }
 
     #[test]
