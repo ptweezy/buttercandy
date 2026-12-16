@@ -127,7 +127,7 @@ const ARRIVAL: f32 = 1.15;
 const LEAST: f32 = 0.01;
 const RAMP: f32 = 20.0;
 /// How likely the key is to change in a step where no part begins, and a song
-/// to turn out to be of the other kind after all.
+/// to turn out to be of another kind after all.
 const ANYWHERE: f32 = STEP / 10000.0;
 const OTHER_KIND: f32 = STEP / 2400.0;
 /// Until a key has been told for sure, the likeliest is the one told, as soon
