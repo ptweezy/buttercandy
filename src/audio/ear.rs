@@ -29,6 +29,14 @@ pub const SHOWN: [usize; 4] = [0, 1, 4, 6];
 /// How sure the form must be of the kind of part to name it.
 pub const KIND_SURE: f32 = 0.6;
 
+/// How many bars the song so far is drawn as, and how many of the lead's
+/// notes are drawn.
+pub const ARC_BARS: usize = 48;
+pub const LEAD_NOTES: usize = 32;
+
+// (The rows not drawn yet read their fields once they are: see the
+// `SHOWN_*` switches.)
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Ear {
     /// Whether there is music to make anything of.
@@ -77,12 +85,126 @@ pub struct Ear {
     /// the who net is that somebody sings (who.rs).
     pub playing: [f32; WHO.len()],
     pub singing: f32,
+
+    // What the rows still to be shown say (`Ear::SHOWN_*`), each filled by
+    // the part that hears it (`Ear::of_<part>`).
+    /// What is heard, each how sure, 0..1: music, talk, only the room
+    /// (and a spare). Through a microphone, the room's own level and the
+    /// music's over it (dB), and how much of the sound clips, 0..1; and the
+    /// delay the sound comes with, as the system reports it, in seconds.
+    pub hear: [f32; 4],
+    pub floor_db: f32,
+    pub over_db: f32,
+    pub clipping: f32,
+    pub delay_s: f32,
+    /// How sure it is that another song is coming in, and that this one
+    /// was mixed into the one before; seconds since this one began, from
+    /// where it began (it is told a little later); and how it came in (0
+    /// not known).
+    pub song_new: f32,
+    pub song_mixed: f32,
+    pub song_began: f32,
+    pub came_in: u8,
+    /// How big the music is now, for this song, 0..1; rising or falling,
+    /// -1..1; and the song so far, in `ARC_BARS` bars.
+    pub arc: f32,
+    pub arc_trend: f32,
+    pub arc_bars: ArcBars,
+    /// Seconds until the song ends (10: not foreseen), and how sure.
+    pub end_in: f32,
+    pub end_sure: f32,
+    /// The bars as lines: which bar of a line of eight (with the fraction
+    /// of it gone), how sure the lines of four are and of eight, seconds
+    /// to the next line of four; and lines of eight so far in this part.
+    pub phrase: [f32; 4],
+    pub phrases: f32,
+    /// Seconds until the music lifts (10: not foreseen), and how sure.
+    pub lift_in: f32,
+    pub lift_sure: f32,
+    /// What the moment is, each how much: a build, a peak, a breakdown, the
+    /// outro; and how sure it is that this is the last big part.
+    pub moment: [f32; 4],
+    pub last: f32,
+    /// How sure it is that the beat counted is the one felt, and how likely
+    /// each level is: as counted, twice, half, a third more or less.
+    pub level_sure: f32,
+    pub level_odds: [f32; 4],
+    /// How firmly the count holds, 0..1, and how sure it is which beat
+    /// begins the bar.
+    pub hold: f32,
+    pub bar_sure: f32,
+    /// Seconds since the key changed (10: long ago), the key before (none
+    /// where it has not changed) and how far it stepped, in semitones.
+    pub key_age: f32,
+    pub key_before: Option<Chord>,
+    pub key_step: f32,
+    /// How much the chord named is to be believed, 0..1.
+    pub chord_belief: f32,
+    /// The harmony's tension, 0..1; seconds since it came home (10: long
+    /// ago) and how strongly; how many chords go by a bar.
+    pub tension: f32,
+    pub home_age: f32,
+    pub home_strength: f32,
+    pub chords_per_bar: f32,
+    /// How sure it is that something plays a lead, a pad, chords between
+    /// the beats (comp), an arpeggio, each 0..1; what plays the lead (0 not
+    /// known); and its last `LEAD_NOTES` pitches (MIDI, 0 for none).
+    pub roles: [f32; 4],
+    pub lead_by: usize,
+    pub lead_pitches: [f32; LEAD_NOTES],
+}
+
+/// The song so far, a bar of `ARC_BARS` each: how big the music was, 0..1.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ArcBars(pub [f32; ARC_BARS]);
+
+impl Default for ArcBars {
+    fn default() -> Self {
+        Self([0.0; ARC_BARS])
+    }
+}
+
+/// Which of the readout's newer rows are shown: each is switched on by the
+/// part that fills it (`Ear::of_<part>`), once what it says has been
+/// measured to be worth showing.
+#[allow(dead_code)] // (read as the readout draws the rows)
+impl Ear {
+    /// Music, Talk, Room or Silence; a microphone's level and clipping.
+    pub const SHOWN_HEARING: bool = false;
+    /// The song's clock from where it began, and how it came in.
+    pub const SHOWN_SONG_HOW: bool = false;
+    /// The song so far, its size now and where it is heading.
+    pub const SHOWN_ARC: bool = false;
+    /// The ending lamp, beside how far through.
+    pub const SHOWN_ENDING: bool = false;
+    /// The bar's place in its line of eight.
+    pub const SHOWN_PHRASE: bool = false;
+    /// A lift foreseen by the song's arc rather than the mind.
+    pub const SHOWN_LIFT_NET: bool = false;
+    /// Intro, Build, Peak, Breakdown or Outro.
+    pub const SHOWN_MOMENT: bool = false;
+    /// The tempo's other level, while the level is unsure.
+    pub const SHOWN_LEVEL: bool = false;
+    /// The tempo dimmed by how firmly the count holds.
+    pub const SHOWN_HOLD: bool = false;
+    /// The bar's first beat, accented by how sure it is.
+    pub const SHOWN_BAR_SURE: bool = false;
+    /// A change of key, for ten seconds after it.
+    pub const SHOWN_KEY_CHANGE: bool = false;
+    /// The chord dimmed by how much it is to be believed.
+    pub const SHOWN_BELIEF: bool = false;
+    /// The harmony's tension and its coming home.
+    pub const SHOWN_PULL: bool = false;
+    /// What plays the lead, and its last notes.
+    pub const SHOWN_LEAD: bool = false;
+    /// Pad, comp and arpeggio.
+    pub const SHOWN_ROLES: bool = false;
 }
 
 impl Ear {
     pub fn of(a: &Analysis) -> Self {
         let mind = a.mind();
-        Self {
+        let mut ear = Self {
             live: a.idle < 0.5,
             song: a.form.songs as u32,
             song_for: a.form.song_for,
@@ -113,8 +235,44 @@ impl Ear {
             energy: a.energy,
             playing: a.playing,
             singing: a.singing,
-        }
+            ..Self::default()
+        };
+        ear.of_hearing(a);
+        ear.of_grid(a);
+        ear.of_level(a);
+        ear.of_changes(a);
+        ear.of_arc(a);
+        ear.of_phrase(a);
+        ear.of_pull(a);
+        ear.of_roles(a);
+        ear
     }
+
+    /// The Hearing row (hearing.rs).
+    fn of_hearing(&mut self, _a: &Analysis) {}
+
+    /// The count's hold and the bar's first beat (grid.rs).
+    fn of_grid(&mut self, _a: &Analysis) {}
+
+    /// The tempo's level (level.rs).
+    fn of_level(&mut self, _a: &Analysis) {}
+
+    /// Another song coming, how this one came in and its clock (form.rs,
+    /// mind.rs).
+    fn of_changes(&mut self, _a: &Analysis) {}
+
+    /// The song's arc, the ending lamp, a lift and the moment (arc.rs).
+    fn of_arc(&mut self, _a: &Analysis) {}
+
+    /// The bar's place in its line, and the kind of part (phrase.rs).
+    fn of_phrase(&mut self, _a: &Analysis) {}
+
+    /// The key's change, the chord's belief and the harmony's pull
+    /// (pull.rs, harmony.rs).
+    fn of_pull(&mut self, _a: &Analysis) {}
+
+    /// The lead and the roles (roles.rs, tune.rs).
+    fn of_roles(&mut self, _a: &Analysis) {}
 
     /// The part by its letter: A for the first heard, B for the next.
     /// And the kind of part it is, where the form is fairly sure of it

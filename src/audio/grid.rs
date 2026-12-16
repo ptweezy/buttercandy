@@ -2059,3 +2059,10 @@ impl Steady {
         }
     }
 }
+
+impl super::analysis::Analysis {
+    /// The grid's word on a frame of the picture, `dt` seconds long, once
+    /// it has been shown (`Analysis::follow`), with what is `known` of a
+    /// file heard through before.
+    pub(super) fn follow_grid(&mut self, _known: &Option<super::survey::Known>, _dt: f32) {}
+}

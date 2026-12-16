@@ -42,30 +42,31 @@ use super::band::{RATE, Rng};
 use super::player;
 use super::real::{self, each};
 use super::ring::Tap;
+use super::scores;
 
 /// How loud counts as sound, where a song's first and last are looked for.
-const SOUND: f32 = 1e-3;
+pub(super) const SOUND: f32 = 1e-3;
 /// How long before a change and after it a song told counts as that one.
-const EARLY: f64 = 1.0;
-const WITHIN: f64 = 10.0;
+pub(super) const EARLY: f64 = 1.0;
+pub(super) const WITHIN: f64 = 10.0;
 
-fn seconds(frames: usize) -> f64 {
+pub(super) fn seconds(frames: usize) -> f64 {
     frames as f64 / RATE as f64
 }
 
-fn frames(seconds: f64) -> usize {
+pub(super) fn frames(seconds: f64) -> usize {
     (seconds * RATE as f64) as usize
 }
 
 /// A recording (stereo), from one frame to another.
-fn cut(audio: &[f32], from: usize, to: usize) -> &[f32] {
+pub(super) fn cut(audio: &[f32], from: usize, to: usize) -> &[f32] {
     let last = audio.len() / 2;
     let from = from.min(last);
     &audio[2 * from..2 * to.clamp(from, last)]
 }
 
 /// Where a recording's first sound is, and where its last ends, in frames.
-fn sounds(audio: &[f32]) -> (usize, usize) {
+pub(super) fn sounds(audio: &[f32]) -> (usize, usize) {
     let loud = |frame: &[f32; 2]| frame[0].abs().max(frame[1].abs()) > SOUND;
     let frames = audio.as_chunks::<2>().0;
     let first = frames.iter().position(loud).unwrap_or(0);
@@ -96,7 +97,7 @@ pub(super) enum How {
     Paused,
 }
 
-const FADE: f64 = 6.0;
+pub(super) const FADE: f64 = 6.0;
 
 impl How {
     /// Every way but a song alone: the ways one stretch of music follows
@@ -364,7 +365,7 @@ pub(super) struct Mixed {
 }
 
 /// When the analyzer tells of a song, hearing `audio` as the app would.
-fn tells(audio: &[f32]) -> (Vec<f64>, Vec<f64>) {
+pub(super) fn tells(audio: &[f32]) -> (Vec<f64>, Vec<f64>) {
     let tap = Tap::new();
     // (As the app hears: the mind tells of songs, and the grid where the
     // tempo and the sound change. `BUTTERCANDY_MIND=0` hears without the
@@ -402,7 +403,7 @@ fn tells(audio: &[f32]) -> (Vec<f64>, Vec<f64>) {
 
 /// The F-measure of the beats counted against the marked ones, from
 /// `from` for ten seconds.
-fn early(marked: &[f64], counted: &[f64], from: f64) -> f64 {
+pub(super) fn early(marked: &[f64], counted: &[f64], from: f64) -> f64 {
     let within = |list: &[f64]| -> Vec<f64> {
         list.iter()
             .copied()
@@ -417,20 +418,20 @@ fn early(marked: &[f64], counted: &[f64], from: f64) -> f64 {
 /// (the first sound of all is a song beginning: the first song told
 /// within `WITHIN` of it is that one, and is not counted);
 /// how many were told where a song was only sought through; minutes.
-struct Came {
-    told: Vec<Option<f64>>,
-    wrong: usize,
-    at_seek: usize,
-    minutes: f64,
+pub(super) struct Came {
+    pub(super) told: Vec<Option<f64>>,
+    pub(super) wrong: usize,
+    pub(super) at_seek: usize,
+    pub(super) minutes: f64,
     /// How well the count shown follows the new song's first ten seconds
     /// (see `early`): after the change, or a song heard alone from its
     /// beginning; none where the same song goes on.
-    beats: Option<f64>,
+    pub(super) beats: Option<f64>,
 }
 
 /// `marks` are the beats marked in the song heard first and in the one
 /// after it.
-fn came(heard: &Heard, marks: [&[f64]; 2]) -> Came {
+pub(super) fn came(heard: &Heard, marks: [&[f64]; 2]) -> Came {
     let (tells, counted) = tells(&heard.audio);
     let beats = match (heard.changes.first(), heard.shift.first()) {
         (Some(&at), Some(&shift)) => {
@@ -466,7 +467,7 @@ fn came(heard: &Heard, marks: [&[f64]; 2]) -> Came {
 
 /// The recordings of a set that are heard here (every other one, as in
 /// real.rs): each one's name, where it is, and its marked beats.
-fn set(name: &str, held: usize) -> Vec<(String, PathBuf, Vec<f64>)> {
+pub(super) fn set(name: &str, held: usize) -> Vec<(String, PathBuf, Vec<f64>)> {
     // (A beat to a line, its time the first number on it.)
     let beats = |marks: &PathBuf| -> Vec<f64> {
         std::fs::read_to_string(marks)
@@ -577,12 +578,55 @@ fn song_changes() {
                 of.len(),
                 wrong as f64 / minutes.max(1e-9),
             );
+            let set = format!("{name}/{}", how.name());
+            scores::row("song_changes", &set, "streams", of.len() as f64);
+            if changes > 0 {
+                scores::row(
+                    "song_changes",
+                    &set,
+                    "told %",
+                    100.0 * after.len() as f64 / changes as f64,
+                );
+                scores::row(
+                    "song_changes",
+                    &set,
+                    "told after s",
+                    after.get(after.len() / 2).copied().unwrap_or(0.0),
+                );
+            }
+            scores::row("song_changes", &set, "wrong tells", wrong as f64);
+            scores::row("song_changes", &set, "minutes", minutes);
+            let firsts: Vec<f64> = of.iter().filter_map(|c| c.beats).collect();
+            if !firsts.is_empty() {
+                scores::row(
+                    "song_changes",
+                    &set,
+                    "first 10 s F",
+                    100.0 * firsts.iter().sum::<f64>() / firsts.len() as f64,
+                );
+            }
+            if matches!(how, How::Sought | How::Paused) {
+                scores::row(
+                    "song_changes",
+                    &set,
+                    "told at a seek or pause %",
+                    100.0 * at_seek as f64 / of.len().max(1) as f64,
+                );
+            }
         }
     }
     println!(
         "in all: {all_wrong} songs told where none is in {all_minutes:.0} minutes, {:.3} a minute (one every {:.0} minutes)",
         all_wrong as f64 / all_minutes.max(1e-9),
         all_minutes / (all_wrong as f64).max(1.0),
+    );
+    scores::row("song_changes", "all", "wrong tells", all_wrong as f64);
+    scores::row("song_changes", "all", "minutes", all_minutes);
+    scores::row(
+        "song_changes",
+        "all",
+        "wrong tells an hour",
+        60.0 * all_wrong as f64 / all_minutes.max(1e-9),
     );
 }
 

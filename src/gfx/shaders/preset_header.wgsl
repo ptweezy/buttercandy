@@ -74,7 +74,19 @@ struct Globals {
   m: vec4f, // key: tonic, minor, sure; seconds to the next drop
   n: vec4f, // stereo: width, balance, stereo; drops so far
   o: vec4f, // the form: part, changes of part, seconds since the last, build
-  p: vec4f, // the song: how many have begun, seconds since this one did
+  p: vec4f, // the song: how many have begun, seconds since this one did, another coming, mixed in
+  hear: vec4f, // what is heard: music, talk, only the room; spare
+  grid: vec4f, // the count holding, the bar's first beat sure, the tempo's level sure; spare
+  arc: vec4f, // how big now for this song, rising or falling, how far through, the last big part
+  ahead: vec4f, // seconds to a lift, how sure; seconds to the end, how sure
+  moment: vec4f, // build, peak, breakdown, outro
+  phrase: vec4f, // bar of eight, sure of four, sure of eight, seconds to the next line of four
+  part: vec4f, // kind of part, how sure, seconds it has played, lines of eight so far
+  pull: vec4f, // tension, a chord change on the coming beat, seconds since home, how strongly
+  key_change: vec4f, // seconds since the key changed, the key before, the step, surprise
+  roles: vec4f, // lead, pad, comp, arp
+  lead: vec4f, // singing, the lead's pitch, how high in its range, rising or falling
+  tune: vec4f, // the phrase's span, where its top fell, seconds since a leap, since a lead note
   drive: array<vec4f, 10>,
 }
 
@@ -232,7 +244,7 @@ var<private> uDropN: f32;
 // (10 = long ago or never). A song begins with the first sound after a
 // silence of a second or more, with a file as it is loaded, and where
 // music plainly becomes other music with no silence between: that last is
-// told a few seconds in, and only four times in ten.
+// told a few seconds in, and not every time.
 var<private> uSongN: f32;
 var<private> uSongAge: f32;
 // What is coming, when the music is a file (which is heard through when it
@@ -243,6 +255,138 @@ var<private> uSongAge: f32;
 // part when they happen rather than a bar after.
 var<private> uPartIn: f32;
 var<private> uDropIn: f32;
+
+// The song's shape: where it is going, its lines, its pull, who plays.
+// Each is shown only once it has been measured to say what it says here;
+// until then it holds what it would where nothing is known, never jumping.
+// Ages are capped at 10 (long ago, or never), and so are the seconds to
+// what is foreseen (10: nothing foreseen). Each "sure" goes with the value
+// before it: live it is how likely, and for a file, heard through before,
+// it is 1.
+//
+// Not heard yet: always 0.
+// How sure it is that another song is coming in.
+var<private> uSongNew: f32;
+// Not heard yet: always 0.
+// How sure it is that this song was mixed into the one before.
+var<private> uSongMixed: f32;
+// Not heard yet: always (0, 0, 0, 0).
+// What is heard, each how sure, 0..1: music, talk, or only the room.
+var<private> uHear: vec4f;
+// Not heard yet: always 0.
+// How firmly the count holds, 0..1, so that what stands on the grid can
+// keep in step through a fill.
+var<private> uHold: f32;
+// Not heard yet: always 0.
+// How sure it is which beat begins the bar, 0..1.
+var<private> uBarSure: f32;
+// Not heard yet: always 1.
+// How sure it is that the beat counted is the one felt, not twice or half
+// as fast, 0..1.
+var<private> uLevelSure: f32;
+// Not heard yet: always 0.5.
+// How big the music is now, for this song, 0..1.
+var<private> uArc: f32;
+// Not heard yet: always 0.
+// Whether the song is rising (toward 1) or falling away (toward -1).
+var<private> uArcTrend: f32;
+// Not heard yet: always 0.
+// How far through the song the music is, 0..1.
+var<private> uThrough: f32;
+// Not heard yet: always 0.
+// How sure it is that this is the song's last big part, 0..1.
+var<private> uLast: f32;
+// Not heard yet: always 10.
+// Seconds until the music lifts, and how sure.
+var<private> uLiftIn: f32;
+// Not heard yet: always 0.
+var<private> uLiftSure: f32;
+// Not heard yet: always 10.
+// Seconds until the song ends, and how sure.
+var<private> uEndIn: f32;
+// Not heard yet: always 0.
+var<private> uEndSure: f32;
+// Not heard yet: always (0, 0, 0, 0).
+// What the moment is, each how much, 0..1: a build, a peak, a breakdown,
+// the outro.
+var<private> uMoment: vec4f;
+// Not heard yet: always (0, 0, 0, 10).
+// The bars as lines: which bar of a line of eight, with the fraction of it
+// gone (0 up to 8); how sure the lines of four are, and of eight; seconds
+// to the next line of four.
+var<private> uPhrase: vec4f;
+// Not heard yet: always 0.
+// The kind of part playing (an intro, a verse, a chorus...: 0 for none
+// named) and how sure.
+var<private> uKind: f32;
+// Not heard yet: always 0.
+var<private> uKindSure: f32;
+// Not heard yet: always 600.
+// Seconds this part has been playing, from where it began.
+var<private> uPartFor: f32;
+// Not heard yet: always 0.
+// Lines of eight gone by in this part (hash it for a look per line).
+var<private> uPhrases: f32;
+// Not heard yet: always 0.
+// The harmony's tension, 0..1: high far from home.
+var<private> uTension: f32;
+// Not heard yet: always 0.
+// How sure it is that the chord changes on the coming beat, 0..1.
+var<private> uChordNext: f32;
+// Not heard yet: always 10.
+// Seconds since the harmony came home, and how strongly, 0..1.
+var<private> uHomeAge: f32;
+// Not heard yet: always 0.
+var<private> uHomeStrength: f32;
+// Not heard yet: always 10.
+// Seconds since the key changed.
+var<private> uKeyAge: f32;
+// Not heard yet: always -1.
+// The key before it changed: its tonic (0 is C, up to 11), or -1 for none.
+var<private> uKeyWasTonic: f32;
+// Not heard yet: always 0.
+// 1 if the key before was minor.
+var<private> uKeyWasMinor: f32;
+// Not heard yet: always 0.
+// How far the key stepped, in semitones (-5 to 6).
+var<private> uKeyStep: f32;
+// Not heard yet: always 0.
+// How surprising the last change of chord was, 0..1.
+var<private> uSurprise: f32;
+// Not heard yet: always 0.
+// How sure it is that something plays a lead, a pad, chords between the
+// beats (comp), an arpeggio, each 0..1.
+var<private> uLead: f32;
+// Not heard yet: always 0.
+var<private> uPad: f32;
+// Not heard yet: always 0.
+var<private> uComp: f32;
+// Not heard yet: always 0.
+var<private> uArp: f32;
+// Not heard yet: always 0.
+// How sure it is that somebody sings, 0..1.
+var<private> uSinging: f32;
+// Not heard yet: always 0.
+// The lead's pitch, as a MIDI note (0 for none).
+var<private> uLeadPitch: f32;
+// Not heard yet: always 0.5.
+// How high the tune is in its range, 0..1.
+var<private> uTuneHeight: f32;
+// Not heard yet: always 0.
+// Whether the tune is rising (toward 1) or falling (toward -1).
+var<private> uTuneSlope: f32;
+// Not heard yet: always 0.
+// How wide the tune's line spans, 0..1 (of two octaves).
+var<private> uTuneSpan: f32;
+// Not heard yet: always 0.
+// Where in its line the tune's top fell, 0..1.
+var<private> uTuneArch: f32;
+// Not heard yet: always 10.
+// Seconds since the tune leapt.
+var<private> uLeapAge: f32;
+// Not heard yet: always 10.
+// Seconds since the lead's last note began.
+var<private> uLeadNoteAge: f32;
 
 // Where something heard `age` seconds ago is on the grid, in bars since the
 // grid began counting: the whole part is which bar, the fraction where in it.

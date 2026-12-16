@@ -986,6 +986,7 @@ impl Running {
         // of a file or the demo, the app knows.)
         let elsewhere = matches!(self.engine.source, Source::System | Source::Mic);
         self.stage.analysis.songs_by_ear(elsewhere);
+        self.stage.analysis.heard_by(self.engine.source);
         self.stage.analysis.update(self.engine.active_tap(), dt);
         // What the music holds next, when it is played here.
         let a = &self.stage.analysis;

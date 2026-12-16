@@ -45,13 +45,14 @@ use super::judge::{self, Onsets};
 use super::looks::{Look, WIDTH};
 use super::player;
 use super::ring::Tap;
+use super::scores;
 use super::survey::{Scribe, Song};
 use super::whole;
 
 /// How hard a marked hit counts as struck: one that must be heard, and one
 /// that may be (a ghost note, a pedaled hat).
-const HARD: f32 = 1.0;
-const SOFT: f32 = 0.2;
+pub(super) const HARD: f32 = 1.0;
+pub(super) const SOFT: f32 = 0.2;
 
 /// A recording and where its marked hits are.
 pub struct Piece {
@@ -68,7 +69,7 @@ pub fn root() -> PathBuf {
     }
 }
 
-fn files(dir: &Path, ending: &str) -> Vec<(String, PathBuf)> {
+pub(super) fn files(dir: &Path, ending: &str) -> Vec<(String, PathBuf)> {
     let Ok(read) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
@@ -122,7 +123,7 @@ pub fn pieces(set: &'static str) -> Vec<Piece> {
 pub const SETS: [&str; 3] = ["idmt", "mdb-drums", "mdb-mix"];
 
 /// The text between `<tag>` and `</tag>`.
-fn between<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
+pub(super) fn between<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
     let from = text.find(&format!("<{tag}>"))? + tag.len() + 2;
     let to = text[from..].find(&format!("</{tag}>"))?;
     Some(text[from..from + to].trim())
@@ -182,6 +183,7 @@ impl Piece {
             name: Box::leak(self.name.clone().into_boxed_str()),
             audio,
             truth,
+            notes: Vec::new(),
         })
     }
 }
@@ -231,7 +233,7 @@ pub fn together(all: &[Onsets]) -> Onsets {
     sum
 }
 
-fn cell(o: &Onsets) -> String {
+pub(super) fn cell(o: &Onsets) -> String {
     if o.firm == 0 {
         return format!("{:>26}", format!("none, {} heard", o.matched + o.stray));
     }
@@ -258,7 +260,7 @@ fn real_drums() {
 /// Each set's drums scored: the hits `hear` tells of each recording (none,
 /// if it has nothing to tell of it) against the hits marked in it. A line
 /// for each set, and with `BUTTERCANDY_EACH` one for each recording.
-fn drums_scored(hear: impl Fn(&Piece, &Track) -> Option<judge::Heard> + Sync) {
+pub(super) fn drums_scored(hear: impl Fn(&Piece, &Track) -> Option<judge::Heard> + Sync) {
     let only = std::env::var("BUTTERCANDY_SETS").unwrap_or_default();
     let every = std::env::var("BUTTERCANDY_EACH").is_ok();
     println!(
@@ -309,6 +311,16 @@ fn drums_scored(hear: impl Fn(&Piece, &Track) -> Option<judge::Heard> + Sync) {
             cell(&hat),
             100.0 * (kick.f1() + snare.f1() + hat.f1()) / 3.0
         );
+        for (score, value) in [
+            ("recordings", scores.len() as f64),
+            ("minutes", minutes),
+            ("kick F", 100.0 * kick.f1()),
+            ("snare F", 100.0 * snare.f1()),
+            ("hat F", 100.0 * hat.f1()),
+            ("mean F", 100.0 * (kick.f1() + snare.f1() + hat.f1()) / 3.0),
+        ] {
+            scores::row("real_drums", set, score, value);
+        }
     }
 }
 
@@ -338,7 +350,7 @@ pub fn ballroom() -> Vec<(&'static str, String, PathBuf, PathBuf)> {
 
 /// Marked beats: a line each, when it falls and which beat of its bar it
 /// is. Returns the beats, the first of each bar, and beats to the bar.
-fn marked_beats(text: &str) -> (Vec<f64>, Vec<f64>, usize) {
+pub(super) fn marked_beats(text: &str) -> (Vec<f64>, Vec<f64>, usize) {
     let (mut beats, mut firsts, mut meter) = (Vec::new(), Vec::new(), 0);
     for line in text.lines() {
         let mut words = line.split_whitespace();
@@ -358,7 +370,7 @@ fn marked_beats(text: &str) -> (Vec<f64>, Vec<f64>, usize) {
 }
 
 /// What the grid is told of a piece of music (48 kHz stereo), hop by hop.
-fn told(audio: &[f32]) -> Vec<Told> {
+pub(super) fn told(audio: &[f32]) -> Vec<Told> {
     let tap = Tap::new();
     let mut a = Analysis::new();
     a.told = Some(Vec::new());
@@ -371,7 +383,7 @@ fn told(audio: &[f32]) -> Vec<Told> {
 
 /// A fresh grid told that, and where it stood after every hop; and the
 /// grid as it was left.
-fn replay(told: &[Told]) -> (Vec<judge::Frame>, Grid) {
+pub(super) fn replay(told: &[Told]) -> (Vec<judge::Frame>, Grid) {
     let mut grid = Grid::new();
     let mut form = Form::new();
     let frames = told
@@ -418,7 +430,7 @@ fn replay(told: &[Told]) -> (Vec<judge::Frame>, Grid) {
 /// grid told it again a second or two, so a grid can be tried over and
 /// over on what was heard once. (What was kept is of the analyzer as it
 /// was then: remove it when the hearing changes.)
-fn all_told<T: Sync>(name: &str, pieces: &[T], audio: impl Fn(&T) -> Vec<f32> + Sync) -> Vec<Vec<Told>> {
+pub(super) fn all_told<T: Sync>(name: &str, pieces: &[T], audio: impl Fn(&T) -> Vec<f32> + Sync) -> Vec<Vec<Told>> {
     let kept = std::env::var_os("BUTTERCANDY_CACHE").map(|dir| PathBuf::from(dir).join(name));
     if let Some(bytes) = kept.as_ref().and_then(|path| std::fs::read(path).ok()) {
         let mut words = bytes.as_chunks::<4>().0.iter().map(|w| f32::from_le_bytes(*w));
@@ -442,14 +454,26 @@ fn all_told<T: Sync>(name: &str, pieces: &[T], audio: impl Fn(&T) -> Vec<f32> + 
                 bytes.extend(hop.numbers().iter().flat_map(|n| n.to_le_bytes()));
             }
         }
-        std::fs::write(&path, bytes).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        keep(&path, &bytes);
     }
     all
 }
 
+/// Keeps `bytes` as the file at `path`: written whole under another name
+/// first, and then put in its place. So a reader never finds half a file,
+/// and a file linked from another folder (`cp -al`) is replaced, never
+/// written into.
+pub(super) fn keep(path: &Path, bytes: &[u8]) {
+    let mut unfinished = path.as_os_str().to_owned();
+    unfinished.push(format!(".{}.tmp", std::process::id()));
+    std::fs::write(&unfinished, bytes)
+        .and_then(|()| std::fs::rename(&unfinished, path))
+        .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+}
+
 /// Every look of each piece (looks.rs), as `all_told` has what the grid
 /// is told: kept where `BUTTERCANDY_CACHE` says, as `name`.
-fn all_looks<T: Sync>(name: &str, pieces: &[T], audio: impl Fn(&T) -> Vec<f32> + Sync) -> Vec<Vec<Look>> {
+pub(super) fn all_looks<T: Sync>(name: &str, pieces: &[T], audio: impl Fn(&T) -> Vec<f32> + Sync) -> Vec<Vec<Look>> {
     let kept = std::env::var_os("BUTTERCANDY_CACHE").map(|dir| PathBuf::from(dir).join(name));
     if let Some(bytes) = kept.as_ref().and_then(|path| std::fs::read(path).ok()) {
         let mut words = bytes.as_chunks::<4>().0.iter().map(|w| f32::from_le_bytes(*w));
@@ -473,27 +497,27 @@ fn all_looks<T: Sync>(name: &str, pieces: &[T], audio: impl Fn(&T) -> Vec<f32> +
                 bytes.extend(look.iter().flat_map(|n| n.to_le_bytes()));
             }
         }
-        std::fs::write(&path, bytes).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        keep(&path, &bytes);
     }
     all
 }
 
 /// How a grid kept time with one piece of music.
-struct Kept {
-    time: judge::Time,
+pub(super) struct Kept {
+    pub(super) time: judge::Time,
     /// Beats to the bar, in truth and as the grid had it at the end.
-    meter: usize,
-    heard_meter: usize,
+    pub(super) meter: usize,
+    pub(super) heard_meter: usize,
     /// For each bar of the music after the first twenty seconds, which
     /// beat of its own bars the grid had on that bar's first (0 where it
     /// had the first), or `.` where it had no beat there.
-    bars: String,
+    pub(super) bars: String,
     /// For each beat of the music after the first ten seconds, how far
     /// through its own beat the grid was, in tenths (0 and 9 are on it).
-    beats: String,
+    pub(super) beats: String,
 }
 
-fn kept(truth: &Truth, told: &[Told]) -> Kept {
+pub(super) fn kept(truth: &Truth, told: &[Told]) -> Kept {
     let (frames, grid) = replay(told);
     if std::env::var("BUTTERCANDY_TUNED").is_ok() {
         println!(
@@ -509,7 +533,7 @@ fn kept(truth: &Truth, told: &[Told]) -> Kept {
 /// A song written down from what was told of it hop by hop, and its
 /// looks (none, where its parts are not asked after), as a file is when
 /// it is loaded (survey.rs).
-fn surveyed(told: &[Told], looks: &[Look]) -> Song {
+pub(super) fn surveyed(told: &[Told], looks: &[Look]) -> Song {
     let (mut grid, mut form, mut scribe) = (Grid::new(), Form::ahead(), Scribe::new());
     let mut song = Song::new(1);
     for (i, hop) in told.iter().enumerate() {
@@ -540,7 +564,7 @@ fn surveyed(told: &[Told], looks: &[Look]) -> Song {
 /// Where a picture that has the song ahead of it stands after every hop:
 /// where the song is known, and elsewhere where the grid hearing it as
 /// it plays (`live`) has it.
-fn known(song: &Song, live: &[judge::Frame]) -> Vec<judge::Frame> {
+pub(super) fn known(song: &Song, live: &[judge::Frame]) -> Vec<judge::Frame> {
     live.iter()
         .map(|&(mut frame)| {
             if let Some(k) = song.at(frame.t) {
@@ -559,15 +583,15 @@ fn known(song: &Song, live: &[judge::Frame]) -> Vec<judge::Frame> {
 /// leaves out) are counted: the F-measure. A beat is heard, as `time` has
 /// it, where the count passes a whole number. (A step back within a beat,
 /// as the count makes where the tempo it runs at changes, is none.)
-fn early(truth: &Truth, frames: &[judge::Frame]) -> f64 {
+pub(super) fn early(truth: &Truth, frames: &[judge::Frame]) -> f64 {
     let beats: Vec<f64> = truth.beats.iter().copied().filter(|&t| t < WARM).collect();
     judge::f_measure(&beats, &counted(frames), 0.07)
 }
 
-const WARM: f64 = 10.0;
+pub(super) const WARM: f64 = 10.0;
 
 /// Where the count passes a whole number in the first `WARM` seconds.
-fn counted(frames: &[judge::Frame]) -> Vec<f64> {
+pub(super) fn counted(frames: &[judge::Frame]) -> Vec<f64> {
     frames
         .windows(2)
         .filter(|w| w[1].beats.floor() > w[0].beats.floor())
@@ -584,7 +608,7 @@ fn counted(frames: &[judge::Frame]) -> Vec<f64> {
 /// counted (to within 70 ms, each count of one beat only, as
 /// `judge::f_measure` takes them); and how many counts there are, and how
 /// many of those are of a beat.
-fn early_by(truth: &Truth, frames: &[judge::Frame]) -> [[usize; 4]; SLICES] {
+pub(super) fn early_by(truth: &Truth, frames: &[judge::Frame]) -> [[usize; 4]; SLICES] {
     let heard = counted(frames);
     let mut taken = vec![false; heard.len()];
     let mut out = [[0; 4]; SLICES];
@@ -607,14 +631,14 @@ fn early_by(truth: &Truth, frames: &[judge::Frame]) -> [[usize; 4]; SLICES] {
     out
 }
 
-const SLICES: usize = 5;
+pub(super) const SLICES: usize = 5;
 
 /// As `early_by`, of the bars: in each two seconds of a song's first
 /// `WARM`, how many marked beats there are, and at how many of them the
 /// count shown stands on a beat (within a quarter of one) that it has at
 /// the same place in its bar as the marks have it, in a bar of as many
 /// beats.
-fn early_bars(truth: &Truth, frames: &[judge::Frame]) -> [[usize; 2]; SLICES] {
+pub(super) fn early_bars(truth: &Truth, frames: &[judge::Frame]) -> [[usize; 2]; SLICES] {
     let mut out = [[0; 2]; SLICES];
     let meter = truth.meter;
     let Some(&first) = truth.downbeats.first() else {
@@ -691,7 +715,7 @@ fn early_bars_of_a_right_count() {
     assert_eq!(right(1.0), [20, 0]);
 }
 
-fn kept_of(truth: &Truth, frames: &[judge::Frame]) -> Kept {
+pub(super) fn kept_of(truth: &Truth, frames: &[judge::Frame]) -> Kept {
     let bars = truth
         .downbeats
         .iter()
@@ -727,7 +751,7 @@ fn kept_of(truth: &Truth, frames: &[judge::Frame]) -> Kept {
 }
 
 /// A line of the table: how the grid kept time with `of`, on average.
-fn beats_row(name: &str, of: &[&Kept]) {
+pub(super) fn beats_row(test: &str, set: &str, name: &str, of: &[&Kept]) {
     let n = of.len().max(1) as f64;
     let mean = |f: &dyn Fn(&judge::Time) -> f64| of.iter().map(|k| f(&k.time)).sum::<f64>() / n;
     let share = |f: &dyn Fn(&Kept) -> bool| 100.0 * of.iter().filter(|k| f(k)).count() as f64 / n;
@@ -736,22 +760,41 @@ fn beats_row(name: &str, of: &[&Kept]) {
     holds.sort_by(f64::total_cmp);
     let mut lates: Vec<f64> = of.iter().map(|k| k.time.late).collect();
     lates.sort_by(f64::total_cmp);
+    let measured = [
+        ("pieces", of.len() as f64),
+        ("F", 100.0 * mean(&|t| t.beats)),
+        ("best F", 100.0 * mean(&|t| t.best.0)),
+        ("tempo x1 %", share(&|k| at(k, 1.0))),
+        ("tempo x2 %", share(&|k| at(k, 2.0))),
+        ("tempo x.5 %", share(&|k| at(k, 0.5))),
+        ("tempo 3:2,3:4 %", share(&|k| at(k, 1.5) || at(k, 0.75))),
+        ("tempo 2:3,4:3 %", share(&|k| at(k, 2.0 / 3.0) || at(k, 4.0 / 3.0))),
+        ("meter %", share(&|k| k.heard_meter == k.meter)),
+        ("bar 1 %", 100.0 * mean(&|t| t.downbeats)),
+        ("hold after s", holds.get(holds.len() / 2).copied().unwrap_or(0.0)),
+        ("never held %", 100.0 - share(&|k| k.time.locked.is_some())),
+        ("late ms", 1000.0 * lates.get(lates.len() / 2).copied().unwrap_or(0.0)),
+    ];
+    let v = measured.map(|(_, value)| value);
     println!(
         "{name:19} {:4} | {:5.1} {:5.1} | {:4.0} {:4.0} {:4.0} {:4.0} {:4.0} | {:4.0}% {:4.0}% | {:4.1} s {:3.0}% | {:+4.0} ms",
         of.len(),
-        100.0 * mean(&|t| t.beats),
-        100.0 * mean(&|t| t.best.0),
-        share(&|k| at(k, 1.0)),
-        share(&|k| at(k, 2.0)),
-        share(&|k| at(k, 0.5)),
-        share(&|k| at(k, 1.5) || at(k, 0.75)),
-        share(&|k| at(k, 2.0 / 3.0) || at(k, 4.0 / 3.0)),
-        share(&|k| k.heard_meter == k.meter),
-        100.0 * mean(&|t| t.downbeats),
-        holds.get(holds.len() / 2).copied().unwrap_or(0.0),
-        100.0 - share(&|k| k.time.locked.is_some()),
-        1000.0 * lates.get(lates.len() / 2).copied().unwrap_or(0.0),
+        v[1],
+        v[2],
+        v[3],
+        v[4],
+        v[5],
+        v[6],
+        v[7],
+        v[8],
+        v[9],
+        v[10],
+        v[11],
+        v[12],
     );
+    for (score, value) in measured {
+        scores::row(test, set, score, value);
+    }
 }
 
 /// How the grid keeps time with real music: for each style of the Ballroom
@@ -789,7 +832,7 @@ pub fn rwc() -> Vec<(String, PathBuf, [PathBuf; 3])> {
 }
 
 /// The numbers on each line of a table whose columns `by` parts.
-fn table(text: &str, by: char) -> impl Iterator<Item = Vec<f64>> + '_ {
+pub(super) fn table(text: &str, by: char) -> impl Iterator<Item = Vec<f64>> + '_ {
     text.lines().filter_map(move |line| {
         let numbers: Vec<f64> = line.split(by).map_while(|w| w.trim().parse().ok()).collect();
         (numbers.len() >= 2).then_some(numbers)
@@ -802,12 +845,12 @@ fn table(text: &str, by: char) -> impl Iterator<Item = Vec<f64>> + '_ {
 /// where the marks name an intro, a verse, a chorus or an ending: how many
 /// such moments, how many told right; and how many named (as sure as the
 /// readout must be to name one: ear.rs), and of those how many right.
-fn kinds_told(song: &Song, sections: &[(f64, String)], seconds: f64) -> [usize; 4] {
+pub(super) fn kinds_told(song: &Song, sections: &[(f64, String)], seconds: f64) -> [usize; 4] {
     kinds_of(sections, seconds, |at| song.kind_at(at).unwrap_or((0, 0.0)))
 }
 
 /// The same of the kind of part shown as the music plays (the form's).
-fn kinds_live(frames: &[judge::Frame], sections: &[(f64, String)], seconds: f64) -> [usize; 4] {
+pub(super) fn kinds_live(frames: &[judge::Frame], sections: &[(f64, String)], seconds: f64) -> [usize; 4] {
     kinds_of(sections, seconds, |at| {
         frames
             .get(((at / PACE).round() as usize).min(frames.len().saturating_sub(1)))
@@ -817,7 +860,7 @@ fn kinds_live(frames: &[judge::Frame], sections: &[(f64, String)], seconds: f64)
 
 /// Of every half second where the marks name an intro, a verse, a
 /// chorus or an ending, what `told` says (the kind, how sure) scored.
-fn kinds_of(sections: &[(f64, String)], seconds: f64, told: impl Fn(f64) -> (usize, f32)) -> [usize; 4] {
+pub(super) fn kinds_of(sections: &[(f64, String)], seconds: f64, told: impl Fn(f64) -> (usize, f32)) -> [usize; 4] {
     let mut out = [0; 4];
     for at in (0..(seconds * 2.0) as usize).map(|i| i as f64 / 2.0) {
         let marked = sections[..sections.partition_point(|s| s.0 <= at)]
@@ -840,7 +883,7 @@ fn kinds_of(sections: &[(f64, String)], seconds: f64, told: impl Fn(f64) -> (usi
     out
 }
 
-fn marked_sections(text: &str) -> Vec<(f64, String)> {
+pub(super) fn marked_sections(text: &str) -> Vec<(f64, String)> {
     let line = |line: &str| {
         let mut words = line.splitn(3, char::is_whitespace);
         let from = words.next()?.parse::<f64>().ok()?;
@@ -854,7 +897,7 @@ fn marked_sections(text: &str) -> Vec<(f64, String)> {
 /// marked (its pitch every hundredth of a second, 0 where there is none):
 /// of the notes told as the melody began one, how many were told at its
 /// pitch, an octave or more off it, at another, and at none.
-fn sung(told: &[Told], melody: &[f64]) -> judge::Pitches {
+pub(super) fn sung(told: &[Told], melody: &[f64]) -> judge::Pitches {
     let midi = |hz: f64| 69.0 + 12.0 * (hz / 440.0).log2();
     let at = |t: f64| {
         melody
@@ -950,62 +993,124 @@ fn real_songs() {
         "                         | beats F     | tempo, % of pieces at       | right, %    | hold         | late"
     );
     println!("                  pieces |  as is best |   x1   x2  x.5 3:2,3:4 2:3,4:3 | meter bar 1 | after never |");
-    beats_row("rwc-p", &scores.iter().map(|s| &s.0).collect::<Vec<_>>());
-    beats_row("rwc-p, known ahead", &scores.iter().map(|s| &s.3.0).collect::<Vec<_>>());
+    beats_row(
+        "real_songs",
+        "rwc-p",
+        "rwc-p",
+        &scores.iter().map(|s| &s.0).collect::<Vec<_>>(),
+    );
+    beats_row(
+        "real_songs",
+        "rwc-p, known ahead",
+        "rwc-p, known ahead",
+        &scores.iter().map(|s| &s.3.0).collect::<Vec<_>>(),
+    );
     let n = scores.len().max(1) as f64;
     let ahead = |f: &dyn Fn(&judge::Parts) -> f64| scores.iter().map(|s| f(&s.3.1)).sum::<f64>() / n;
+    let measured = [
+        (
+            "first 10 s known ahead %",
+            100.0 * scores.iter().map(|s| s.3.3).sum::<f64>() / n,
+        ),
+        (
+            "first 10 s as it plays %",
+            100.0 * scores.iter().map(|s| s.3.2).sum::<f64>() / n,
+        ),
+        ("changes told known ahead %", 100.0 * ahead(&|p| p.changes_f().0)),
+        ("changes right known ahead %", 100.0 * ahead(&|p| p.changes_f().1)),
+        ("changes F known ahead", 100.0 * ahead(&|p| p.changes_f().2)),
+        ("changes late known ahead s", ahead(&|p| p.late)),
+        ("pairs told known ahead %", 100.0 * ahead(&|p| p.same.1)),
+        ("pairs right known ahead %", 100.0 * ahead(&|p| p.same.0)),
+        ("pairs F known ahead", 100.0 * ahead(&|p| p.same_f())),
+        ("parts told known ahead", ahead(&|p| p.told as f64)),
+    ];
+    let v = measured.map(|(_, value)| value);
     println!(
         "known ahead (a file, heard through when it is loaded): of the beats in a song's first ten seconds {:.0}% are counted (F), where hearing it as it plays counts {:.0}%; \
          of its changes of part {:.0}% are told within 3 s either side, of those told {:.0}% are changes (F {:.1}), told {:+.1} s after; \
          every two moments of one part told as one {:.0}%, of those told as one {:.0}% are (F {:.1}); {:.1} parts told",
-        100.0 * scores.iter().map(|s| s.3.3).sum::<f64>() / n,
-        100.0 * scores.iter().map(|s| s.3.2).sum::<f64>() / n,
-        100.0 * ahead(&|p| p.changes_f().0),
-        100.0 * ahead(&|p| p.changes_f().1),
-        100.0 * ahead(&|p| p.changes_f().2),
-        ahead(&|p| p.late),
-        100.0 * ahead(&|p| p.same.1),
-        100.0 * ahead(&|p| p.same.0),
-        100.0 * ahead(&|p| p.same_f()),
-        ahead(&|p| p.told as f64),
+        v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9],
     );
+    for (score, value) in measured {
+        scores::row("real_songs", "rwc-p", score, value);
+    }
     let live = scores
         .iter()
         .fold([0; 4], |all, s| std::array::from_fn(|i| all[i] + s.4[i]));
+    let measured = [
+        (
+            "kind right as it plays %",
+            100.0 * live[1] as f64 / live[0].max(1) as f64,
+        ),
+        (
+            "kind named as it plays %",
+            100.0 * live[2] as f64 / live[0].max(1) as f64,
+        ),
+        (
+            "kind right where named as it plays %",
+            100.0 * live[3] as f64 / live[2].max(1) as f64,
+        ),
+    ];
+    let v = measured.map(|(_, value)| value);
     println!(
         "as it plays, the kind of part, where the marks name an intro, a verse, a chorus or an ending: right {:.0}% of the time; named {:.0}% of the time, and then right {:.0}%",
-        100.0 * live[1] as f64 / live[0].max(1) as f64,
-        100.0 * live[2] as f64 / live[0].max(1) as f64,
-        100.0 * live[3] as f64 / live[2].max(1) as f64,
+        v[0], v[1], v[2],
     );
+    for (score, value) in measured {
+        scores::row("real_songs", "rwc-p", score, value);
+    }
     let kinds = scores
         .iter()
         .fold([0; 4], |all, s| std::array::from_fn(|i| all[i] + s.3.4[i]));
+    let measured = [
+        (
+            "kind right known ahead %",
+            100.0 * kinds[1] as f64 / kinds[0].max(1) as f64,
+        ),
+        (
+            "kind named known ahead %",
+            100.0 * kinds[2] as f64 / kinds[0].max(1) as f64,
+        ),
+        (
+            "kind right where named known ahead %",
+            100.0 * kinds[3] as f64 / kinds[2].max(1) as f64,
+        ),
+    ];
+    let v = measured.map(|(_, value)| value);
     println!(
         "known ahead, the kind of part, where the marks name an intro, a verse, a chorus or an ending: right {:.0}% of the time; named {:.0}% of the time, and then right {:.0}%",
-        100.0 * kinds[1] as f64 / kinds[0].max(1) as f64,
-        100.0 * kinds[2] as f64 / kinds[0].max(1) as f64,
-        100.0 * kinds[3] as f64 / kinds[2].max(1) as f64,
+        v[0], v[1], v[2],
     );
+    for (score, value) in measured {
+        scores::row("real_songs", "rwc-p", score, value);
+    }
     let mean = |f: &dyn Fn(&judge::Parts) -> f64| scores.iter().map(|s| f(&s.1)).sum::<f64>() / n;
+    let measured = [
+        ("changes told %", 100.0 * mean(&|p| p.changes_f().0)),
+        ("changes right %", 100.0 * mean(&|p| p.changes_f().1)),
+        ("changes F", 100.0 * mean(&|p| p.changes_f().2)),
+        ("changes late s", mean(&|p| p.late)),
+        ("pairs told %", 100.0 * mean(&|p| p.same.1)),
+        ("pairs right %", 100.0 * mean(&|p| p.same.0)),
+        ("pairs F", 100.0 * mean(&|p| p.same_f())),
+        ("parts told", mean(&|p| p.told as f64)),
+        ("parts marked", mean(&|p| p.there as f64)),
+        ("changes told count", mean(&|p| (p.found + p.stray) as f64)),
+        ("changes marked", mean(&|p| p.changes as f64)),
+        ("changes found by chance", mean(&|p| p.by_chance)),
+        ("changes found", mean(&|p| p.found as f64)),
+        ("pairs by chance %", 100.0 * mean(&|p| p.one_part)),
+    ];
+    let v = measured.map(|(_, value)| value);
     println!(
         "the form, a song on average: of its changes of part {:.0}% told, of those told {:.0}% are changes (F {:.1}), told {:+.1} s after; \
          every two moments of one part told as one {:.0}%, of those told as one {:.0}% are (F {:.1}); {:.1} parts told where {:.1} are marked, {:.1} changes told where {:.1} are; by chance {:.1} changes found not {:.1}, and {:.0}% of two moments of one part",
-        100.0 * mean(&|p| p.changes_f().0),
-        100.0 * mean(&|p| p.changes_f().1),
-        100.0 * mean(&|p| p.changes_f().2),
-        mean(&|p| p.late),
-        100.0 * mean(&|p| p.same.1),
-        100.0 * mean(&|p| p.same.0),
-        100.0 * mean(&|p| p.same_f()),
-        mean(&|p| p.told as f64),
-        mean(&|p| p.there as f64),
-        mean(&|p| (p.found + p.stray) as f64),
-        mean(&|p| p.changes as f64),
-        mean(&|p| p.by_chance),
-        mean(&|p| p.found as f64),
-        100.0 * mean(&|p| p.one_part),
+        v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13],
     );
+    for (score, value) in measured {
+        scores::row("real_songs", "rwc-p", score, value);
+    }
     let mut tune = judge::Pitches::default();
     for (_, _, s, _, _) in &scores {
         tune.right += s.right;
@@ -1022,6 +1127,15 @@ fn real_songs() {
         of(tune.wrong),
         of(tune.untold)
     );
+    for (score, value) in [
+        ("sung notes", tune.all() as f64),
+        ("sung pitch right %", of(tune.right)),
+        ("sung pitch an octave off %", of(tune.octave)),
+        ("sung pitch wrong %", of(tune.wrong)),
+        ("sung pitch not told %", of(tune.untold)),
+    ] {
+        scores::row("real_songs", "rwc-p", score, value);
+    }
     if every {
         for (w, (k, p, s, a, _)) in work.iter().zip(&scores) {
             println!(
@@ -1059,7 +1173,7 @@ fn real_songs() {
 /// whether it is minor, where it is a major or a minor chord (sevenths
 /// and the like by their triad); `None` for no chord and for the rest
 /// (diminished, augmented, suspended).
-fn marked_chord(label: &str) -> Option<(u8, bool)> {
+pub(super) fn marked_chord(label: &str) -> Option<(u8, bool)> {
     let (root, kind) = label.split_once(':').unwrap_or((label, ""));
     let root = root.split('/').next()?;
     let step = match root.chars().next()? {
@@ -1086,7 +1200,7 @@ fn marked_chord(label: &str) -> Option<(u8, bool)> {
 
 /// A marked chord: from when to when, and its root and whether it is
 /// minor (nothing where no chord is marked).
-type MarkedChord = (f64, f64, Option<(u8, bool)>);
+pub(super) type MarkedChord = (f64, f64, Option<(u8, bool)>);
 
 /// The chords of the RWC popular songs, as the app hears them playing:
 /// the share of the time in which the chord shown is the one people
@@ -1163,6 +1277,15 @@ fn real_chords() {
         scores.iter().map(|s| s.2).sum::<f64>() / n,
         scores.iter().map(|s| s.3).sum::<f64>() / n
     );
+    for (score, value) in [
+        ("songs", scores.len() as f64),
+        ("chord right %", 100.0 * scores.iter().map(|s| s.0).sum::<f64>() / n),
+        ("root right %", 100.0 * scores.iter().map(|s| s.1).sum::<f64>() / n),
+        ("changes told a minute", scores.iter().map(|s| s.2).sum::<f64>() / n),
+        ("changes marked a minute", scores.iter().map(|s| s.3).sum::<f64>() / n),
+    ] {
+        scores::row("real_chords", "rwc-p", score, value);
+    }
 }
 
 #[test]
@@ -1231,7 +1354,7 @@ fn back_evidence() {
 /// was heard in it: how loud each band was (bels), how much new sound
 /// each had, how many kicks, snares, hats and notes, and how much of each
 /// note of the scale.
-fn beat_sums(told: &[Told]) -> Vec<(f64, [f32; 26])> {
+pub(super) fn beat_sums(told: &[Told]) -> Vec<(f64, [f32; 26])> {
     let mut grid = Grid::new();
     let mut out: Vec<(f64, [f32; 26])> = Vec::new();
     let (mut sum, mut hops, mut beat, mut from) = ([0.0f32; 26], 0.0f32, i64::MIN, 0.0);
@@ -1495,7 +1618,17 @@ fn real_beats() {
             .zip(&scores)
             .filter(|(w, _)| style == "all" || w.0.0 == style)
             .collect();
-        beats_row(style, &of.iter().map(|(_, k)| *k).collect::<Vec<_>>());
+        let set = if style == "all" {
+            "ballroom".to_string()
+        } else {
+            format!("ballroom/{style}")
+        };
+        beats_row(
+            "real_beats",
+            &set,
+            style,
+            &of.iter().map(|(_, k)| *k).collect::<Vec<_>>(),
+        );
         if every && style != "all" {
             for (w, k) in &of {
                 let t = &k.time;
@@ -1861,13 +1994,13 @@ fn beat_evidence() {
 
 /// A piece with its marks: its style, its beats, the first of each bar,
 /// the beats to its bar, and what the grid is told of it.
-type Marked = (&'static str, Vec<f64>, Vec<f64>, usize, Vec<Told>);
+pub(super) type Marked = (&'static str, Vec<f64>, Vec<f64>, usize, Vec<Told>);
 
 /// The pieces a grid's numbers are chosen by (or, with `BUTTERCANDY_HELD`
 /// set, those left out): each as its style, its marked beats, the beats
 /// to its bar, and what the grid is told of it. The Ballroom set, then
 /// the RWC popular songs (as the style `rwc-p`).
-fn chosen() -> Vec<Marked> {
+pub(super) fn chosen() -> Vec<Marked> {
     let held = std::env::var("BUTTERCANDY_HELD").is_ok() as usize;
     let read = |path: &PathBuf| std::fs::read_to_string(path).unwrap_or_default();
     let mut out = Vec::new();
@@ -1903,7 +2036,7 @@ fn chosen() -> Vec<Marked> {
 /// Every look of each piece `chosen` gives, in the same order, for the net
 /// that hears a song whole (`BUTTERCANDY_WHOLE_PULSE` may name another);
 /// and none where a test does without it (`BUTTERCANDY_WHOLE_PULSE=0`).
-fn chosen_looks() -> Vec<Vec<Look>> {
+pub(super) fn chosen_looks() -> Vec<Vec<Look>> {
     if std::env::var("BUTTERCANDY_WHOLE_PULSE").is_ok_and(|v| v == "0") {
         return Vec::new();
     }
@@ -1926,7 +2059,7 @@ fn chosen_looks() -> Vec<Vec<Look>> {
 
 /// Every look of each of the band's songs, where a net that hears a song
 /// whole is to be tried (as `chosen_looks`).
-fn band_looks(songs: &[Track]) -> Vec<Vec<Look>> {
+pub(super) fn band_looks(songs: &[Track]) -> Vec<Vec<Look>> {
     if std::env::var("BUTTERCANDY_WHOLE_PULSE").is_ok_and(|v| v == "0") {
         return Vec::new();
     }
@@ -1935,7 +2068,7 @@ fn band_looks(songs: &[Track]) -> Vec<Vec<Look>> {
 
 /// What the net that hears a song whole says of a piece's looks (none
 /// where a test does without it).
-fn heard_whole(looks: &[Look]) -> Option<whole::Words> {
+pub(super) fn heard_whole(looks: &[Look]) -> Option<whole::Words> {
     if looks.is_empty() {
         return None;
     }
@@ -1948,7 +2081,7 @@ fn heard_whole(looks: &[Look]) -> Option<whole::Words> {
 }
 
 /// A piece as a song heard whole keeps it (whole.rs).
-fn moments(told: &[Told]) -> Vec<whole::Moment> {
+pub(super) fn moments(told: &[Told]) -> Vec<whole::Moment> {
     let mut heard = whole::Heard::new();
     for hop in told {
         heard.hear(&hop.hop(), PACE as f32);
@@ -1958,32 +2091,32 @@ fn moments(told: &[Told]) -> Vec<whole::Moment> {
 
 /// How a song heard whole (whole.rs) was found to go, against how it is
 /// marked.
-struct Whole {
+pub(super) struct Whole {
     /// The F-measure of its beats: all of them, those after the first ten
     /// seconds (as the grid is judged), and those at the best of as found,
     /// twice and half as fast; and at which.
-    all: f64,
-    late_on: f64,
-    best: (f64, f32),
+    pub(super) all: f64,
+    pub(super) late_on: f64,
+    pub(super) best: (f64, f32),
     /// The F-measure of the beats as found, moved half a beat on: high
     /// where they fall between the music's.
-    off: f64,
+    pub(super) off: f64,
     /// The tempo found and the music's, in beats a minute.
-    tempo: f64,
-    true_tempo: f64,
+    pub(super) tempo: f64,
+    pub(super) true_tempo: f64,
     /// Beats to the bar, found (the most common) and marked.
-    meter: usize,
-    true_meter: usize,
+    pub(super) meter: usize,
+    pub(super) true_meter: usize,
     /// The share of the marked first beats that are found as first beats.
-    firsts: f64,
+    pub(super) firsts: f64,
     /// How late the beats found are, at the middle, in seconds.
-    late: f64,
+    pub(super) late: f64,
     /// For each marked bar, which beat of its own bars the map had on its
     /// first, or `.` where it had no beat.
-    bars: String,
+    pub(super) bars: String,
 }
 
-fn whole_of(beats: &[f64], firsts: &[f64], meter: usize, map: &whole::Map) -> Whole {
+pub(super) fn whole_of(beats: &[f64], firsts: &[f64], meter: usize, map: &whole::Map) -> Whole {
     let found = &map.beats;
     let median = |times: &[f64]| {
         let mut gaps: Vec<f64> = times.windows(2).map(|w| w[1] - w[0]).collect();
@@ -2146,23 +2279,51 @@ fn whole_beats() {
         let mut lates: Vec<f64> = of.iter().map(|w| w.late).collect();
         lates.sort_by(f64::total_cmp);
         let right: Vec<&&Whole> = of.iter().filter(|w| w.all >= 0.8 && w.meter == w.true_meter).collect();
+        let measured = [
+            ("pieces", of.len() as f64),
+            ("F", 100.0 * mean(&|w| w.all)),
+            ("F 10 s", 100.0 * mean(&|w| w.late_on)),
+            ("best F", 100.0 * mean(&|w| w.best.0)),
+            ("tempo x1 %", share(&|w| at(w, 1.0))),
+            ("tempo x2 %", share(&|w| at(w, 2.0))),
+            ("tempo x.5 %", share(&|w| at(w, 0.5))),
+            ("tempo 3:2,3:4 %", share(&|w| at(w, 1.5) || at(w, 0.75))),
+            ("tempo 2:3,4:3 %", share(&|w| at(w, 2.0 / 3.0) || at(w, 4.0 / 3.0))),
+            ("meter %", share(&|w| w.meter == w.true_meter)),
+            ("bar 1 %", 100.0 * mean(&|w| w.firsts)),
+            ("late ms", 1000.0 * lates.get(lates.len() / 2).copied().unwrap_or(0.0)),
+            (
+                "bar 1 where right %",
+                100.0 * right.iter().map(|w| w.firsts).sum::<f64>() / right.len().max(1) as f64,
+            ),
+            ("right pieces", right.len() as f64),
+        ];
+        let v = measured.map(|(_, value)| value);
         println!(
             "{style:19} {:4} | {:5.1} {:5.1} {:5.1} | {:4.0} {:4.0} {:4.0} {:4.0} {:4.0} | {:4.0}% {:4.0}% | {:+4.0} ms | {:4.0}% of {:3}",
             of.len(),
-            100.0 * mean(&|w| w.all),
-            100.0 * mean(&|w| w.late_on),
-            100.0 * mean(&|w| w.best.0),
-            share(&|w| at(w, 1.0)),
-            share(&|w| at(w, 2.0)),
-            share(&|w| at(w, 0.5)),
-            share(&|w| at(w, 1.5) || at(w, 0.75)),
-            share(&|w| at(w, 2.0 / 3.0) || at(w, 4.0 / 3.0)),
-            share(&|w| w.meter == w.true_meter),
-            100.0 * mean(&|w| w.firsts),
-            1000.0 * lates.get(lates.len() / 2).copied().unwrap_or(0.0),
-            100.0 * right.iter().map(|w| w.firsts).sum::<f64>() / right.len().max(1) as f64,
+            v[1],
+            v[2],
+            v[3],
+            v[4],
+            v[5],
+            v[6],
+            v[7],
+            v[8],
+            v[9],
+            v[10],
+            v[11],
+            v[12],
             right.len(),
         );
+        let set = if style == "ballroom" || style == "rwc-p" {
+            style.to_string()
+        } else {
+            format!("ballroom/{style}")
+        };
+        for (score, value) in measured {
+            scores::row("whole_beats", &set, score, value);
+        }
         if every && style != "ballroom" {
             for (w, why) in of.iter().zip(&why) {
                 println!(
@@ -2302,14 +2463,31 @@ fn known_beats() {
             .filter(|(p, _)| p.0 == style || (style == "ballroom" && p.0 != "rwc-p"))
             .map(|(_, s)| s)
             .collect();
-        beats_row(style, &of.iter().map(|s| &s.0).collect::<Vec<_>>());
+        let set = if style == "ballroom" || style == "rwc-p" {
+            style.to_string()
+        } else {
+            format!("ballroom/{style}")
+        };
+        beats_row("known_beats", &set, style, &of.iter().map(|s| &s.0).collect::<Vec<_>>());
         if style == "ballroom" || style == "rwc-p" {
             beats_row(
+                "known_beats",
+                &format!("{style}, counted"),
                 &format!("{style}, counted"),
                 &of.iter().map(|s| &s.2).collect::<Vec<_>>(),
             );
             let n = of.len().max(1) as f64;
             let mean = |k: usize| 100.0 * of.iter().map(|s| s.1[k]).sum::<f64>() / n;
+            for (k, score) in [
+                "first 10 s known ahead",
+                "first 10 s counted through",
+                "first 10 s as it plays",
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                scores::row("known_beats", style, score, mean(k));
+            }
             firsts.push(format!(
                 "{style}: of the beats in a piece's first ten seconds {:.1}% are counted (F) known ahead, {:.1}% as the grid counted them while the file was heard through, {:.1}% hearing it as it plays",
                 mean(0),
@@ -2338,6 +2516,7 @@ fn known_beats() {
                 std::array::from_fn(|i| std::array::from_fn(|j| all[i][j] + s.4[i][j]))
             });
             let (n, right) = bars.iter().fold((0, 0), |(n, r), b| (n + b[0], r + b[1]));
+            scores::row("known_beats", style, "first 10 s bar 1 as it plays", share(right, n));
             firsts.push(format!(
                 "{style}: the bars as it plays, at the marked beats of a piece's first ten seconds the count on one at its place in the bar {:.1}%, two seconds at a time: {}",
                 share(right, n),
@@ -2602,6 +2781,20 @@ fn after_another() {
                 100.0 - 100.0 * found.len() as f64 / m,
                 of.iter().map(|s| s.4 as f64).sum::<f64>() / m,
             );
+            for (score, value) in [
+                ("pieces", of.len() as f64),
+                ("first 10 s F", 100.0 * of.iter().map(|s| s.0).sum::<f64>() / m),
+                ("after F", 100.0 * of.iter().map(|s| s.1).sum::<f64>() / m),
+                ("tempo right %", 100.0 * of.iter().filter(|s| s.2).count() as f64 / m),
+                (
+                    "beats caught after s",
+                    found.get(found.len() / 2).copied().unwrap_or(0.0),
+                ),
+                ("beats never caught %", 100.0 - 100.0 * found.len() as f64 / m),
+                ("begun again a piece", of.iter().map(|s| s.4 as f64).sum::<f64>() / m),
+            ] {
+                scores::row("after_another", &format!("{set}/{name}"), score, value);
+            }
         }
         // Another song, as the grid tells one: how often the piece's
         // beginning is told (within its first ten seconds), how long into
@@ -2629,6 +2822,16 @@ fn after_another() {
                 told.get(told.len() / 2).copied().unwrap_or(0.0),
                 wrong as f64 / minutes,
             );
+            for (score, value) in [
+                ("another song told %", 100.0 * told.len() as f64 / pieces.max(1) as f64),
+                (
+                    "another song told after s",
+                    told.get(told.len() / 2).copied().unwrap_or(0.0),
+                ),
+                ("wrong tells a minute", wrong as f64 / minutes),
+            ] {
+                scores::row("after_another", &format!("{set}/{name}"), score, value);
+            }
         }
     }
 }
@@ -3003,7 +3206,7 @@ fn yardstick_drums() {
 
 /// Hits kept as text, a line for each: when (in seconds), and which of the
 /// voices (`judge::VOICES`) it is.
-fn kept_hits(text: &str) -> judge::Heard {
+pub(super) fn kept_hits(text: &str) -> judge::Heard {
     let mut hits: [Vec<f64>; 4] = Default::default();
     for line in text.lines() {
         let mut words = line.split_whitespace();
@@ -3020,6 +3223,7 @@ fn kept_hits(text: &str) -> judge::Heard {
         hits,
         pitches: Vec::new(),
         frames: Vec::new(),
+        trials: Default::default(),
     }
 }
 

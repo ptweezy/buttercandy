@@ -14,12 +14,13 @@
 use super::analysis::Analysis;
 use super::band::{self, FIRM, RATE, Track, Truth};
 use super::ring::Tap;
+use super::scores;
 
 /// The analyzer's voices that hit: the kick, the snare, the hats, the tune.
 pub const VOICES: [&str; 4] = ["kick", "snare", "hat", "note"];
 
 /// What the analyzer made of a moment of a song.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub struct Frame {
     pub t: f64,
     pub tempo: f32,
@@ -47,6 +48,9 @@ pub struct Heard {
     /// The pitch told with each of the tune's notes (MIDI, 0 if none was).
     pub pitches: Vec<f32>,
     pub frames: Vec<Frame>,
+    /// What each piece of the understanding keeps of the hearing, in its
+    /// own trials file (trials/).
+    pub(super) trials: super::trials::Band,
 }
 
 /// Play a song through an analyzer as a display of `fps` frames a second
@@ -98,6 +102,9 @@ pub fn play(track: &Track, fps: f32, known: bool, mut each: impl FnMut(f64, &Ana
         tap.push_interleaved(&audio[played * 2..until * 2], 2);
         played = until;
         a.update(Some(&tap), 1.0 / fps);
+        // (What is sensed of the music, as the app gathers it each frame.
+        // A copy: what is heard is the same without it.)
+        a.gather_sense();
         if let Some(hits) = &hits {
             let now = tap.written();
             a.ahead = Some(Ahead::of(hits, 1, now, now + (REACH * rate as f64) as u64, rate));
@@ -112,6 +119,7 @@ pub fn listen(track: &Track, fps: f32) -> Heard {
         hits: Default::default(),
         pitches: Vec::new(),
         frames: Vec::new(),
+        trials: Default::default(),
     };
     let mut counts = [0.0f32; 4];
     play(track, fps, false, |t, a| {
@@ -149,6 +157,7 @@ pub fn listen(track: &Track, fps: f32) -> Heard {
             kind: a.form.kind,
             kind_sure: a.form.kind_sure,
         });
+        super::trials::band_frame(&mut heard.trials, t, a);
     });
     heard
 }
@@ -591,6 +600,9 @@ pub struct Score {
     /// How much it was heard to build up, on average: in the build-ups
     /// there are, and everywhere else.
     pub builds: (f64, f64),
+    /// Each piece's score of the song, in its own trials file (trials/),
+    /// where the song was heard for the scoreboard (`hear_all`).
+    pub(super) trials: super::trials::Band,
 }
 
 pub fn score(track: &Track, heard: &Heard) -> Score {
@@ -616,6 +628,7 @@ pub fn score(track: &Track, heard: &Heard) -> Score {
         parts: parts(&t.sections, t.seconds, &heard.frames),
         drops: drops(&t.drops, &heard.frames),
         builds: builds(&t.builds, &heard.frames),
+        trials: Default::default(),
     }
 }
 
@@ -675,6 +688,25 @@ fn songs() -> Vec<&'static str> {
         .collect()
 }
 
+/// The band heard at `fps`, as its scores are kept (scores.rs): with
+/// the sample rate it is brought to first, how the mind is asked, how
+/// reactive the analyzer is and which songs, where those are set, after
+/// commas (a song's own scores add `/` and its name).
+fn band_set(fps: f32) -> String {
+    let mut set = format!("band@{fps}");
+    for (name, says) in [
+        ("BUTTERCANDY_RATE", "rate"),
+        ("BUTTERCANDY_MIND", "mind"),
+        ("BUTTERCANDY_REACT", "react"),
+        ("BUTTERCANDY_SONGS", "songs"),
+    ] {
+        if let Ok(value) = std::env::var(name) {
+            set += &format!(",{says}={value}");
+        }
+    }
+    set
+}
+
 /// The frame rates asked for (`BUTTERCANDY_FPS`), or 60.
 fn rates() -> Vec<f32> {
     let asked = std::env::var("BUTTERCANDY_FPS").unwrap_or_default();
@@ -693,8 +725,16 @@ fn hear_all(songs: &[&'static str], rates: &[f32]) -> Vec<(Vec<Score>, Vec<[f64;
             .map(|name| {
                 scope.spawn(move || {
                     let track = band::song(name);
-                    let heard: Vec<Heard> = rates.iter().map(|&fps| listen(&track, fps)).collect();
-                    let scores = heard.iter().map(|h| score(&track, h)).collect();
+                    let mut heard: Vec<Heard> = rates.iter().map(|&fps| listen(&track, fps)).collect();
+                    let scores = heard
+                        .iter_mut()
+                        .map(|h| {
+                            let mut s = score(&track, h);
+                            s.trials = std::mem::take(&mut h.trials);
+                            super::trials::band_song(&mut s.trials, &track);
+                            s
+                        })
+                        .collect();
                     let alike = heard[1..].iter().map(|h| agreement(&heard[0], h, 0.015)).collect();
                     (scores, alike)
                 })
@@ -709,6 +749,7 @@ fn hear_all(songs: &[&'static str], rates: &[f32]) -> Vec<(Vec<Score>, Vec<[f64;
 #[test]
 #[ignore = "a measurement, not a check"]
 fn the_cost_of_hearing() {
+    let (mut all_took, mut all_seconds) = (0.0, 0.0);
     for name in songs() {
         let track = band::song(name);
         let start = std::time::Instant::now();
@@ -720,7 +761,20 @@ fn the_cost_of_hearing() {
             1000.0 * took / track.truth.seconds,
             1e6 * took / (track.truth.seconds / crate::audio::analysis::PACE)
         );
+        scores::row(
+            "the_cost_of_hearing",
+            &format!("band/{name}"),
+            "ms a second",
+            1000.0 * took / track.truth.seconds,
+        );
+        (all_took, all_seconds) = (all_took + took, all_seconds + track.truth.seconds);
     }
+    scores::row(
+        "the_cost_of_hearing",
+        "band",
+        "ms a second",
+        1000.0 * all_took / all_seconds.max(1e-9),
+    );
 }
 
 #[test]
@@ -729,6 +783,7 @@ fn scoreboard() {
     let (songs, rates) = (songs(), rates());
     let all = hear_all(&songs, &rates);
     for (r, fps) in rates.iter().enumerate() {
+        let set = band_set(*fps);
         println!(
             "\n---- at {fps} fps: for each voice, of its hits the share heard / of those heard the share that were hits (as %), then how long after a hit it is told and how far that varies (ms)"
         );
@@ -757,6 +812,12 @@ fn scoreboard() {
                     );
                     row += &format!(" {cell:>18}");
                     sums[v] = (sums[v].0 + o.f1(), sums[v].1 + 1);
+                    scores::row(
+                        "scoreboard",
+                        &format!("{set}/{}", s.name),
+                        &format!("{} F", VOICES[v]),
+                        100.0 * o.f1(),
+                    );
                 }
             }
             let t = &s.time;
@@ -776,6 +837,14 @@ fn scoreboard() {
                 beats += t.beats;
                 bars += t.downbeats;
                 timed += 1;
+                for (score, value) in [
+                    ("beats F", 100.0 * t.beats),
+                    ("bar 1 %", 100.0 * t.downbeats),
+                    ("tempo", t.tempo as f64),
+                    ("true tempo", t.true_tempo as f64),
+                ] {
+                    scores::row("scoreboard", &format!("{set}/{}", s.name), score, value);
+                }
             } else {
                 row += &format!(
                     " | {:>13} {:>10} {:>5} {:>6}",
@@ -788,6 +857,8 @@ fn scoreboard() {
             row += &format!(" | {:>4.0}% {:>4.1}", 100.0 * s.chords, s.key);
             chords += s.chords;
             keys += s.key;
+            scores::row("scoreboard", &format!("{set}/{}", s.name), "chord %", 100.0 * s.chords);
+            scores::row("scoreboard", &format!("{set}/{}", s.name), "key", s.key);
             println!("{row}");
         }
         let n = all.len().max(1) as f64;
@@ -813,6 +884,30 @@ fn scoreboard() {
             "made up, a minute, where a song has none of a voice: {}",
             made_up.join(", ")
         );
+        for (&(sum, count), voice) in sums.iter().zip(VOICES) {
+            scores::row(
+                "scoreboard",
+                &set,
+                &format!("{voice} F"),
+                100.0 * sum / count.max(1) as f64,
+            );
+        }
+        for (&(count, secs), voice) in strays.iter().zip(VOICES) {
+            scores::row(
+                "scoreboard",
+                &set,
+                &format!("{voice} made up a minute"),
+                count as f64 * 60.0 / secs.max(1.0),
+            );
+        }
+        for (score, value) in [
+            ("beats F", 100.0 * beats / timed.max(1) as f64),
+            ("bar 1 %", 100.0 * bars / timed.max(1) as f64),
+            ("chord %", 100.0 * chords / n),
+            ("key", keys / n),
+        ] {
+            scores::row("scoreboard", &set, score, value);
+        }
         println!(
             "the form: changes of part told / of those told, the share that are (%), how late (s); every two moments of one part, told so / of those told so, the share that are (%); parts told of parts there are; drops told of drops (and all told); building up, in a build-up and elsewhere"
         );
@@ -852,6 +947,15 @@ fn scoreboard() {
             whole.untold += p.untold;
         }
         let of = |n: usize| 100.0 * n as f64 / whole.all().max(1) as f64;
+        for (score, value) in [
+            ("notes", whole.all() as f64),
+            ("pitch right %", of(whole.right)),
+            ("pitch an octave off %", of(whole.octave)),
+            ("pitch wrong %", of(whole.wrong)),
+            ("pitch not told %", of(whole.untold)),
+        ] {
+            scores::row("scoreboard", &set, score, value);
+        }
         println!(
             "the pitch of a note of the tune, of {} heard: right {:.0}%, an octave off {:.0}%, wrong {:.0}%, not told {:.0}%\n {row}",
             whole.all(),
@@ -889,6 +993,19 @@ fn scoreboard() {
             100.0 * means[2],
             100.0 * means[3]
         );
+    }
+    // Each piece's own lines, at each rate (trials/), after all of the
+    // above.
+    let mut lines = Vec::new();
+    for (r, fps) in rates.iter().enumerate() {
+        let songs: Vec<&Score> = all.iter().map(|(scores, _)| &scores[r]).collect();
+        super::trials::band_lines(&band_set(*fps), &songs, &mut lines);
+    }
+    if !lines.is_empty() {
+        println!("-- new --");
+        for line in lines {
+            println!("{line}");
+        }
     }
 }
 

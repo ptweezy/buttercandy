@@ -65,6 +65,30 @@ pub const WHO: [&str; 7] = ["Drums", "Bass", "Guitar", "Keys", "Strings", "Winds
 /// falls away, goes over to another part; and that each of `WHO` is
 /// playing.
 pub const ANSWERS: usize = 8 + WHO.len();
+
+/// Where each answer is among `Mind::answers`, as the mind was taught to
+/// give them (`teach/mind.py` lists them). They are read by these names,
+/// never by number, so that a mind taught more answers cannot shift what
+/// any reader reads without a test saying so.
+pub mod answer {
+    /// Another song has just begun.
+    pub const ANOTHER: usize = 0;
+    /// The song ends within 5, 10 and 20 seconds.
+    #[cfg_attr(not(test), allow(dead_code))] // (only the tests, so far)
+    pub const ENDS_IN_5: usize = 1;
+    pub const ENDS_IN_10: usize = 2;
+    #[cfg_attr(not(test), allow(dead_code))] // (only the tests, so far)
+    pub const ENDS_IN_20: usize = 3;
+    /// How far through the song the music is.
+    pub const THROUGH: usize = 4;
+    /// Within a few seconds the music lifts, falls away, goes over to
+    /// another part.
+    pub const LIFTS: usize = 5;
+    pub const FALLS: usize = 6;
+    pub const GOES_OVER: usize = 7;
+    /// Each of `WHO` is playing, from here on in its order.
+    pub const PLAYING: usize = 8;
+}
 /// The sizes of the net: the filters' channels, what a chunk is summed up
 /// as, the memory, and what is shown beside the spectrum.
 const CHANNELS: [usize; 5] = [1, 16, 32, 48, 64];
@@ -436,7 +460,7 @@ impl Mind {
         let hold = HOLD;
         // (Not while nothing sounds: a song that ends is not the next
         // one beginning, however likely one is to follow.)
-        let sure = self.answers[0];
+        let sure = self.answers[answer::ANOTHER];
         let sounds = look[..BANDS].iter().sum::<f32>() > SILENT;
         self.sure_for = if sure >= needed && sounds { self.sure_for + 1 } else { 0 };
         if self.armed && self.sure_for >= hold && self.told >= APART {
@@ -458,24 +482,28 @@ impl Mind {
 
     /// How sure it is that the song ends within ten seconds, 0..1.
     pub fn ending(&self) -> f32 {
-        self.answers[2]
+        self.answers[answer::ENDS_IN_10]
     }
 
     /// How far through the song the music is, 0..1.
     pub fn through(&self) -> f32 {
-        self.answers[4]
+        self.answers[answer::THROUGH]
     }
 
     /// How sure it is that within a few seconds the music lifts (grows
     /// far louder, or its kick comes back), falls away, and goes over to
     /// another part: each 0..1.
     pub fn next(&self) -> [f32; 3] {
-        [self.answers[5], self.answers[6], self.answers[7]]
+        [
+            self.answers[answer::LIFTS],
+            self.answers[answer::FALLS],
+            self.answers[answer::GOES_OVER],
+        ]
     }
 
     /// How sure it is that each of `WHO` is playing, 0..1.
     pub fn playing(&self) -> [f32; WHO.len()] {
-        std::array::from_fn(|k| self.answers[8 + k])
+        std::array::from_fn(|k| self.answers[answer::PLAYING + k])
     }
 
     /// Make the answers anew from the last `CHUNK` looks.
@@ -629,9 +657,66 @@ impl Default for Mind {
     }
 }
 
+impl super::analysis::Analysis {
+    /// Whether the mind's word that another song has begun is told to the
+    /// grid just now (where the mind is asked where songs begin at all).
+    pub(super) fn tell_allowed(&self) -> bool {
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The answers are read by name, each where the mind was taught to give
+    /// it: as `teach/mind.py` lists them, by a mind of the make that list
+    /// was taught for. (A mind taught more answers, or in another order,
+    /// must name them anew here, so that nothing that reads one, such as
+    /// how soon the song ends, silently reads another.)
+    #[test]
+    fn the_answers_are_read_by_name() {
+        assert_eq!(
+            (MAGIC, ANSWERS),
+            (b"bcmind02", 15),
+            "a mind of another make: name its answers anew (mind::answer)"
+        );
+        let taught = include_str!("../../teach/mind.py");
+        let listed = |n: usize| {
+            let line = taught
+                .lines()
+                .find(|l| l.trim_start().starts_with(&format!("{n}  ")))
+                .unwrap_or("");
+            line.to_string()
+        };
+        for (n, words) in [
+            (answer::ANOTHER, "another song"),
+            (answer::ENDS_IN_5, "within 5 seconds"),
+            (answer::ENDS_IN_10, "within 10 seconds"),
+            (answer::ENDS_IN_20, "within 20 seconds"),
+            (answer::THROUGH, "how far through"),
+            (answer::LIFTS, "lifts"),
+            (answer::FALLS, "falls away"),
+            (answer::GOES_OVER, "another part"),
+            (answer::PLAYING, "drums"),
+        ] {
+            assert!(
+                listed(n).contains(words),
+                "answer {n} is not \"{words}\" in teach/mind.py"
+            );
+        }
+        assert_eq!(answer::PLAYING + WHO.len(), ANSWERS);
+        // Each reader reads its own.
+        let mut mind = Mind::new();
+        let at = |n: usize| n as f32 / 100.0;
+        for (n, answer) in mind.answers.iter_mut().enumerate() {
+            *answer = at(n);
+        }
+        assert_eq!(mind.ending(), at(answer::ENDS_IN_10));
+        assert_eq!(mind.through(), at(answer::THROUGH));
+        assert_eq!(mind.next(), [answer::LIFTS, answer::FALLS, answer::GOES_OVER].map(at));
+        assert_eq!(mind.playing(), std::array::from_fn(|k| at(answer::PLAYING + k)));
+    }
 
     #[test]
     fn a_filter_sums_what_is_around_each_place() {

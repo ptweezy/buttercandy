@@ -55,6 +55,18 @@ struct Globals {
     n: [f32; 4],
     o: [f32; 4],
     p: [f32; 4],
+    hear: [f32; 4],
+    grid: [f32; 4],
+    arc: [f32; 4],
+    ahead: [f32; 4],
+    moment: [f32; 4],
+    phrase: [f32; 4],
+    part: [f32; 4],
+    pull: [f32; 4],
+    key_change: [f32; 4],
+    roles: [f32; 4],
+    lead: [f32; 4],
+    tune: [f32; 4],
     drive: [[f32; 4]; PARAMS],
 }
 
@@ -1215,6 +1227,9 @@ impl Renderer {
         // A pulse is as tall as the picture is asked to react.
         let react = analysis.reactivity.clamp(0.0, 1.0);
         let beat = analysis.beat.pulse * react;
+        // (What is sensed beyond the beat, the notes and the form, as it
+        // was gathered: sense.rs.)
+        let s = analysis.sense;
         let mut globals = Globals {
             a: [sw as f32, sh as f32, time, dt],
             b: [analysis.bass, analysis.mid, analysis.treb, analysis.level],
@@ -1266,7 +1281,19 @@ impl Renderer {
                 analysis.form.age,
                 analysis.form.build,
             ],
-            p: [analysis.form.songs, analysis.form.song_age, 0.0, 0.0],
+            p: [analysis.form.songs, analysis.form.song_age, s.song_zw[0], s.song_zw[1]],
+            hear: s.hear,
+            grid: s.grid,
+            arc: s.arc,
+            ahead: s.ahead,
+            moment: s.moment,
+            phrase: s.phrase,
+            part: s.part,
+            pull: s.pull,
+            key_change: s.key_change,
+            roles: s.roles,
+            lead: s.lead,
+            tune: s.tune,
             drive: [[0.0; 4]; PARAMS],
         };
 
@@ -1398,5 +1425,96 @@ impl Renderer {
     /// The finished frame, without any interface drawn over it.
     pub fn frame_texture(&self) -> &wgpu::Texture {
         &self.frame.texture
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::mem::offset_of;
+
+    /// What every preset is told each frame is laid out in Rust as the
+    /// shaders read it: the same members in the same order, each at the
+    /// same place, and the whole no larger than the uniform buffer holds a
+    /// step. (A WGSL struct larger than Rust's fails only on a GPU, and a
+    /// smaller one reads its rows from the wrong place without a word.)
+    #[test]
+    fn the_globals_are_laid_out_as_the_shaders_read_them() {
+        const FIELDS: [(&str, usize); 39] = [
+            ("a", offset_of!(Globals, a)),
+            ("b", offset_of!(Globals, b)),
+            ("c", offset_of!(Globals, c)),
+            ("d", offset_of!(Globals, d)),
+            ("e", offset_of!(Globals, e)),
+            ("f", offset_of!(Globals, f)),
+            ("beat_ages", offset_of!(Globals, beat_ages)),
+            ("low_ages", offset_of!(Globals, low_ages)),
+            ("mid_ages", offset_of!(Globals, mid_ages)),
+            ("high_ages", offset_of!(Globals, high_ages)),
+            ("g", offset_of!(Globals, g)),
+            ("note_ages", offset_of!(Globals, note_ages)),
+            ("kick_hits", offset_of!(Globals, kick_hits)),
+            ("snare_hits", offset_of!(Globals, snare_hits)),
+            ("hat_hits", offset_of!(Globals, hat_hits)),
+            ("note_hits", offset_of!(Globals, note_hits)),
+            ("note_pitches", offset_of!(Globals, note_pitches)),
+            ("h", offset_of!(Globals, h)),
+            ("i", offset_of!(Globals, i)),
+            ("j", offset_of!(Globals, j)),
+            ("k", offset_of!(Globals, k)),
+            ("l", offset_of!(Globals, l)),
+            ("m", offset_of!(Globals, m)),
+            ("n", offset_of!(Globals, n)),
+            ("o", offset_of!(Globals, o)),
+            ("p", offset_of!(Globals, p)),
+            ("hear", offset_of!(Globals, hear)),
+            ("grid", offset_of!(Globals, grid)),
+            ("arc", offset_of!(Globals, arc)),
+            ("ahead", offset_of!(Globals, ahead)),
+            ("moment", offset_of!(Globals, moment)),
+            ("phrase", offset_of!(Globals, phrase)),
+            ("part", offset_of!(Globals, part)),
+            ("pull", offset_of!(Globals, pull)),
+            ("key_change", offset_of!(Globals, key_change)),
+            ("roles", offset_of!(Globals, roles)),
+            ("lead", offset_of!(Globals, lead)),
+            ("tune", offset_of!(Globals, tune)),
+            ("drive", offset_of!(Globals, drive)),
+        ];
+        // (Every field is listed: the last ends where the struct does.)
+        assert_eq!(
+            FIELDS[FIELDS.len() - 1].1 + size_of::<[[f32; 4]; PARAMS]>(),
+            size_of::<Globals>()
+        );
+        let preset = &PRESETS[0];
+        let source = presets::assemble(preset.source, preset);
+        let module = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+        let (_, globals) = module
+            .types
+            .iter()
+            .find(|(_, t)| t.name.as_deref() == Some("Globals"))
+            .expect("the shaders' Globals");
+        let naga::TypeInner::Struct { members, span } = &globals.inner else {
+            panic!("the shaders' Globals is not a struct");
+        };
+        assert_eq!(
+            *span as usize,
+            size_of::<Globals>(),
+            "the shaders' Globals is not the size of Rust's"
+        );
+        let names: Vec<&str> = members.iter().map(|m| m.name.as_deref().unwrap_or("?")).collect();
+        let fields: Vec<&str> = FIELDS.iter().map(|(name, _)| *name).collect();
+        assert_eq!(
+            names, fields,
+            "the shaders' Globals has other members than Rust's, or in another order"
+        );
+        for (member, (name, offset)) in members.iter().zip(FIELDS) {
+            assert_eq!(member.offset as usize, offset, "{name} is not where Rust has it");
+        }
+        assert_eq!(
+            size_of::<Globals>().next_multiple_of(256),
+            768,
+            "Globals has outgrown the 768 bytes a step of the uniform buffer holds: no 13th row of the song's shape. Anything more goes into Sense (src/audio/sense.rs), for drivers and the readout"
+        );
     }
 }

@@ -634,7 +634,7 @@ fn bar(grid: &Grid, first: i64) -> (u8, u8) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::audio::band;
+    use crate::audio::{band, scores};
 
     /// A song of the band's, surveyed whole.
     fn surveyed(name: &str) -> (band::Track, Song) {
@@ -654,6 +654,7 @@ mod tests {
     #[test]
     #[ignore = "times the survey; prints a table"]
     fn survey_speed() {
+        let (mut all_took, mut all_seconds, mut slowest) = (0.0, 0.0, f64::MAX);
         for name in band::SONGS {
             let track = band::song(name);
             let start = std::time::Instant::now();
@@ -669,7 +670,22 @@ mod tests {
                 track.truth.seconds,
                 track.truth.seconds / took
             );
+            scores::row(
+                "survey_speed",
+                &format!("band/{name}"),
+                "times as fast",
+                track.truth.seconds / took,
+            );
+            (all_took, all_seconds) = (all_took + took, all_seconds + track.truth.seconds);
+            slowest = slowest.min(track.truth.seconds / took);
         }
+        scores::row(
+            "survey_speed",
+            "band",
+            "times as fast",
+            all_seconds / all_took.max(1e-9),
+        );
+        scores::row("survey_speed", "band", "times as fast, the slowest song", slowest);
     }
 
     #[test]

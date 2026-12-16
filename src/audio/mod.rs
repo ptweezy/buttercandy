@@ -5,6 +5,7 @@
 
 pub mod ahead;
 pub mod analysis;
+pub mod arc;
 #[cfg(test)]
 pub mod band;
 #[cfg(test)]
@@ -17,25 +18,36 @@ mod fft;
 pub mod form;
 pub mod grid;
 pub mod harmony;
+pub mod hearing;
 mod id3;
 #[cfg(test)]
 pub mod judge;
 #[cfg(test)]
 mod kit;
+pub mod level;
 pub mod looks;
 pub mod mind;
 pub mod net;
 pub mod parts;
+pub mod phrase;
 pub mod player;
+pub mod pull;
 #[cfg(test)]
 mod real;
 mod resample;
 pub mod ring;
+pub mod roles;
+#[cfg(test)]
+mod scores;
+pub mod sense;
 pub mod survey;
 #[cfg(test)]
 mod teach;
 #[cfg(test)]
 mod train;
+#[cfg(test)]
+mod trials;
+pub mod tune;
 pub mod who;
 pub mod whole;
 

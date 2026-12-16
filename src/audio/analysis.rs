@@ -18,7 +18,9 @@ use super::looks::{self, Heard, LOWEST, Looker, NOTES};
 use super::mind::{self, Mind};
 use super::net::Follower;
 use super::ring::Tap;
+use super::sense::Sense;
 use super::survey::Known;
+use super::{arc, hearing, level, phrase, pull, roles, tune};
 
 /// Width of the audio texture: log-spaced spectrum bins / waveform samples.
 pub const BINS: usize = 512;
@@ -675,25 +677,25 @@ fn peak_near(peaks: &[(f32, f32)], hz: f32, reach: f32) -> Option<(f32, f32)> {
 /// ladder (its pitch falls as it sounds, and whatever rides on it falls
 /// too), and neither has noise; a tune has one, but its rungs are further
 /// apart than any bass note's.
-struct Ladder {
+pub(super) struct Ladder {
     /// The note's pitch in Hz, or 0 if no ladder was found.
-    f0: f32,
+    pub(super) f0: f32,
     /// How many rungs were found.
-    found: usize,
+    pub(super) found: usize,
     /// The rungs, from the first: how high the spectrum stands there, and
     /// how much of that belongs to the bass.
-    rungs: Vec<(f32, f32)>,
+    pub(super) rungs: Vec<(f32, f32)>,
     /// The ladder made out before this one: its pitch, what it claimed rung
     /// by rung, and how long ago that was.
-    was_f0: f32,
-    was: Vec<(f32, f32)>,
-    was_for: f32,
+    pub(super) was_f0: f32,
+    pub(super) was: Vec<(f32, f32)>,
+    pub(super) was_for: f32,
     /// Scratch: the peaks of the spectrum being searched, as (Hz, height),
     /// and the pitches tried with the rungs each found.
-    peaks: Vec<(f32, f32)>,
-    tried: Vec<(f32, usize)>,
+    pub(super) peaks: Vec<(f32, f32)>,
+    pub(super) tried: Vec<(f32, usize)>,
     /// Scratch: n times the height of the nth rung, from the first.
-    scaled: [f32; 96],
+    pub(super) scaled: [f32; 96],
 }
 
 impl Ladder {
@@ -997,6 +999,12 @@ pub struct Analysis {
     /// How sure the who net (who.rs) is that somebody sings, 0..1, evened
     /// out the same.
     pub singing: f32,
+    /// How sure the who net is that each kind of instrument plays
+    /// (`mind::WHO`'s order), 0..1, as of the last look it heard: not
+    /// evened out, and not hushed in a silence (for who plays what,
+    /// roles.rs).
+    #[allow(dead_code)]
+    pub(super) who_kinds: [f32; mind::WHO.len()],
     /// Energy per pitch class (C, C#, ... B), 0..1, with the level that all
     /// twelve share (noise, drums) taken out.
     pub chroma: [f32; 12],
@@ -1026,7 +1034,7 @@ pub struct Analysis {
     /// What kind of beat the music has (feel.rs).
     pub feel: Feel,
     /// How many songs the grid had told of when the form last began one.
-    songs: u32,
+    pub(super) songs: u32,
     /// The chord sounding and the key.
     pub chords: Harmony,
     /// How wide the stereo image is, 0..1: 0 for a mono source, or a mix with
@@ -1044,122 +1052,151 @@ pub struct Analysis {
     /// whoever plays the music, when it is a file or the demo played here;
     /// `None` for music from elsewhere, heard only as it sounds.
     pub ahead: Option<Ahead>,
+    /// What is sensed of the music beyond its beat, its notes and its form,
+    /// for the presets' newer rows, their drivers and the readout
+    /// (sense.rs): gathered once a frame, at the end of `follow`.
+    pub sense: Sense,
+    /// What hears that, a part each (with the grid, the form and the mind).
+    /// (What a part has heard is read as it comes to be gathered.)
+    #[allow(dead_code)]
+    pub hearing: hearing::Hearing,
+    #[allow(dead_code)]
+    pub tempo_level: level::Level,
+    #[allow(dead_code)]
+    pub arc: arc::Arc,
+    #[allow(dead_code)]
+    pub phrase: phrase::Phrase,
+    #[allow(dead_code)]
+    pub pull: pull::Pull,
+    #[allow(dead_code)]
+    pub roles: roles::Roles,
+    #[allow(dead_code)]
+    pub tune: tune::Tune,
     /// How far on from the last of the music listened to the picture's
     /// clock stood at the last update, in seconds.
-    lead: f32,
+    pub(super) lead: f32,
+    /// How long the last frame was (the last update's `dt`), for what
+    /// follows the picture's frames (`follow`).
+    pub(super) frame_dt: f32,
+    /// Where the music comes from, as whoever plays it says (`heard_by`):
+    /// a file, the demo, the system's sound or a microphone (`None` until
+    /// it is said). (For the parts that hear differently through a
+    /// microphone.)
+    #[allow(dead_code)]
+    pub(super) source: super::Source,
 
-    fft: Fft,
-    rate: u32,
+    pub(super) fft: Fft,
+    pub(super) rate: u32,
     /// The music as it has arrived: the last few tenths of a second of it
     /// (mid and side, each a ring), how many samples have gone into them,
     /// and how many of those have been listened to. It is listened to a
     /// `hop` of samples at a time, which is `pace` seconds.
-    past: Vec<f32>,
-    past_side: Vec<f32>,
-    fed: u64,
-    heard: u64,
-    hop: usize,
-    pace: f32,
+    pub(super) past: Vec<f32>,
+    pub(super) past_side: Vec<f32>,
+    pub(super) fed: u64,
+    pub(super) heard: u64,
+    pub(super) hop: usize,
+    pub(super) pace: f32,
     /// The most samples taken from the tap at once.
-    reach: usize,
+    pub(super) reach: usize,
     /// Where the picture's clock stands, in samples fed: it runs on between
     /// one arrival of sound and the next.
-    est: f64,
+    pub(super) est: f64,
     /// Silence still owed to the rings, in samples (less than one).
-    owed: f64,
+    pub(super) owed: f64,
     /// Whether sound is arriving, rather than silence standing in for it.
-    flowing: bool,
+    pub(super) flowing: bool,
     /// How much music has been listened to, in seconds.
-    time: f64,
-    samples: Vec<f32>,
-    mags: Vec<f32>,
+    pub(super) time: f64,
+    pub(super) samples: Vec<f32>,
+    pub(super) mags: Vec<f32>,
     /// The side channel (half of left less right), its magnitudes, and the
     /// complex spectra of both channels, to tell left from right bin by bin.
-    side: Vec<f32>,
-    side_mags: Vec<f32>,
-    mid_re: Vec<f32>,
-    mid_im: Vec<f32>,
-    side_re: Vec<f32>,
-    side_im: Vec<f32>,
+    pub(super) side: Vec<f32>,
+    pub(super) side_mags: Vec<f32>,
+    pub(super) mid_re: Vec<f32>,
+    pub(super) mid_im: Vec<f32>,
+    pub(super) side_re: Vec<f32>,
+    pub(super) side_im: Vec<f32>,
     /// Per bin of the texture, smoothed: the energy on the left and on the
     /// right, and the cross-spectrum between them (left times the conjugate
     /// of right), whose size against theirs says how alike they are.
-    left: Vec<f32>,
-    right: Vec<f32>,
-    cross: Vec<(f32, f32)>,
+    pub(super) left: Vec<f32>,
+    pub(super) right: Vec<f32>,
+    pub(super) cross: Vec<(f32, f32)>,
     /// Each FFT bin's magnitude about 30 ms ago, and how far it has risen
     /// above that. Measured against a trailing level rather than the last
     /// frame, the rise does not depend on the frame rate.
-    trail: Vec<f32>,
-    rise: Vec<f32>,
+    pub(super) trail: Vec<f32>,
+    pub(super) rise: Vec<f32>,
     /// The sound within a vibrato's reach of each bin, as far up as notes
     /// are listened for, in each of the last few frames; and how long ago
     /// each was.
-    recent: std::collections::VecDeque<(f32, Vec<f32>)>,
+    pub(super) recent: std::collections::VecDeque<(f32, Vec<f32>)>,
     /// (Those that have served, to be used again.)
-    spare: Vec<Vec<f32>>,
+    pub(super) spare: Vec<Vec<f32>>,
     /// (A running sum of the spectrum's squares.)
-    squares: Vec<f64>,
+    pub(super) squares: Vec<f64>,
     /// What the partials of a note are measured against: the most of that
     /// sound that stood at each bin a moment ago, or has since, falling
     /// away slowly.
-    held: Vec<f32>,
-    edges: Vec<f32>,
-    shaped: Vec<f32>,
-    smooth: Vec<f32>,
-    fast: Vec<f32>,
-    peaks: Vec<f32>,
-    peak_vel: Vec<f32>,
-    peak_hold: Vec<f32>,
+    pub(super) held: Vec<f32>,
+    pub(super) edges: Vec<f32>,
+    pub(super) shaped: Vec<f32>,
+    pub(super) smooth: Vec<f32>,
+    pub(super) fast: Vec<f32>,
+    pub(super) peaks: Vec<f32>,
+    pub(super) peak_vel: Vec<f32>,
+    pub(super) peak_hold: Vec<f32>,
 
     /// The band energies as measured, and their averages over the last
     /// second or two, between which `reactivity` picks.
-    bands: [f32; 4],
-    bands_calm: [f32; 4],
-    agc: f32,
-    wave_agc: f32,
+    pub(super) bands: [f32; 4],
+    pub(super) bands_calm: [f32; 4],
+    pub(super) agc: f32,
+    pub(super) wave_agc: f32,
     /// The amplitude of the whole spectrum at its loudest lately, which the
     /// onset detectors treat as the level of the mix.
-    loud: f32,
+    pub(super) loud: f32,
     /// The smoothed harmony vector whose angle is `harmony`.
-    key: (f32, f32),
+    pub(super) key: (f32, f32),
     /// The low end's level when it last held steady, and its level about
     /// 40 ms ago, to tell whether it is holding.
-    low_held: f32,
-    low_trail: f32,
+    pub(super) low_held: f32,
+    pub(super) low_trail: f32,
     /// The low end's level over the last fifth of a second, with the time of
     /// each reading.
-    lows: std::collections::VecDeque<(f64, f32)>,
+    pub(super) lows: std::collections::VecDeque<(f64, f32)>,
     /// The bass line and the tune at their loudest lately.
-    bass_peak: f32,
-    tune_peak: f32,
+    pub(super) bass_peak: f32,
+    pub(super) tune_peak: f32,
     /// Everything pitched above the bass's own register, the bass's
     /// overtones included, 0..1, and that at its loudest lately: whether
     /// there is a key to listen for.
-    voiced: f32,
-    voiced_peak: f32,
+    pub(super) voiced: f32,
+    pub(super) voiced_peak: f32,
     /// How much tune there was at each reading of the last [`HOLD`]
     /// seconds: when it was taken, and the level.
-    tunes: std::collections::VecDeque<(f64, f32)>,
+    pub(super) tunes: std::collections::VecDeque<(f64, f32)>,
     /// The ladder of the bass note that is sounding, and of a note that is
     /// only now arriving.
-    ladder: Ladder,
+    pub(super) ladder: Ladder,
     /// How much of the pitched sound has been the bass's overtones lately,
     /// 0..1.
-    taken: f32,
+    pub(super) taken: f32,
     /// The ladder in the new sound of this frame, when one was looked for.
-    born: Ladder,
+    pub(super) born: Ladder,
     /// How much new sound the kicks have been bringing to the low end (0
     /// if that is not known), and how long ago the last one did.
-    thump: (f32, f32),
+    pub(super) thump: (f32, f32),
     /// Notes waiting to be confirmed: seconds left to wait, and how hard.
-    pending: Vec<(f32, f32)>,
+    pub(super) pending: Vec<(f32, f32)>,
     /// The partials that have just come in: where each stands (Hz), how
     /// much it brought, and how long ago. (And this hop's, as found.)
-    fresh: Vec<(f32, f32, f32)>,
-    partials: Vec<(f32, f32)>,
+    pub(super) fresh: Vec<(f32, f32, f32)>,
+    pub(super) partials: Vec<(f32, f32)>,
     /// The kick, the snare and the hats are heard by a net of their own.
-    drums: Drums,
+    pub(super) drums: Drums,
     /// What the grid was told at each hop since this was last emptied,
     /// where whoever hears a file through asks for it kept (survey.rs).
     pub hops: Option<Vec<grid::Hop>>,
@@ -1170,50 +1207,56 @@ pub struct Analysis {
     /// that weigh up the song; and every look since this was last
     /// emptied, where whoever hears a file through (survey.rs) or a test
     /// asks for them kept.
-    looker: Looker,
+    pub(super) looker: Looker,
     pub looks: Option<Vec<Look>>,
     /// The net that weighs up the song from those looks (mind.rs), where
     /// this analyzer has one: see `mindful`.
-    mind: Option<Mind>,
+    pub(super) mind: Option<Mind>,
     /// The pulse net (net.rs, `pulse.bin`: taught where the beats and the
     /// bars of a piece are), and its last word on how near the first beat
     /// of a bar the music is, which the grid is told.
-    pulse: Option<Follower>,
-    first: f32,
+    pub(super) pulse: Option<Follower>,
+    pub(super) first: f32,
     /// Its last word on the beat itself (how fast, and where it falls),
     /// and how long ago that was said, in seconds.
-    said: grid::Said,
-    said_for: f32,
+    pub(super) said: grid::Said,
+    pub(super) said_for: f32,
     /// The harmony net (net.rs, `chords.bin`: taught the notes, the chord
     /// and the key of pieces whose notes are known); the chords are told
     /// what it makes of each look.
-    chord_net: Option<Follower>,
+    pub(super) chord_net: Option<Follower>,
+    /// The harmony net's whole answer to the last look, as it gave it: the
+    /// chords are told only how likely each of the 24 chords and keys is,
+    /// and here is the rest too, "none" of each included (for the pull of
+    /// the harmony, pull.rs). Empty until it has heard a look.
+    #[allow(dead_code)]
+    pub(super) chord_answer: Vec<f32>,
     /// The who net (who.rs, `who.bin`: taught which instruments are heard
     /// in real recordings, and where in them somebody sings).
-    who: Option<Follower>,
+    pub(super) who: Option<Follower>,
     /// The form net (form.rs, `form.bin`: taught where the parts of real
     /// songs begin and which kind each is), and its word at the last
     /// look, which the form takes at the next hop.
-    form_net: Option<Follower>,
-    form_said: Option<super::form::Said>,
+    pub(super) form_net: Option<Follower>,
+    pub(super) form_said: Option<super::form::Said>,
     /// For how many seconds more whatever the mind takes for another song
     /// is known to be the same one (see `expect_same`).
-    same_for: f32,
+    pub(super) same_for: f32,
     /// For how many seconds the mind has been shown no sound (see `FORGET`).
-    hushed: f32,
+    pub(super) hushed: f32,
     /// Whether the mind is asked where songs begin (see `songs_by_ear`).
-    by_ear: bool,
+    pub(super) by_ear: bool,
     /// How much new sound the low end has taken lately: the size of a kick,
     /// to measure its click against.
-    kick_weight: f32,
+    pub(super) kick_weight: f32,
     /// How long there has been sound to listen to, in seconds.
-    heard_for: f32,
-    clock: f32,
-    silent_for: f32,
-    stale_for: f32,
-    last_written: u64,
-    hist_acc: f32,
-    hist_row: usize,
+    pub(super) heard_for: f32,
+    pub(super) clock: f32,
+    pub(super) silent_for: f32,
+    pub(super) stale_for: f32,
+    pub(super) last_written: u64,
+    pub(super) hist_acc: f32,
+    pub(super) hist_row: usize,
 }
 
 /// How far the pulse net's tempo may be from the grid's for its word on
@@ -1294,10 +1337,13 @@ impl Analysis {
             idle: 1.0,
             playing: [0.0; mind::WHO.len()],
             singing: 0.0,
+            who_kinds: [0.0; mind::WHO.len()],
             sensitivity: 1.0,
             reactivity: 1.0,
             hops: None,
             lead: 0.0,
+            frame_dt: 0.0,
+            source: super::Source::None,
             grid: Grid::new(),
             form: Form::new(),
             feel: Feel::new(),
@@ -1307,6 +1353,14 @@ impl Analysis {
             balance: 0.0,
             stereo: 0.0,
             ahead: None,
+            sense: Sense::UNKNOWN,
+            hearing: Default::default(),
+            tempo_level: Default::default(),
+            arc: Default::default(),
+            phrase: Default::default(),
+            pull: Default::default(),
+            roles: Default::default(),
+            tune: Default::default(),
             fft: Fft::new(4096),
             rate: 0,
             past: Vec::new(),
@@ -1377,6 +1431,7 @@ impl Analysis {
             said: grid::Said::default(),
             said_for: 0.0,
             chord_net: harmony_net(),
+            chord_answer: Vec::new(),
             who: super::who::net(),
             form_net: super::form::net(),
             form_said: None,
@@ -1420,6 +1475,14 @@ impl Analysis {
             self.by_ear = by_ear;
             self.grid.leave_songs_to_the_mind(by_ear);
         }
+    }
+
+    /// Where the music comes from: a file or the demo played here, the
+    /// system's sound, or a microphone. For whoever plays the music to say
+    /// with each update; what is heard is the same whatever it says, but
+    /// for what is heard differently through a microphone.
+    pub fn heard_by(&mut self, source: super::Source) {
+        self.source = source;
     }
 
     /// With the grid telling of songs by its own rules as well as the mind
@@ -1508,6 +1571,7 @@ impl Analysis {
     pub fn update(&mut self, tap: Option<&Tap>, dt: f32) {
         let dt = dt.clamp(0.0005, 0.1);
         self.clock += dt;
+        self.frame_dt = dt;
 
         // ---- acquire --------------------------------------------------------
         let mut flowing = false;
@@ -1609,6 +1673,47 @@ impl Analysis {
                 (form.kind, form.kind_sure) = (kind, sure);
             }
         }
+        self.follow_parts(&known);
+        self.gather_sense();
+    }
+
+    /// Each part's word on the frame, after the grid's and the form's: the
+    /// grid's own (grid.rs), the tempo's level, the song's arc, its
+    /// phrases and the harmony's pull.
+    fn follow_parts(&mut self, known: &Option<Known>) {
+        let dt = self.frame_dt;
+        self.follow_grid(known, dt);
+        self.follow_level(known, dt);
+        self.follow_arc(known, dt);
+        self.follow_phrase(known, dt);
+        self.follow_pull(known, dt);
+    }
+
+    /// Gathers what is sensed of the music (`sense`) from the parts that
+    /// sense it, as a copy. The app does so once a frame, at the end of
+    /// `follow`; whatever hears music and never follows it (a measure, the
+    /// headless renderer) calls this itself after each update, or `sense`
+    /// stays unknown.
+    pub fn gather_sense(&mut self) {
+        let mut sense = self.sense;
+        sense.gather(self);
+        self.sense = sense;
+    }
+
+    /// Another song has begun: each part begins again with it, after the
+    /// form and the feel. (However it was told: by the mind, by the grid's
+    /// own rules, or at the first sound after a silence too long to hear
+    /// through, `FORGOTTEN` in grid.rs. The mind's own forgetting in such a
+    /// silence, `FORGET`, begins no song: where whoever plays the music has
+    /// said the same song goes on, none has begun. A part that hears with
+    /// the mind sees it in `hushed`.)
+    fn begin_song_parts(&mut self) {
+        self.begin_song_hearing();
+        self.begin_song_level();
+        self.begin_song_arc();
+        self.begin_song_phrase();
+        self.begin_song_pull();
+        self.begin_song_roles();
     }
 
     /// Hear the next `hop` of the music: the window of it that ends at
@@ -1889,6 +1994,7 @@ impl Analysis {
         }
         let (note, pitches, fresh) = (&mut self.note, &mut self.note_pitch, &self.fresh);
         let (mags, bass) = (&self.mags, &self.ladder);
+        let mut confirmed = 0;
         self.pending.retain_mut(|(wait, strength)| {
             *wait -= dt;
             if *wait > 0.0 {
@@ -1897,8 +2003,14 @@ impl Analysis {
             note.strike(*strength);
             pitches.rotate_right(1);
             pitches[0] = pitch_of(fresh, mags, bin_hz, bass);
+            confirmed += 1;
             false
         });
+        // (Each note confirmed in this hop, the first first, for the
+        // tune's shape: its pitch, as `note_pitch` has it, and when.)
+        for k in (0..confirmed.min(self.note_pitch.len())).rev() {
+            self.hear_note(self.note_pitch[k], self.time);
+        }
 
         // ---- chroma: energy per pitch class ----------------------------------
         // Spectral peaks between 120 Hz and 4 kHz, each refined to a fraction
@@ -2148,7 +2260,8 @@ impl Analysis {
             mind.told_already();
         }
         // (Another song: the form begins again with it.)
-        if self.grid.songs() != self.songs {
+        let begun = self.grid.songs() != self.songs;
+        if begun {
             self.songs = self.grid.songs();
             self.form.begin_song();
             self.feel.begin_again();
@@ -2187,83 +2300,128 @@ impl Analysis {
         if let (Some(look), Some(looks)) = (look, &mut self.looks) {
             looks.push(look);
         }
-        // The pulse net's word on where the bar is, for the grid's next
-        // hops: the third of its answers is how near the first beat of a
-        // bar the music is (1 on it, 0 a beat to either side). It counts
-        // only while the net takes the music at the grid's own tempo
-        // (the answers from the fifth on are for forty tempos, sixteen
-        // to a doubling, from 40 beats a minute up): a net that counts
-        // half as fast means bars twice as long. And not where the kick
-        // falls on every beat: in the made-up songs of that kind
-        // (band.rs) the net has the bar a beat off. (Of real songs of
-        // that kind it tells the bar as well as of others, so on more
-        // such music measured this may go.)
-        if let (Some(look), Some(pulse)) = (look, &mut self.pulse) {
-            let out = pulse.hear(&look);
-            let likeliest = grid::Said::likeliest(out);
-            let apart = (40.0 * 2f32.powf(likeliest as f32 / 16.0) / self.grid.tempo.max(1.0))
-                .log2()
-                .abs();
-            let taught = self.feel.kind(self.grid.lock) != super::feel::Kind::FourOnTheFloor;
-            self.first = if apart < PULSE_AGREES && taught {
-                out[2].clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            // Its word on the beat itself: how fast, where it falls, and
-            // how sure of each (`grid::Said::of`).
-            self.said = grid::Said::of(out);
-            self.said_for = 0.0;
+        // (Each part begins again with another song too, before it hears
+        // anything of it.)
+        if begun {
+            self.begin_song_parts();
         }
-        // The harmony net's word on the chord and the key, for the chords'
-        // next hops. Of its answers, 25 are for the chord and 25 for the
-        // key: each of the 24, and none at all.
-        if let (Some(look), Some(net)) = (look, &mut self.chord_net) {
-            let out = net.hear(&look);
-            let likely = |of: &[f32]| -> [f32; 24] {
-                let most = of.iter().cloned().fold(f32::MIN, f32::max);
-                let all: f32 = of.iter().map(|x| (x - most).exp()).sum();
-                std::array::from_fn(|i| (of[i] - most).exp() / all)
-            };
-            self.chords.advise(&likely(&out[25..50]), &likely(&out[50..75]));
-        }
-        // The form net's word on the song's parts, for the form's next hop.
-        if let (Some(look), Some(net)) = (look, &mut self.form_net) {
-            self.form_said = Some(super::form::Said::of(net.hear(&look)));
-        }
-        // The who net's word on whether somebody sings. (In silence,
-        // nobody. The kinds of instrument are still the mind's to say:
-        // on real songs the who net tells the drums and the bass no
-        // better, and on rendered ones worse.)
-        if let (Some(look), Some(net)) = (look, &mut self.who) {
-            let sounds = (look[..looks::BANDS].iter().sum::<f32>() > SOUND) as u32 as f32;
-            let (voice, _) = super::who::heard(net.hear(&look));
-            self.singing += PLAYING * (sounds * voice - self.singing);
+        // The nets' word on each look, and each part's.
+        if let Some(look) = &look {
+            self.hear_pulse(look);
+            self.hear_level(look);
+            self.hear_chords(look, music);
+            self.hear_form(look);
+            self.hear_who(look);
         }
         // (The mind may say that another song has begun, with no silence
         // before it and at whatever tempo: the grid is told, and counts it
         // unless it has told of that song itself.)
         self.same_for = (self.same_for - dt).max(0.0);
-        if let (Some(look), Some(mind)) = (look, &mut self.mind) {
-            // (Through a long silence it is shown nothing, and begins
-            // again at the first sound after it.)
-            let was = self.hushed;
-            self.hushed = if look[..looks::BANDS].iter().sum::<f32>() > SOUND {
-                0.0
-            } else {
-                (was + 1.0 / looks::A_SECOND as f32).min(FORGET)
-            };
-            if self.hushed >= FORGET && was < FORGET {
-                mind.begin_again();
-            }
-            let another = self.hushed < FORGET && mind.see(&look);
-            for (shown, sure) in self.playing.iter_mut().zip(mind.playing()) {
-                *shown += PLAYING * (sure - *shown);
-            }
-            if another && self.by_ear && self.same_for <= 0.0 {
-                self.grid.another_song();
-            }
+        if let Some(look) = &look {
+            self.hear_mind(look);
+            self.hear_arc(look);
         }
+        self.hear_phrase();
+        self.hear_pull();
+    }
+
+    /// The pulse net's word on where the bar is, for the grid's next
+    /// hops: the third of its answers is how near the first beat of a
+    /// bar the music is (1 on it, 0 a beat to either side). It counts
+    /// only while the net takes the music at the grid's own tempo
+    /// (the answers from the fifth on are for forty tempos, sixteen
+    /// to a doubling, from 40 beats a minute up): a net that counts
+    /// half as fast means bars twice as long. And not where the kick
+    /// falls on every beat: in the made-up songs of that kind
+    /// (band.rs) the net has the bar a beat off. (Of real songs of
+    /// that kind it tells the bar as well as of others, so on more
+    /// such music measured this may go.)
+    fn hear_pulse(&mut self, look: &Look) {
+        let Some(pulse) = &mut self.pulse else {
+            return;
+        };
+        let out = pulse.hear(look);
+        let likeliest = grid::Said::likeliest(out);
+        let apart = (40.0 * 2f32.powf(likeliest as f32 / 16.0) / self.grid.tempo.max(1.0))
+            .log2()
+            .abs();
+        let taught = self.feel.kind(self.grid.lock) != super::feel::Kind::FourOnTheFloor;
+        self.first = if apart < PULSE_AGREES && taught {
+            out[2].clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        // Its word on the beat itself: how fast, where it falls, and
+        // how sure of each (`grid::Said::of`).
+        self.said = grid::Said::of(out);
+        self.said_for = 0.0;
+    }
+
+    /// The harmony net's word on the chord and the key, for the chords'
+    /// next hops. Of its answers, 25 are for the chord and 25 for the
+    /// key: each of the 24, and none at all. (`music`: whether music is
+    /// arriving, rather than nothing or a silence.)
+    fn hear_chords(&mut self, look: &Look, _music: bool) {
+        let Some(net) = &mut self.chord_net else {
+            return;
+        };
+        let out = net.hear(look);
+        self.chord_answer.clear();
+        self.chord_answer.extend_from_slice(out);
+        let likely = |of: &[f32]| -> [f32; 24] {
+            let most = of.iter().cloned().fold(f32::MIN, f32::max);
+            let all: f32 = of.iter().map(|x| (x - most).exp()).sum();
+            std::array::from_fn(|i| (of[i] - most).exp() / all)
+        };
+        self.chords.advise(&likely(&out[25..50]), &likely(&out[50..75]));
+    }
+
+    /// The form net's word on the song's parts, for the form's next hop.
+    fn hear_form(&mut self, look: &Look) {
+        if let Some(net) = &mut self.form_net {
+            self.form_said = Some(super::form::Said::of(net.hear(look)));
+        }
+    }
+
+    /// The who net's word on whether somebody sings. (In silence,
+    /// nobody. The kinds of instrument are still the mind's to say:
+    /// on real songs the who net tells the drums and the bass no
+    /// better, and on rendered ones worse.)
+    fn hear_who(&mut self, look: &Look) {
+        if let Some(net) = &mut self.who {
+            let sounds = (look[..looks::BANDS].iter().sum::<f32>() > SOUND) as u32 as f32;
+            let (voice, kinds) = super::who::heard(net.hear(look));
+            self.singing += PLAYING * (sounds * voice - self.singing);
+            self.who_kinds = kinds;
+        }
+    }
+
+    /// The mind's word on the song (where this analyzer has one): who
+    /// plays, and whether another song has begun, which the grid is told
+    /// where the mind is asked (`songs_by_ear`) and the tell is allowed.
+    fn hear_mind(&mut self, look: &Look) {
+        let Some(mind) = &mut self.mind else {
+            return;
+        };
+        // (Through a long silence it is shown nothing, and begins
+        // again at the first sound after it.)
+        let was = self.hushed;
+        self.hushed = if look[..looks::BANDS].iter().sum::<f32>() > SOUND {
+            0.0
+        } else {
+            (was + 1.0 / looks::A_SECOND as f32).min(FORGET)
+        };
+        if self.hushed >= FORGET && was < FORGET {
+            mind.begin_again();
+        }
+        let another = self.hushed < FORGET && mind.see(look);
+        for (shown, sure) in self.playing.iter_mut().zip(mind.playing()) {
+            *shown += PLAYING * (sure - *shown);
+        }
+        if another && self.by_ear && self.same_for <= 0.0 && self.tell_allowed() {
+            self.grid.another_song();
+        }
+        self.hear_roles(look);
     }
 
     /// Show the picture what has been heard: the spectrum, the waveform and
