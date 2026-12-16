@@ -12,8 +12,8 @@
 //! soon it said one would. That is told bar line by bar line, and where a
 //! part is as likely to begin as not, a word too weak for the form to tell
 //! of a change counts too. A song begins a line with its first bar, where it
-//! is known when it began; and while the grid does not hold the beat, the
-//! odds fall toward even.
+//! is known when it began; and while the grid does not hold the beat, or
+//! where it moves its bars, the odds fall toward even.
 //!
 //! All of that is worked out again at each bar from the song's first: from
 //! when each beat the grid counted fell, laid in bars as the grid has the
@@ -22,6 +22,11 @@
 //! before are laid anew, and what was heard at them goes on counting. A
 //! count that slips by a beat costs the place nothing but what the odds lose
 //! where a part began between two of the bars as laid now.
+//!
+//! How sure of the lines it says it is (`Phrase::best`) is how often the
+//! place it tells is right, the grid's own bars counted in: where they are
+//! not the music's, so is no line of them, and the looser the grid holds the
+//! beat the likelier that is.
 //!
 //! How likely each thing is was fitted once, on songs none of the nets heard
 //! here were taught on (`FITTED`).
@@ -113,6 +118,9 @@ pub const SURE: f32 = 0.6;
 
 /// The seconds to the next line where that is not known.
 pub const NOT_KNOWN: f32 = 10.0;
+
+/// What is shown where nothing is known (`Phrase::shown`).
+const NOTHING: [f32; 4] = [0.0, 0.0, 0.0, NOT_KNOWN];
 
 /// The follower's settings.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -284,7 +292,7 @@ impl Phrase {
             words: 0,
             lines: Vec::new(),
             place: 0,
-            shown: [0.0, 0.0, 0.0, NOT_KNOWN],
+            shown: NOTHING,
             phrases: 0.0,
         }
     }
@@ -515,8 +523,8 @@ impl Phrase {
             if !line.held {
                 even += set.fade;
             }
-            let since = before.map_or(f64::INFINITY, |line| line.at);
-            if self.moves.iter().any(|at| since < *at && *at <= line.at) {
+            let moves_by = |at: f64| self.moves.partition_point(|moved| *moved <= at);
+            if before.is_some_and(|before| moves_by(before.at) < moves_by(line.at)) {
                 even += set.jolt;
             }
             self.lines[i].odds = odds.map(|o| (1.0 - even) * o / all + even / PLACES as f64);
@@ -543,12 +551,22 @@ impl Phrase {
         (place, sure(fours[m], 0.25), sure(odds[place], 0.125))
     }
 
+    /// Whether it has anything to say: bars to count, or lines counted.
+    pub fn counts(&self) -> bool {
+        !self.lines.is_empty() || self.phrases > 0.0
+    }
+
     /// What is shown at a frame (`shown`): the bar under way with `gone` of
     /// it gone, `ahead` bars on from the one the lines were last worked out
     /// for (the picture's count may have gone over a line the grid's own has
     /// yet to); less sure where the picture's bars are `other` than the
-    /// grid's own; a bar `seconds` long.
+    /// grid's own; a bar `seconds` long. Nothing, where there are no bars to
+    /// count.
     pub fn show(&mut self, gone: f32, ahead: i64, other: bool, seconds: f32) {
+        if self.lines.is_empty() {
+            self.shown = NOTHING;
+            return;
+        }
         let (place, mut sure4, mut sure8) = self.best();
         if other {
             (sure4, sure8) = (sure4.min(OTHER), sure8.min(OTHER));
@@ -809,6 +827,8 @@ mod tests {
             phrase.hear(&silent, 0.005);
         }
         assert_eq!(phrase.odds(), EVEN);
+        phrase.show(0.5, 0, false, 2.0);
+        assert!(phrase.shown == NOTHING && !phrase.counts());
         PLAIN.heard(&mut phrase, 30.1);
         assert!(phrase.best().1 < 0.5 && phrase.lines.len() == 3);
     }

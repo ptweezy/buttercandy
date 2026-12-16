@@ -198,13 +198,18 @@ impl Sense {
 
     /// The bar's place in its line of four and eight, the kind of part,
     /// how long it has played and which it is (phrase.rs, form.rs): each
-    /// once it has been measured to be worth showing (`phrase::known`).
+    /// once it has been measured to be worth showing (`phrase::known`), and
+    /// there is something to say of it.
     fn gather_phrase(&mut self, a: &Analysis) {
         for &bit in super::phrase::known() {
             match bit {
-                Sense::PHRASE => (self.phrase, self.part[3]) = (a.phrase.shown, a.phrase.phrases),
-                Sense::KIND => (self.part[0], self.part[1]) = (a.form.kind as f32, a.form.kind_sure),
-                Sense::PART_FOR => (self.part[2], self.part_no) = (a.form.part_for, a.form.part),
+                Sense::PHRASE if a.phrase.counts() => (self.phrase, self.part[3]) = (a.phrase.shown, a.phrase.phrases),
+                Sense::KIND if a.form.kind_sure > 0.0 => {
+                    (self.part[0], self.part[1]) = (a.form.kind as f32, a.form.kind_sure)
+                }
+                Sense::PART_FOR if a.form.part_for > 0.0 => {
+                    (self.part[2], self.part_no) = (a.form.part_for, a.form.part)
+                }
                 _ => continue,
             }
             self.knows |= bit;
