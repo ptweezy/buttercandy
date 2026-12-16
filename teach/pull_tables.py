@@ -12,17 +12,20 @@ src/audio/pull_tables.rs:
   keys apart. A song's own changes so far weigh against it, ALPHA times as
   much as one change of the song's own (chosen here on songs not counted).
 
-  python teach/pull_tables.py --teach ~/buttercandy-teach --out src/audio/pull_tables.rs
+  python teach/pull_tables.py --teach ~/buttercandy-teach --hold-out hold-out.tsv
 
 The chords are BTC's (mark_chords.py: one of 24 chords or none, 108
 frames to ten seconds), the beats and bars Beat This!'s (mark_beats.py).
 The songs are the Free Music Archive's that teach the other nets
 (taught-fma.txt, less its seven interviews, which are talk) and the private
-collection's, less those the mind is checked on (held.txt), and less any
-song that a list given with `--leave-out` names. Every tenth of each, in
-order of name, is kept back as lessons.halves keeps songs back, and not
-counted: ALPHA is chosen on the Free Music Archive's tenth, and both tables
-are checked on it. The old 78s, the marches and Musopen's recordings
+collection's (taught.txt), less those the mind is checked on (held.txt) and
+less those that must not teach: `--hold-out` names a list of them, a song in
+each line's first column (the Free Music Archive's by number), and may be
+given more than once. A song on no list of what was taught is left out, and
+a list that is missing, or names a song there is none of, stops the count.
+Every tenth of each, in order of name, is kept back as lessons.halves keeps
+songs back, and not counted: ALPHA is chosen on the Free Music Archive's
+tenth, and both tables are checked on it. The old 78s, the marches and Musopen's recordings
 are left out: their harmony is not the app's usual music.
 
 A chord counts as the app will count it (pull.rs). Where no chord is heard,
@@ -47,6 +50,7 @@ from __future__ import annotations
 import argparse
 import math
 import os
+import unicodedata
 from concurrent.futures import ProcessPoolExecutor
 
 import numpy as np
@@ -69,8 +73,6 @@ ALPHAS = (1.0, 2.0, 5.0)
 SMOOTH = 0.5
 # The Free Music Archive's interviews in its list: talk, not music.
 TALK = {"003350", "003865", "003940", "003960", "003983", "003990", "004154"}
-# Folders of BTC's marks that are not of the private collection.
-OTHER_SETS = {"fma", "78s", "musopen", "musopen-dvd", "marine-band"}
 
 
 def chords_of(path: str) -> np.ndarray:
@@ -222,60 +224,57 @@ def song(job: tuple[str, str, str]) -> dict | None:
     }
 
 
-def named_in(lists: list[str]) -> tuple[set[str], set[str]]:
-    """The songs that lists name to be left out, in each line's first column:
-    the Free Music Archive's by number, and others as held.txt names them."""
-    numbers, names = set(), set()
-    for path in lists:
-        with open(os.path.expanduser(path)) as f:
-            for line in f:
-                name = line.split("\t")[0].strip()
-                if name.isdigit():
-                    numbers.add(f"{int(name):06d}")
-                elif name and name != "id":
-                    names.add(name)
-    return numbers, names
+def named_in(path: str) -> list[str]:
+    """What a list of songs names, in each line's first column. A list that
+    is missing or names nothing stops the count: what it would have left out
+    would be counted."""
+    with open(os.path.expanduser(path)) as f:
+        names = [line.split("\t")[0].strip() for line in f]
+    names = [plain(name) for name in names if name and name != "id"]
+    if not names:
+        raise SystemExit(f"names no song: {path}")
+    return names
+
+
+def plain(name: str) -> str:
+    """A song's name in one spelling: an accented letter can be written as
+    one character or as two."""
+    return unicodedata.normalize("NFC", name)
 
 
 def jobs_of(marks: str, teach: str, lists: list[str]) -> tuple[list, list, list]:
     """The songs counted, the Free Music Archive's tenth kept back, and the
-    private collection's tenth kept back: (name, chords, beats) each. The
-    songs `lists` name are in none of them."""
-    numbers, names = named_in(lists)
+    private collection's tenth kept back: (name, chords, beats) each. Only
+    songs on the lists of what was taught are, and none that held.txt or
+    `lists` name."""
     chords_root, beats_root = os.path.join(marks, "chords"), os.path.join(marks, "beats")
 
     def job(rel: str) -> tuple[str, str, str] | None:
         c, b = os.path.join(chords_root, rel + ".npy"), os.path.join(beats_root, rel + ".beats")
         return (rel, c, b) if os.path.exists(c) and os.path.exists(b) else None
 
+    taught = [line.rstrip("\n") for line in open(os.path.join(teach, "taught.txt"))]
+    out = set(named_in(os.path.join(teach, "held.txt")))
+    known = {plain(rel) for rel in taught}
+    numbers = set()
+    for name in (name for path in lists for name in named_in(path)):
+        if name.isdigit():
+            numbers.add(f"{int(name):06d}")
+        elif name in known:
+            out.add(name)
+        else:
+            # (Left alone, the song that is meant would be counted.)
+            raise SystemExit(f"neither a number nor a song of the private collection: {name}")
+
     # The Free Music Archive's songs that teach the other nets, by number.
     ids = set()
     with open(os.path.join(teach, "taught-fma.txt")) as f:
         for line in f:
-            base = os.path.basename(line.strip())
-            if base.endswith(".mp3.flac") and base[:6] not in TALK and base[:6] not in numbers:
-                ids.add(base[:6])
+            number, _, rest = os.path.basename(line.strip()).partition(".")
+            if rest == "mp3.flac" and number.isdigit() and number not in TALK and number not in numbers:
+                ids.add(number)
     fma = [j for j in (job(f"fma/{i[:3]}/{i}.mp3") for i in sorted(ids)) if j]
-    # The private collection, less the songs the mind is checked on.
-    with open(os.path.join(teach, "held.txt")) as f:
-        held = {line.strip() for line in f if line.strip()}
-    for name in names:
-        # (A name that is no song's would leave that song in.)
-        if not os.path.exists(os.path.join(chords_root, name + ".npy")):
-            raise SystemExit(f"not a song with chords marked: {name}")
-    held |= names
-    private = []
-    for folder, dirs, files in os.walk(chords_root):
-        rel_dir = os.path.relpath(folder, chords_root)
-        if rel_dir == ".":
-            dirs[:] = sorted(d for d in dirs if d not in OTHER_SETS and not d.startswith("_"))
-            continue
-        for file in files:
-            if file.endswith(".npy"):
-                rel = os.path.join(rel_dir, file[: -len(".npy")])
-                if rel not in held and (j := job(rel)):
-                    private.append(j)
-    private.sort()
+    private = [j for j in (job(rel) for rel in sorted(taught) if rel and plain(rel) not in out) if j]
 
     # Every tenth kept back, as lessons.halves keeps them.
     def kept(all_of: list) -> list:
@@ -382,13 +381,13 @@ def main() -> None:
     here = os.path.dirname(os.path.abspath(__file__))
     ap.add_argument("--out", default=os.path.join(here, "..", "src", "audio", "pull_tables.rs"))
     ap.add_argument(
-        "--leave-out", action="append", default=[], help="a list of songs not to count (named in the first column)"
+        "--hold-out", action="append", required=True, help="a list of songs that must not teach (see above)"
     )
     ap.add_argument("--limit", type=int, default=None, help="only the first so many songs of each list (to try it)")
     ap.add_argument("--workers", type=int, default=8)
     args = ap.parse_args()
     teach = os.path.expanduser(args.teach)
-    counted_jobs, kept_jobs, private_kept = jobs_of(os.path.join(teach, "marks"), teach, args.leave_out)
+    counted_jobs, kept_jobs, private_kept = jobs_of(os.path.join(teach, "marks"), teach, args.hold_out)
     if args.limit:
         counted_jobs, kept_jobs = counted_jobs[: args.limit], kept_jobs[: args.limit]
     with ProcessPoolExecutor(args.workers) as pool:

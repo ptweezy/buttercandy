@@ -279,11 +279,12 @@ how likely the chord is to change on the coming beat, and which chord is
 likely to come next in the key. `pull_tables.py` counts them from BTC's
 chords and Beat This!'s beats of the Free Music Archive's songs and the
 private collection's (less those held back) and writes
-`src/audio/pull_tables.rs`; it says at its top how a change is counted. Songs
-named in a list given with `--leave-out` are not counted.
+`src/audio/pull_tables.rs`; it says at its top how a change is counted. The
+songs that must not teach are named in a list (`--hold-out`), without which
+it does not run.
 
 ```bash
-python teach/pull_tables.py --teach ~/buttercandy-teach
+python teach/pull_tables.py --teach ~/buttercandy-teach --hold-out hold-out.tsv
 ```
 
 ## How the drum net is taught
