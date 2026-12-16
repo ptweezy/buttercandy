@@ -9,9 +9,10 @@
 //!   `BUTTERCANDY_FROM` names a folder of folders of recordings, one for
 //!   each kind.
 //! - `write_drum_hearing`: every hop of the drum recordings as the drums'
-//!   ears had it (`Noted`, drums.rs), written to `BUTTERCANDY_TO`.
+//!   ears had it (`Noted`, drums.rs), written to `BUTTERCANDY_TO`; and
+//!   `write_hops`, the same of any folder of recordings.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::super::analysis::Analysis;
 use super::super::band::{self, RATE};
@@ -24,13 +25,14 @@ use super::super::{capture, player, scores, teach, train};
 const HEARD: usize = 60;
 
 /// Plays stereo music at `RATE` to an analyzer as the app would hear it
-/// through the condition `BUTTERCANDY_CAPTURE` names, as reactive as the
-/// app is set to begin with, and returns what was noted of every hop.
+/// through the condition `BUTTERCANDY_CAPTURE` names (`draw` draws one for
+/// it, for teaching pieces only), as reactive as the app is set to begin
+/// with, and returns what was noted of every hop.
 fn noted(audio: &[f32]) -> Vec<Noted> {
     NOTED.set(Some(Vec::new()));
     let mut a = Analysis::new();
     a.reactivity = 0.5;
-    if let Some(c) = capture::from_env() {
+    if let Some(c) = capture::for_teaching(audio) {
         capture::hand_over(&c, audio, RATE, &mut a, 60.0, |_, _| {});
     } else {
         let tap = Tap::new();
@@ -104,12 +106,45 @@ fn numbers(hop: &Noted) -> Vec<f32> {
     out
 }
 
-/// Writes every hop of the drum recordings (`BUTTERCANDY_SETS`,
-/// `BUTTERCANDY_PLACES`) as they are heard through `BUTTERCANDY_CAPTURE`, to
-/// `BUTTERCANDY_TO`: `<set>/<name>.hops` (`bchops01`, how many numbers a
-/// hop has and how many hops there are, 32 bits each, then the numbers),
-/// and `<set>/<name>.hits`, a line for each marked hit (when, which drum,
-/// how hard; `other` for a tom or a crash).
+/// What is written of a piece's hops: `bchops01`, how many numbers a hop has
+/// and how many hops there are (32 bits each), then the numbers.
+fn written(hops: &[Noted]) -> Vec<u8> {
+    let rows: Vec<Vec<f32>> = hops.iter().map(numbers).collect();
+    let mut bytes = b"bchops01".to_vec();
+    bytes.extend((rows.first().map_or(0, Vec::len) as u32).to_le_bytes());
+    bytes.extend((rows.len() as u32).to_le_bytes());
+    bytes.extend(rows.iter().flatten().flat_map(|n| n.to_le_bytes()));
+    bytes
+}
+
+/// Writes `bytes` to `path`, and the folders it lies in.
+fn put(path: &Path, bytes: &[u8]) {
+    let done = std::fs::create_dir_all(path.parent().expect("a folder")).and_then(|()| std::fs::write(path, bytes));
+    done.unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+}
+
+/// Writes every hop of the sound files under `BUTTERCANDY_FROM`, as they
+/// are heard through `BUTTERCANDY_CAPTURE`, to the same place under
+/// `BUTTERCANDY_TO` with `.hops` after their names: of pieces that may
+/// teach, to fit on what is then only checked on the drum recordings.
+#[test]
+#[ignore = "writes what there is to tell the drums by; needs BUTTERCANDY_FROM and BUTTERCANDY_TO"]
+fn write_hops() {
+    let (from, to) = (folder("BUTTERCANDY_FROM"), folder("BUTTERCANDY_TO"));
+    let pieces = teach::sounds_in(&from);
+    let hops = each(&pieces, |piece| {
+        let audio = player::decode(&from.join(piece), RATE).unwrap_or_else(|e| panic!("{}: {e}", piece.display()));
+        let hops = noted(&audio);
+        put(&to.join(format!("{}.hops", piece.display())), &written(&hops));
+        hops.len()
+    });
+    println!("{} recordings, {} hops", pieces.len(), hops.iter().sum::<usize>());
+}
+
+/// The same of the drum recordings (`BUTTERCANDY_SETS`,
+/// `BUTTERCANDY_PLACES`), to `<set>/<name>.hops`; and `<set>/<name>.hits`,
+/// a line for each marked hit (when, which drum, how hard; `other` for a tom
+/// or a crash).
 #[test]
 #[ignore = "writes what there is to tell the drums by; needs the recordings and BUTTERCANDY_TO"]
 fn write_drum_hearing() {
@@ -119,22 +154,11 @@ fn write_drum_hearing() {
         if !only.is_empty() && !only.split(',').any(|o| o == set) {
             continue;
         }
-        let dir = to.join(set);
-        std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
         let pieces = real::wanted(set);
         let hops = each(&pieces, |piece| {
             let track = piece.track().unwrap_or_else(|e| panic!("{}: {e}", piece.name));
             let hops = noted(&track.audio);
-            let rows: Vec<Vec<f32>> = hops.iter().map(numbers).collect();
-            let mut bytes = b"bchops01".to_vec();
-            bytes.extend((rows.first().map_or(0, Vec::len) as u32).to_le_bytes());
-            bytes.extend((rows.len() as u32).to_le_bytes());
-            bytes.extend(rows.iter().flatten().flat_map(|n| n.to_le_bytes()));
-            let write = |ending: &str, bytes: &[u8]| {
-                let path = dir.join(format!("{}.{ending}", piece.name));
-                std::fs::write(&path, bytes).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-            };
-            write("hops", &bytes);
+            put(&to.join(set).join(format!("{}.hops", piece.name)), &written(&hops));
             let t = &track.truth;
             let voices = [("kick", &t.kicks), ("snare", &t.snares), ("hat", &t.hats)];
             let mut hits: Vec<(f64, &str, f32)> = voices
@@ -147,8 +171,8 @@ fn write_drum_hearing() {
                 .iter()
                 .map(|(at, voice, hard)| format!("{at:.4}\t{voice}\t{hard}\n"))
                 .collect();
-            write("hits", lines.as_bytes());
-            rows.len()
+            put(&to.join(set).join(format!("{}.hits", piece.name)), lines.as_bytes());
+            hops.len()
         });
         println!(
             "{set}: {} recordings, {} hops",
