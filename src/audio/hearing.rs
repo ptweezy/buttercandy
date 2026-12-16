@@ -10,12 +10,13 @@
 //! for a silence (`Analysis::hear_room`): the picture comes to rest,
 //! nothing is struck, and what comes after it is heard afresh.
 //!
-//! The room is told by what it is not. For a whole second no tone stands
-//! out of the sound, and it stays as it is: no part of the spectrum comes
-//! or goes by itself, however much all of it is turned up or down. Music
-//! that held to that for a second would have neither a note nor a beat in
-//! it. (So there is no telling it from steady noise in a song: the wind
-//! before it begins, or a cymbal left to ring.)
+//! The room is told by what it is not. No tone stands out of the sound, and
+//! it stays as it is: no part of the spectrum comes or goes by itself,
+//! however much all of it is turned up or down. Music that held to that
+//! would have neither a note nor a beat in it. Half a second of it is
+//! enough far under the music, two seconds where it comes nearer. (So
+//! there is no telling it from steady noise in a song that is as faint: the
+//! wind it ends in.)
 
 use super::Source;
 use super::analysis::Analysis;
@@ -23,22 +24,29 @@ use super::grid::BANDS;
 use std::collections::VecDeque;
 
 /// The sound is weighed a block at a time, so many hops long (a tenth of a
-/// second), and so many blocks together: a second.
+/// second); and so many blocks, a second, say how loud the music is.
 const BLOCK: usize = 20;
-const BLOCKS: usize = 10;
+const SECOND: usize = 10;
+/// The room is told by so many of the last blocks, if the quietest of them
+/// is so many decibels under the loudest second of music lately: the first
+/// of these that all else holds for. (The quietest, as a microphone turns
+/// itself up meanwhile: where the music has just stopped, the room is still
+/// as far under it as it will be. What has faded away into the room is
+/// heard turned up all the way.) Where there was no music yet, by the last.
+const TOLD_BY: [(usize, f32); 3] = [(5, 18.0), (10, 18.0), (20, 15.0)];
+const BLOCKS: usize = TOLD_BY[2].0;
 /// Where a tone is looked for, Hz. (Not below: there the mains hum, and
 /// most that turns or blows does too.)
 const TONES: (f32, f32) = (350.0, 8000.0);
 /// A bin is held against the middle one of itself and so many on either
 /// side: the steady noise about it.
 const BESIDE: usize = 12;
-/// How far over that, in decibels, a tone stands out; and how far once
-/// nothing but the room is heard. (Of a second of steady noise the highest
-/// of all the bins stands some three decibels over, or six where the window
-/// is as long as a slow device makes it; of music, at least eight.)
+/// How far over that, in decibels, a tone stands out. (Of a second of steady
+/// noise the highest of all the bins stands some three decibels over, or
+/// six where the window is as long as a slow device makes it; of music, at
+/// least eight.)
 const TONE: f32 = 7.0;
-const TONE_AGAIN: f32 = 9.0;
-/// How far from its mean over the second each of the grid's bands may be
+/// How far from its mean over those blocks each of the grid's bands may be
 /// in any block of a steady sound, in decibels, with what they all do
 /// together taken out: about half as much again as steady noise ever is.
 /// (The narrower the band, the more noise wavers in it.)
@@ -48,9 +56,6 @@ const STEADY: [f32; 5] = [6.0, 4.0, 3.0, 3.0, 2.5];
 /// within two seconds), and no faster than noise wavers.
 const CLIMBS: f32 = 3.5;
 const FALLS: f32 = 1.5;
-/// How far under the loudest music lately the room must be to be told, in
-/// decibels.
-const UNDER: f32 = 6.0;
 /// For how many seconds a microphone may go on turning the room up, until
 /// it is as loud as the music was. What swells by so many decibels after
 /// that, and comes so near the music's level, is something else.
@@ -128,12 +133,13 @@ pub struct Hearing {
     /// (none where what sounds comes through none).
     through: Option<f32>,
     /// The block under way, as sums, how many hops of it have been heard,
-    /// and whether it has a click in it; and the last blocks, oldest first.
+    /// and whether it has a click in it; and the last blocks, oldest first
+    /// (while the room alone is heard, no older than that).
     sum: Block,
     hops: usize,
     clicked: bool,
     blocks: VecDeque<Block>,
-    /// The spectrum of all of them, and its bins about the one being
+    /// The spectrum of some of them, and its bins about the one being
     /// weighed in order of loudness (kept for their room).
     spectrum: Vec<f32>,
     sorted: Vec<f32>,
@@ -141,7 +147,7 @@ pub struct Hearing {
     /// where there was none).
     music: f32,
     /// Whether the room alone is heard, and for how long it has been, from
-    /// the beginning of the second it was told by; and in how many hops
+    /// the beginning of the blocks it was told by; and in how many hops
     /// more than not something else has sounded (it may yet be a click).
     alone: bool,
     alone_for: f32,
@@ -258,7 +264,7 @@ impl Hearing {
         (self.hops, self.clicked) = (0, false);
     }
 
-    /// A block has ended: what the last second of the sound is.
+    /// A block has ended: what the last of them were.
     fn weigh(&mut self, pace: f32) {
         // (A click says nothing of the room it came in.)
         if self.alone && self.clicked {
@@ -276,32 +282,58 @@ impl Hearing {
             *sum /= BLOCK as f32;
         }
         self.blocks.push_back(block);
-        if self.blocks.len() < BLOCKS {
-            return;
-        }
-        let tone = self.tone();
-        let level = db(self.blocks.iter().map(|b| b.all).sum::<f32>() / BLOCKS as f32);
-        if tone >= TONE {
-            self.music = level.max(self.music - FORGETS * BLOCK as f32 * pace);
-        }
-        if self.alone {
-            if self.alone_for < SETTLES {
+        // (Of the room, there may be less than a second yet.)
+        let second = self.blocks.len().min(SECOND);
+        if self.alone || second == SECOND {
+            let tone = self.tone(second);
+            let level = db(self.lately(second, |block| block.all));
+            if tone >= TONE && second == SECOND {
+                self.music = level.max(self.music - FORGETS * BLOCK as f32 * pace);
+            }
+            if self.alone && self.alone_for < SETTLES {
                 self.settled = level;
             }
             let swollen = level > self.settled + SWELLS && level > self.music_less(NEAR);
-            self.alone = tone < TONE_AGAIN && !swollen;
-        } else if tone < TONE && level <= self.music_less(UNDER) && self.steady() {
-            (self.alone, self.stirred) = (true, 0);
-            self.alone_for = (BLOCKS * BLOCK) as f32 * pace;
+            if self.alone && (tone >= TONE || swollen) {
+                self.alone = false;
+                return;
+            }
+        }
+        if !self.alone {
+            self.tell(pace);
         }
         if self.alone {
-            let mean = |of: &dyn Fn(&Block) -> f32| {
-                let lately = self.blocks.iter().rev().take(LATELY);
-                lately.map(of).sum::<f32>() / LATELY as f32
-            };
-            self.room = std::array::from_fn(|b| db(mean(&|block| block.bands[b])));
-            self.floor = mean(&|block| block.all);
+            self.room = std::array::from_fn(|b| db(self.lately(LATELY, |block| block.bands[b])));
+            self.floor = self.lately(LATELY, |block| block.all);
         }
+    }
+
+    /// Whether the last blocks are the room alone.
+    fn tell(&mut self, pace: f32) {
+        for (blocks, under) in TOLD_BY {
+            let too_few = self.music.is_infinite() && blocks < BLOCKS;
+            if too_few || self.blocks.len() < blocks {
+                continue;
+            }
+            let quietest = self.last(blocks).map(|block| block.all).fold(f32::INFINITY, f32::min);
+            if db(quietest) <= self.music_less(under) && self.steady(blocks) && self.tone(blocks) < TONE {
+                (self.alone, self.stirred) = (true, 0);
+                self.alone_for = (blocks * BLOCK) as f32 * pace;
+                // (What sounded before them says nothing of the room.)
+                self.blocks.drain(..self.blocks.len() - blocks);
+                return;
+            }
+        }
+    }
+
+    /// The last `n` blocks.
+    fn last(&self, n: usize) -> impl Iterator<Item = &Block> {
+        self.blocks.iter().skip(self.blocks.len().saturating_sub(n))
+    }
+
+    /// The mean of something over the last `n` blocks.
+    fn lately(&self, n: usize, of: impl Fn(&Block) -> f32) -> f32 {
+        self.last(n).map(of).sum::<f32>() / n as f32
     }
 
     /// So many decibels under the loudest music lately (where there was
@@ -314,12 +346,12 @@ impl Hearing {
         }
     }
 
-    /// How far the plainest tone of the last second stands over the sound
-    /// about it, in decibels.
-    fn tone(&mut self) -> f32 {
+    /// How far the plainest tone of the last `n` blocks stands over the
+    /// sound about it, in decibels.
+    fn tone(&mut self, n: usize) -> f32 {
         self.spectrum.clear();
         self.spectrum.resize(self.blocks[0].bins.len(), 0.0);
-        for block in &self.blocks {
+        for block in self.blocks.iter().skip(self.blocks.len().saturating_sub(n)) {
             for (sum, bin) in self.spectrum.iter_mut().zip(&block.bins) {
                 *sum += bin;
             }
@@ -341,11 +373,11 @@ impl Hearing {
         10.0 * most.max(1e-20).log10()
     }
 
-    /// Whether the last second was one steady sound, turned up or down at
-    /// most.
-    fn steady(&self) -> bool {
-        let levels: Vec<[f32; 5]> = self.blocks.iter().map(|block| block.bands.map(db)).collect();
-        let mean: [f32; 5] = std::array::from_fn(|b| levels.iter().map(|l| l[b]).sum::<f32>() / BLOCKS as f32);
+    /// Whether the last `n` blocks were one steady sound, turned up or down
+    /// at most.
+    fn steady(&self, n: usize) -> bool {
+        let levels: Vec<[f32; 5]> = self.last(n).map(|block| block.bands.map(db)).collect();
+        let mean: [f32; 5] = std::array::from_fn(|b| levels.iter().map(|l| l[b]).sum::<f32>() / n as f32);
         let mut was = None;
         levels.iter().all(|level| {
             let off: [f32; 5] = std::array::from_fn(|b| level[b] - mean[b]);
@@ -376,7 +408,7 @@ impl Analysis {
 
     /// Whether nothing sounds in this hop but the room a microphone stands
     /// in. That is as good as a silence, and one that began when the music
-    /// stopped, a second or so before it can be told.
+    /// stopped, half a second or more before it can be told.
     pub(super) fn hear_room(&mut self, bin_hz: f32) -> bool {
         let hearing = &mut self.hearing;
         let through = hearing.rooms.heard_in(self.source).then_some(bin_hz);
@@ -444,15 +476,17 @@ mod tests {
         let stream = [song("pop", 8, 10), nothing(7), song("pop", 18, 5)].concat();
         let caught = caught("living", &stream);
         let (mut most, mut least, mut hits) = (0.0f32, 1.0f32, [0.0f32; 2]);
-        let mut begun = [0; 2];
+        let (mut begun, mut told) = ([0; 2], false);
         let a = hear(&caught, |a, t| match t {
             2.0..10.0 => (most, begun[0]) = (most.max(a.idle), a.grid.begun()),
+            10.0..11.0 => told |= a.hearing.alone,
             11.8..12.2 => hits[0] = struck(a),
             12.2..16.9 => (least, hits[1]) = (least.min(a.idle), struck(a)),
             18.0.. => (most, begun[1]) = (most.max(a.idle), a.grid.begun()),
             _ => {}
         });
         assert!(most < 0.05, "the music was {most} idled through");
+        assert!(told, "the room was not told within a second");
         assert!(least > 0.5, "the pause was heard as something ({least} idle)");
         assert_eq!(hits[0], hits[1], "something was struck in the room");
         assert_eq!(begun[1], begun[0] + 1, "the count did not begin again once");
@@ -500,6 +534,41 @@ mod tests {
             // the room, and nothing played.)
             assert!(a[..HITS] == b[..HITS] && a[SEMIS..] == b[SEMIS..], "look {i}");
         }
+    }
+
+    /// What a song has faded away into is the room too, though the
+    /// microphone has turned it up by then.
+    #[test]
+    fn a_song_fades_away_into_the_room() {
+        let mut fading = song("pop", 8, 12);
+        let (from, to) = (2 * RATE * 6, fading.len());
+        for (i, v) in fading[from..].iter_mut().enumerate() {
+            *v *= 10f32.powf(-3.0 * i as f32 / (to - from) as f32);
+        }
+        let caught = caught("living", &[fading, nothing(5), song("pop", 20, 3)].concat());
+        let (mut most, mut least) = (0.0f32, 1.0f32);
+        hear(&caught, |a, t| match t {
+            2.0..7.0 | 18.0.. => most = most.max(a.idle),
+            15.0..16.9 => least = least.min(a.idle),
+            _ => {}
+        });
+        assert!(most < 0.05, "the music was {most} idled through");
+        assert!(least > 0.5, "the room was heard as something ({least} idle)");
+    }
+
+    /// Steady noise that comes near the music is part of it, such as the
+    /// wind that a song ends in.
+    #[test]
+    fn noise_near_the_music_is_no_room() {
+        let music = song("pop", 8, 8);
+        let rms = |x: &[f32]| (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32).sqrt();
+        let mut rng = band::Rng(5);
+        let mut wind: Vec<f32> = (0..music.len() / 2).flat_map(|_| [rng.noise(); 2]).collect();
+        let under = 0.5 * rms(&music) / rms(&wind);
+        wind.iter_mut().for_each(|v| *v *= under);
+        hear(&caught("living", &[music, wind].concat()), |a, t| {
+            assert!(t < 2.0 || a.idle < 0.1, "{} idle at {t} s", a.idle);
+        });
     }
 
     /// Where the microphone turns the room up until it is as loud as the
