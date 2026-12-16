@@ -971,7 +971,9 @@ fn keep_tellings(set: &str, name: &str, text: &str) {
 /// changes a bar, its place in the bar, the bar's beats, the grid's hold);
 /// `M`, a chord settled in the marks (when, which, the key it stands in, how
 /// unexpected it is, and whether it is new to the song); `h`, a marked move
-/// home (when, how strong). Chords and keys by their number (`index`).
+/// home (when, how strong); `X`, ten times a second, the tension, and that
+/// of the marks where a chord is marked. Chords and keys by their number
+/// (`index`).
 fn told_lines(song: &Song, told: &Pulled, marks: &[(f64, Chord)], expected: &[(f64, bool)]) {
     use std::fmt::Write as _;
     let mut text = told.text.clone();
@@ -987,6 +989,11 @@ fn told_lines(song: &Song, told: &Pulled, marks: &[(f64, Chord)], expected: &[(f
     }
     for (at, weight) in homes(marks, &song.keys) {
         let _ = writeln!(text, "h\t{at:.2}\t{weight:.1}");
+    }
+    let truth = marked_tension(song, told.tension.len());
+    for (i, (tension, marked)) in told.tension.iter().zip(truth).enumerate().skip(9).step_by(10) {
+        let marked = marked.map_or("-".to_string(), |m| format!("{m:.4}"));
+        let _ = writeln!(text, "X\t{:.2}\t{tension:.4}\t{marked}", (i + 1) as f64 * 0.01);
     }
     keep_tellings("pull", &song.name, &text);
 }
