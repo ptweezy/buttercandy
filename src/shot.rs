@@ -1347,6 +1347,72 @@ mod tests {
     }
 
     #[test]
+    fn each_hearing_is_told_what_the_app_is_told() {
+        // Four seconds of the demo as a sound file, its drums playing, in a
+        // take of five.
+        let from = RATE as usize * 2 * 16;
+        let mut demo = vec![0.0f32; from + RATE as usize * 2 * 4];
+        DemoSynth::new(RATE).render(&mut demo);
+        let music = &demo[from..];
+        let (end, three) = (4 * RATE as u64, 3 * RATE as u64);
+        // Where it comes from, whether its songs are told by ear, and
+        // whether one is said to begin with it.
+        for (hear, source, by_ear, said) in [
+            (Hear::Ahead, Source::Demo, false, false),
+            (Hear::Demo, Source::Demo, false, true),
+            (Hear::File, Source::Player, false, true),
+            (Hear::Live, Source::System, true, false),
+            (Hear::Mic, Source::Mic, true, false),
+        ] {
+            let mut a = Analysis::new().mindful();
+            begin(hear, "none", false, &mut a);
+            assert_eq!(a.grid.expects(), said, "{hear:?}");
+            let (mut told, mut coming) = (None, 0);
+            play(
+                hear,
+                60.0,
+                5 * 60,
+                Some(music),
+                &mut Surveys::default(),
+                |t, a, listen| {
+                    assert_eq!(a.said(), (source, by_ear), "{hear:?}");
+                    // How far the music is known ahead: not at all from
+                    // elsewhere, three seconds played here, and of a file no
+                    // further than its end.
+                    let now = listen.played;
+                    let to = match hear {
+                        Hear::Live | Hear::Mic => None,
+                        Hear::Ahead | Hear::Demo => Some(now + three),
+                        Hear::File => Some((now + three).min(end).max(now)),
+                    };
+                    let known = a.ahead.as_ref();
+                    assert_eq!(
+                        known.map(|s| (s.now, s.reach)),
+                        to.map(|to| (now, to)),
+                        "{hear:?} at {t:.3} s"
+                    );
+                    if t < 1.0 {
+                        coming += known.map_or(0, |s| s.hits.iter().filter(|hit| hit.at > now).count());
+                    }
+                    if a.form.songs > 0.0 {
+                        told.get_or_insert(t);
+                    }
+                },
+            );
+            assert_eq!(coming > 0, !by_ear, "{hear:?}: {coming} hits known ahead");
+            // A song said to begin is told with its first sound, one told by
+            // ear a second or two in, and no other is.
+            let when = told.map(|t| if t < 0.5 { "at once" } else { "by ear" });
+            let meant = (said || by_ear).then_some(if said { "at once" } else { "by ear" });
+            assert_eq!(when, meant, "{hear:?}: {told:?}");
+        }
+        // (With the readout drawn, shots have always said that one begins.)
+        let mut a = Analysis::new().mindful();
+        begin(Hear::Ahead, "ear", false, &mut a);
+        assert!(a.grid.expects());
+    }
+
+    #[test]
     fn a_file_is_known_as_far_as_its_survey_has_heard() {
         // The demo's beat: 124 a minute, from its first moment, where the
         // intro's arpeggio and pad play without drums for four bars.
