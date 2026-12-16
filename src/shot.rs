@@ -762,6 +762,16 @@ impl Sensed {
         Ok(Self { rows, only })
     }
 
+    /// Where its rows end, in frames of the music, if a take that has
+    /// played `played` goes on past that: past when another row would have
+    /// been due, going by the last two.
+    fn ended(&self, played: u64) -> Option<u64> {
+        let mut back = self.rows.iter().rev().map(|(at, _)| *at);
+        let last = back.next()?;
+        let before = back.next().unwrap_or(last);
+        (played > last + (last - before)).then_some(last)
+    }
+
     /// What was sensed when `played` frames of the music had played: the
     /// last row's at or before then; nothing before the first.
     fn at(&self, played: u64) -> Sense {
@@ -849,6 +859,8 @@ struct Take {
     /// With `--motion`: how much the picture changed from each frame to the
     /// next, as mean absolute difference on a 0-255 scale.
     motion: Vec<f32>,
+    /// Frames of the music it played (at `RATE`), the skipped ones too.
+    played: u64,
     summary: String,
 }
 
@@ -1067,6 +1079,7 @@ fn take(
         }
         each.note(&stage.analysis, &stage.renderer).map_err(failed)?;
     }
+    let played = each.listen.played;
     if let Some(trace) = each.trace {
         trace.finish().map_err(failed)?;
     }
@@ -1099,6 +1112,7 @@ fn take(
         frames,
         timing,
         motion,
+        played,
         summary,
     })
 }
@@ -1276,8 +1290,20 @@ pub fn run(o: &Opts, path: &str) -> Result<(), String> {
         None if o.motion => {}
         None => println!("  too few frames to time: raise --seconds"),
     }
-    if let Some(only) = shared.sensed.as_ref().and_then(|s| s.only.as_ref()) {
-        println!("  sensed only {}; the rest unknown", only.join(", "));
+    if let Some(sensed) = &shared.sensed {
+        if let Some(only) = &sensed.only {
+            println!("  sensed only {}; the rest unknown", only.join(", "));
+        }
+        // (All of a run's takes play as long.)
+        let played = takes.last().map_or(0, |t| t.played);
+        if let Some(last) = sensed.ended(played) {
+            let seconds = |frames: u64| frames as f64 / RATE as f64;
+            println!(
+                "  warning: what was sensed ends at {:.2} s, and the music at {:.2} s: its last row was held till then",
+                seconds(last),
+                seconds(played)
+            );
+        }
     }
     // How restless the picture is: its typical frame-to-frame change, and
     // how far the biggest jumps (the hits) stand above that.
@@ -1882,6 +1908,23 @@ mod tests {
         // What is not known can be played back as that.
         let unknown = format!("t\t{header}\n0\t{}\n", Sense::UNKNOWN.trace_row());
         assert_eq!(Sensed::read(&unknown).unwrap().at(0), Sense::UNKNOWN);
+    }
+
+    #[test]
+    fn a_trace_that_ends_before_the_take_is_told_of() {
+        let ended = |rows: &str, seconds: f64| {
+            let sensed = Sensed::read(&format!("t\tuArc\n{rows}")).unwrap();
+            let last = sensed.ended((seconds * RATE as f64) as u64);
+            last.map(|frames| frames as f64 / RATE as f64)
+        };
+        // With a row every twentieth of a second, until another is due.
+        let rows = "3.9\t0.5\n3.95\t0.5\n";
+        assert_eq!(ended(rows, 3.0), None);
+        assert_eq!(ended(rows, 3.98), None);
+        assert_eq!(ended(rows, 4.01), Some(3.95));
+        // One row alone is held from its own moment on.
+        assert_eq!(ended("2\t0.5\n", 2.0), None);
+        assert_eq!(ended("2\t0.5\n", 2.1), Some(2.0));
     }
 
     #[test]
