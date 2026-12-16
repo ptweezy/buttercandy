@@ -400,6 +400,9 @@ pub struct Pull {
     followed: Box<Followed>,
     beats: Beats,
     clock: f64,
+    /// When the beats were last told for a song heard through before (by the
+    /// analyzer's clock; none for music heard as it plays).
+    told_at: Option<f64>,
 }
 
 impl Default for Pull {
@@ -422,6 +425,7 @@ impl Default for Pull {
             followed: Box::new(Followed::new()),
             beats: Beats::new(),
             clock: 0.0,
+            told_at: None,
         }
     }
 }
@@ -556,13 +560,18 @@ impl Analysis {
         {
             net.begin_again();
         }
+        let period = if self.grid.tempo > 0.0 {
+            60.0 / self.grid.tempo
+        } else {
+            NO_TEMPO_BEAT
+        };
+        // (Of a song heard through before, the beats are told once a frame of
+        // the picture: the hops until the next count on from there, so that
+        // each beat begins in the same hop at any frame rate.)
+        let since = self.pull.told_at.map_or(0.0, |at| self.time - at);
         let count = Count {
-            beats: self.grid.beats(),
-            period: if self.grid.tempo > 0.0 {
-                60.0 / self.grid.tempo
-            } else {
-                NO_TEMPO_BEAT
-            },
+            beats: self.grid.beats() + since / period as f64,
+            period,
             first: self.grid.first(),
             meter: self.grid.meter(),
             lock: self.grid.lock,
@@ -584,7 +593,9 @@ impl Analysis {
 
     /// A frame of the picture, `dt` seconds long, with what is `known` of
     /// a file heard through before.
-    pub(super) fn follow_pull(&mut self, _known: &Option<Known>, _dt: f32) {}
+    pub(super) fn follow_pull(&mut self, known: &Option<Known>, _dt: f32) {
+        self.pull.told_at = known.is_some().then(|| self.time + self.lead as f64);
+    }
 }
 
 #[cfg(test)]
