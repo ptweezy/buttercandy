@@ -7,10 +7,10 @@ loudest the sound has lately been, five milliseconds after the last one. So
 the power in each band can be had back from it, but for the piece's own
 level, and what a speaker, a room and a microphone do to it can be done to
 that: a curve with the low end gone, what rings on from the walls, a floor of
-noise, a limiter and a gain control. Then the looks are taken anew of what
-comes of it. The ranges are the simulator's own for teaching
-(`Condition::draw` in src/audio/capture.rs); none of the rooms that are
-measured in is among them.
+noise and what a microphone does against it, a limiter and a gain control.
+Then the looks are taken anew of what comes of it. The ranges are the
+simulator's own for teaching (`Condition::draw` in src/audio/capture.rs);
+none of the rooms that are measured in is among them.
 
 It is done on the graphics card, anew for every round of a lesson, where
 hearing the same hours through the simulator and the analyzer would take a
@@ -216,6 +216,19 @@ class Rooms:
             out[:, has] = gains
         return 10.0 ** (torch.from_numpy(out.T).to(level.device) / 10)
 
+    def cleaned(self, power: torch.Tensor) -> torch.Tensor:
+        """What is left of the power [n, bands, looks] once a microphone has
+        taken the steady part of it for noise and lowered it; one draw in
+        four has that."""
+        n = power.shape[0]
+        k = torch.arange(60, device=power.device)
+        smooth = self.rung(power, (0.1 * 0.9**k).expand(n, power.shape[1], -1)) + 1e-12
+        # (The least of the last second and a half is taken for the noise.)
+        least = -torch.nn.functional.max_pool1d(torch.nn.functional.pad(-smooth, (299, 0), value=-1e9), 300, 1)
+        over, most = self.any(n, 1.0, 2.2)[:, None, None], self.any(n, 6.0, 20.0)[:, None, None]
+        left = torch.maximum(1.0 - over * least / smooth, 10.0 ** (-most / 20)).square()
+        return torch.where(self.some(n, 0.25)[:, None, None], left, 1.0)
+
     def new_sound(self, power: torch.Tensor, steady: torch.Tensor, loud: torch.Tensor, clean: tuple, tail: torch.Tensor) -> torch.Tensor:
         """How like noise the new sound is in each of its bands: of a burst
         as it was, spread by the room (`clean`: the looks' own numbers, and
@@ -293,8 +306,9 @@ class Rooms:
         if narrow is not None:
             heard[narrow, NARROW:SHORT] = 0.0
             steady[narrow, NARROW:SHORT] = 0.0
-        gains = self.evened(heard[:, :SHORT].sum(1))[:, None]
-        heard, steady = heard * gains, steady * gains
+        left = self.cleaned(heard)
+        left = left * self.evened((heard * left)[:, :SHORT].sum(1))[:, None]
+        heard, steady = heard * left, steady * left
         like = self.new_sound(heard, steady, self.loud(heard), ((bands[:, :NOISE], new[0]), (bands[:, NOISE:], new[1])), tail)
         if narrow is not None:
             like[narrow, NARROW_NOISE] = 0.0
