@@ -1389,16 +1389,17 @@ impl Grid {
 
     /// Another song has begun a moment ago, with no silence before it:
     /// so says the mind (mind.rs), which hears a change of song in the
-    /// sound itself. It is counted, unless a song was told in the last
-    /// `HEARD` seconds (the same one, told here by the silence before it or
-    /// by its tempo), and the music is heard afresh from about where the
-    /// song began, as after a change of tempo.
-    pub fn another_song(&mut self) {
-        if self.time - self.told_at < HEARD {
+    /// sound itself; or so it said, `waited` seconds ago. It is counted,
+    /// unless a song was told in the `HEARD` seconds before it said so (the
+    /// same one, told here by the silence before it or by its tempo), and
+    /// the music is heard afresh from about where the song began, as after
+    /// a change of tempo.
+    pub fn another_song(&mut self, waited: f32) {
+        if self.time - (waited as f64) - self.told_at < HEARD {
             return;
         }
         self.told_song();
-        self.begin_again(SINCE);
+        self.begin_again(SINCE + (waited * RATE as f32).round() as usize);
         self.lead_anew();
     }
 
