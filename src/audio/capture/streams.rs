@@ -15,9 +15,10 @@
 //!
 //! Talk to measure with and talk to teach with are kept apart (`Who`):
 //! code-made voices by their seeds, and real people by who they are
-//! (`real_talk`).
+//! (`real_talk`). Recordings that are not listed here may be measured with
+//! (`given_talk`), and never teach.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use super::{
@@ -27,6 +28,7 @@ use super::{
 use crate::audio::band::{self, RATE, Rng};
 use crate::audio::changes::{frames, seconds, sounds};
 use crate::audio::player;
+use crate::library;
 
 /// How far the next song is held down while somebody talks over it, dB, and
 /// how long it takes to come back up.
@@ -888,12 +890,14 @@ pub fn lived_through(name: &str, seed: u64) -> Option<Condition> {
 
 // ---- people talking -----------------------------------------------------------------------------
 
-/// A recording of people talking: what it is called, where it is, and how
-/// far into it they talk, seconds (the music of the show comes after).
+/// A recording of people talking: what it is called, where it is, how far
+/// into it they talk, seconds (the music of the show comes after), and
+/// which half of that is meant, where not all of it is.
 pub struct Take {
     pub name: String,
     pub path: PathBuf,
     pub until: f64,
+    pub half: Option<Who>,
 }
 
 /// Where the sets that may teach are (`BUTTERCANDY_TEACH`, or
@@ -925,6 +929,7 @@ fn takes(singers: &[&str], interviews: &[(u32, f64)]) -> [Vec<Take>; 2] {
             name: format!("VocalSet {singer}"),
             path,
             until: f64::INFINITY,
+            half: None,
         }));
     }
     for &(id, until) in interviews {
@@ -934,6 +939,7 @@ fn takes(singers: &[&str], interviews: &[(u32, f64)]) -> [Vec<Take>; 2] {
                 name: format!("FMA {id}"),
                 path,
                 until,
+                half: None,
             });
         }
     }
@@ -973,14 +979,49 @@ pub fn real_talk(who: Who) -> [Vec<Take>; 2] {
     takes(singers, interviews)
 }
 
+/// Talk from outside the lists above, to measure with: every recording in
+/// the folder `BUTTERCANDY_TALK` names, if it names one. Of each, the first
+/// half is the chosen half's and the rest the held one's, so both hear the
+/// same people. None of it may teach, whatever it is.
+pub fn given_talk(who: Who) -> Option<Vec<Take>> {
+    let dir = std::env::var_os("BUTTERCANDY_TALK").filter(|dir| !dir.is_empty())?;
+    Some(talk_in(Path::new(&dir), who))
+}
+
+fn talk_in(dir: &Path, who: Who) -> Vec<Take> {
+    assert!(who != Who::ToTeach, "what BUTTERCANDY_TALK names only measures");
+    let found = std::fs::read_dir(dir).unwrap_or_else(|e| panic!("BUTTERCANDY_TALK={}: {e}", dir.display()));
+    let mut found: Vec<PathBuf> = found.filter_map(|entry| Some(entry.ok()?.path())).collect();
+    found.retain(|path| library::is_audio(path));
+    found.sort();
+    assert!(
+        !found.is_empty(),
+        "BUTTERCANDY_TALK={}: nobody talks there",
+        dir.display()
+    );
+    let takes = found.into_iter().enumerate().map(|(i, path)| Take {
+        name: format!("given talk {}", i + 1),
+        path,
+        until: f64::INFINITY,
+        half: Some(who),
+    });
+    takes.collect()
+}
+
 /// What is said in a recording: one channel, at `RATE`, from its first
-/// sound to its last.
+/// sound to its last (or the half of that which is meant).
 pub fn said_in(take: &Take) -> Vec<f32> {
     let mut audio = player::decode(&take.path, RATE).unwrap_or_else(|e| panic!("{}: {e}", take.path.display()));
     if take.until < seconds(audio.len() / 2) {
         audio.truncate(2 * frames(take.until));
     }
-    let (first, last) = sounds(&audio);
+    let (mut first, mut last) = sounds(&audio);
+    let middle = first + (last - first) / 2;
+    match take.half {
+        None => {}
+        Some(Who::Held) => first = middle,
+        Some(_) => last = middle,
+    }
     audio.as_chunks::<2>().0[first..last]
         .iter()
         .map(|[l, r]| 0.5 * (l + r))
@@ -990,6 +1031,7 @@ pub fn said_in(take: &Take) -> Vec<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audio::teach;
 
     /// A song no other is like anywhere: noise, about 16 dB under full
     /// scale.
@@ -1365,6 +1407,32 @@ mod tests {
         interviews.sort_unstable();
         interviews.dedup();
         assert_eq!((singers.len(), interviews.len()), counts);
+    }
+
+    #[test]
+    fn given_talk_is_halved_and_never_teaches() {
+        let dir = std::env::temp_dir().join(format!("buttercandy-talk-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, long) in [("b.wav", 3.0), ("a.wav", 2.0)] {
+            std::fs::write(dir.join(name), teach::wav_written(&noise(long, long as u32), RATE)).unwrap();
+        }
+        std::fs::write(dir.join("cover.jpg"), "no sound").unwrap();
+        let said = |who| -> Vec<Vec<f32>> { talk_in(&dir, who).iter().map(said_in).collect() };
+        let (chosen, held) = (said(Who::Chosen), said(Who::Held));
+        let whole: Vec<Vec<f32>> = talk_in(&dir, Who::Chosen)
+            .into_iter()
+            .map(|take| said_in(&Take { half: None, ..take }))
+            .collect();
+        let taught = std::panic::catch_unwind(|| talk_in(&dir, Who::ToTeach).len());
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(taught.is_err());
+        assert_eq!(whole.len(), 2);
+        for ((chosen, held), whole) in chosen.iter().zip(&held).zip(&whole) {
+            assert!(chosen.len().abs_diff(held.len()) <= 1);
+            assert_eq!([chosen.as_slice(), held.as_slice()].concat(), *whole);
+        }
+        // (In the order of their names: the short one first.)
+        assert!(whole[0].len() < whole[1].len());
     }
 
     #[test]
