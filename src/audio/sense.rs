@@ -187,7 +187,12 @@ impl Sense {
 
     /// Whether the count is holding, and how sure the bar's first beat is
     /// (grid.rs).
-    fn gather_grid(&mut self, _a: &Analysis) {}
+    fn gather_grid(&mut self, a: &Analysis) {
+        if super::grid::HOLD_KNOWN {
+            self.grid[0] = a.grid.hold;
+            self.knows |= Self::HOLD;
+        }
+    }
 
     /// How sure the tempo's level is, and the odds of each (level.rs).
     fn gather_level(&mut self, _a: &Analysis) {}
@@ -490,7 +495,8 @@ impl Sense {
         rows.join("\t")
     }
 
-    /// Every value, tab-separated, as `trace_header` names them.
+    /// Every value, tab-separated, as `trace_header` names them: each number
+    /// in the fewest digits that say it exactly.
     pub fn trace_row(&self) -> String {
         let mut numbers: Vec<f32> = self.song_zw.to_vec();
         for row in [
@@ -510,23 +516,23 @@ impl Sense {
             numbers.extend(row);
         }
         numbers.extend(self.fall);
-        let mut out: Vec<String> = numbers.iter().map(|x| format!("{x:.4}")).collect();
+        let mut out: Vec<String> = numbers.iter().map(f32::to_string).collect();
         out.extend([
             self.peaks.to_string(),
-            format!("{:.4}", self.song_length),
+            self.song_length.to_string(),
             self.home_n.to_string(),
-            format!("{:.4}", self.chord_belief),
-            format!("{:.4}", self.chords_per_bar),
-            format!("{:.4}", self.key_drift),
-            format!("{:.4}", self.song_for),
+            self.chord_belief.to_string(),
+            self.chords_per_bar.to_string(),
+            self.key_drift.to_string(),
+            self.song_for.to_string(),
             self.came_in.to_string(),
             self.part_no.to_string(),
-            format!("{:.4}", self.floor_db),
-            format!("{:.4}", self.over_db),
-            format!("{:.4}", self.delay_s),
-            format!("{:.4}", self.clipping),
+            self.floor_db.to_string(),
+            self.over_db.to_string(),
+            self.delay_s.to_string(),
+            self.clipping.to_string(),
         ]);
-        out.extend(self.level_odds.iter().map(|x| format!("{x:.4}")));
+        out.extend(self.level_odds.iter().map(f32::to_string));
         out.extend([format!("{:#x}", self.knows), (self.unknowing as u8).to_string()]);
         out.join("\t")
     }

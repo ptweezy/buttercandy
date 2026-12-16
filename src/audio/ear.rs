@@ -400,7 +400,9 @@ impl Ear {
     }
 
     /// The count's hold and the bar's first beat (grid.rs).
-    fn of_grid(&mut self, _a: &Analysis) {}
+    fn of_grid(&mut self, a: &Analysis) {
+        self.hold = a.grid.hold;
+    }
 
     /// The tempo's level (level.rs).
     fn of_level(&mut self, _a: &Analysis) {}

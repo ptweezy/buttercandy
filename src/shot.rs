@@ -11,13 +11,15 @@
 //! writes down what the ear believed as it went.
 
 use std::io::Write;
+use std::ops::Range;
 
 use crate::Opts;
 use crate::audio::Source;
 use crate::audio::ahead::{self, Ahead, Hit};
-use crate::audio::analysis::{Analysis, BINS};
+use crate::audio::analysis::{AGE_CAP, Analysis, BINS};
 use crate::audio::demo::DemoSynth;
 use crate::audio::ear::Ear;
+use crate::audio::form::KINDS;
 use crate::audio::mind::WHO;
 use crate::audio::ring::Tap;
 use crate::audio::sense::Sense;
@@ -95,16 +97,19 @@ pub enum Hear {
     /// known ahead, and the file heard through beside it by the survey,
     /// `--survey-speed` times faster than it plays, which hands the picture
     /// what it has found so far (`player.rs`): the beat once it has found
-    /// it, the kinds of part once it has heard all of the file. The demo
-    /// track is played as a file a whole number of passes of its sections
-    /// long.
+    /// it, the kinds of part once it has heard all of the file. Nothing is
+    /// known past the file's end, and silence is played after it (the app
+    /// goes on to the next file, or to the same one again). The demo track
+    /// is played as a file a whole number of passes of its sections long.
     File,
     /// As the app hears system audio: nothing known ahead, where a song
-    /// begins told by ear, and nothing given at all while the music is
-    /// silent (loopback capture gives nothing while nothing plays).
+    /// begins told by ear, and nothing given at all where whatever plays the
+    /// music would have stopped (loopback capture gives nothing while
+    /// nothing plays): through an exact silence of `STOPPED` seconds or
+    /// more, from its first frame.
     Live,
     /// As the app hears a microphone, which keeps giving sound through a
-    /// silence: as `Live`, with the silence given as it comes.
+    /// silence: as `Live`, with every silence given as it comes.
     Mic,
 }
 
@@ -139,6 +144,12 @@ impl Hear {
         }
     }
 }
+
+/// How long the music is exactly silent, in seconds, where whatever plays it
+/// is taken to have stopped (`Hear::Live`). While it goes on it hands over
+/// the silences in its music as it does the rest, and those are shorter: the
+/// longest inside 220 songs measured was of 1.4 s.
+const STOPPED: f64 = 1.5;
 
 /// How many times faster than it plays the app's survey hears a file
 /// through beside it: about its pace on a fast computer (`survey.rs`).
@@ -175,6 +186,23 @@ fn reach() -> u64 {
     (ahead::REACH * RATE as f64) as u64
 }
 
+/// Where whatever plays `music` (interleaved stereo at `RATE`) would have
+/// stopped, in frames of it: each stretch that is exactly silent for
+/// `STOPPED` seconds or more.
+fn stops(music: &[f32]) -> Vec<Range<u64>> {
+    let least = (STOPPED * RATE as f64) as u64;
+    let (mut stops, mut from) = (Vec::new(), 0);
+    for silence in music.as_chunks::<2>().0.split(|frame| *frame != [0.0; 2]) {
+        let to = from + silence.len() as u64;
+        if to - from >= least {
+            stops.push(from..to);
+        }
+        // (The next begins after the frame that ended this one.)
+        from = to + 1;
+    }
+    stops
+}
+
 /// What a take plays, frame by frame, and how the analyzer is told of it:
 /// as the app tells it each frame (`app.rs`), the music heard, then what is
 /// known of it ahead, then what is known of it from its survey. Every frame
@@ -192,9 +220,13 @@ struct Listen<'a> {
     track: Option<&'a [f32]>,
     /// This frame's music, interleaved stereo.
     audio: Vec<f32>,
-    /// What is known of the music ahead, and how far ahead.
+    /// What is known of the music ahead, and the frame of it past which
+    /// nothing is, however near: a file's end (`Hear::File`).
     hits: Option<Vec<Hit>>,
-    reach: u64,
+    end: u64,
+    /// Where whatever plays the music would have stopped, and nothing comes
+    /// (`Hear::Live`).
+    stops: Vec<Range<u64>>,
     /// What the file's survey has handed the picture by each frame
     /// (`Hear::File`).
     known: Option<&'a [Option<Known>]>,
@@ -228,26 +260,37 @@ impl<'a> Listen<'a> {
         if let Some(voice) = solo {
             synth.voices = std::array::from_fn(|i| i == voice);
         }
-        // The music is played here, so it is known ahead, as in the app: its
-        // score, heard all at once from a second synth playing the same (or
-        // from the sound file, with silence after its end). Not so of music
-        // from elsewhere.
-        let reach = reach();
-        let hits = (!silent && !hear.elsewhere()).then(|| {
-            let mut all = vec![0.0f32; played_by(frames, fps) as usize * 2 + reach as usize * 2];
+        // All the music of the take, and as far on as the app knows it ahead
+        // (of a file, no further than its end): the sound file, with silence
+        // after it, or a second synth playing the same.
+        let end = match track {
+            Some(track) if hear == Hear::File => (track.len() / 2) as u64,
+            _ => u64::MAX,
+        };
+        let music = || {
+            let len = (played_by(frames, fps) + reach()).min(end) as usize * 2;
+            let mut music = vec![0.0f32; len];
             match track {
                 Some(track) => {
-                    let n = track.len().min(all.len());
-                    all[..n].copy_from_slice(&track[..n]);
+                    let n = track.len().min(len);
+                    music[..n].copy_from_slice(&track[..n]);
                 }
                 None => {
                     let mut twin = DemoSynth::new(RATE);
                     twin.voices = synth.voices;
-                    twin.render(&mut all);
+                    twin.render(&mut music);
                 }
             }
-            ahead::score(&all, RATE, a.sensitivity, a.reactivity)
-        });
+            music
+        };
+        // It is played here, so it is known ahead, as in the app: its score,
+        // heard all at once. Not so of music from elsewhere, which stops
+        // coming where its player would have stopped.
+        let hits = (!silent && !hear.elsewhere()).then(|| ahead::score(&music(), RATE, a.sensitivity, a.reactivity));
+        let stops = match hear {
+            Hear::Live if !silent => stops(&music()),
+            _ => Vec::new(),
+        };
         Self {
             hear,
             silent,
@@ -257,7 +300,8 @@ impl<'a> Listen<'a> {
             track,
             audio: Vec::new(),
             hits,
-            reach,
+            end,
+            stops,
             known,
             sensed: None,
             frames: 0,
@@ -279,10 +323,11 @@ impl<'a> Listen<'a> {
                 }
                 None => self.synth.render(&mut self.audio),
             }
-            // (System audio stops coming while the music is silent; a
-            // microphone, and the music the app plays, keep coming.)
-            let stalled = self.hear == Hear::Live && self.audio.iter().all(|s| *s == 0.0);
-            if !stalled {
+            // (System audio stops coming with the first frame wholly past
+            // where its player stopped; a microphone, and the music the app
+            // plays, keep coming.)
+            let (from, to) = (self.played, self.played + n);
+            if !self.stops.iter().any(|stop| stop.start <= from && to <= stop.end) {
                 self.tap.push_interleaved(&self.audio, 2);
             }
         }
@@ -292,7 +337,8 @@ impl<'a> Listen<'a> {
         a.update((!self.silent).then_some(&self.tap), dt);
         if let Some(hits) = &self.hits {
             let now = self.tap.written();
-            a.ahead = Some(Ahead::of(hits, 1, now, now + self.reach, RATE));
+            let to = (now + reach()).min(self.end).max(now);
+            a.ahead = Some(Ahead::of(hits, 1, now, to, RATE));
         }
         // And what is known of it from its survey, which the app tells the
         // analyzer every frame (nothing, but of a file), and with which what
@@ -589,6 +635,53 @@ fn trace_path(path: &str, label: Option<&str>) -> String {
     .into_owned()
 }
 
+/// What the values that are sensed can be, from the least to the most, but
+/// for those that go from 0 to 1 (how sure, how much, how far): as the ear
+/// gives them (sense.rs, and `shaders/preset_header.wgsl` for what each is),
+/// and with them the time of a row.
+const RANGES: [(&str, f32, f32); 29] = [
+    ("t", 0.0, f32::INFINITY),
+    // Rising or falling.
+    ("uArcTrend", -1.0, 1.0),
+    ("uTuneSlope", -1.0, 1.0),
+    // Seconds since, or to come: no more than ten.
+    ("uLiftIn", 0.0, AGE_CAP),
+    ("uEndIn", 0.0, AGE_CAP),
+    ("uPhrase.line_in", 0.0, AGE_CAP),
+    ("uHomeAge", 0.0, AGE_CAP),
+    ("uKeyAge", 0.0, AGE_CAP),
+    ("uLeapAge", 0.0, AGE_CAP),
+    ("uLeadNoteAge", 0.0, AGE_CAP),
+    ("fall_in", 0.0, AGE_CAP),
+    // The bar of eight, up to 8 and never there.
+    ("uPhrase.bar", 0.0, 8.0f32.next_down()),
+    ("uKind", 0.0, (KINDS - 1) as f32),
+    ("uPartFor", 0.0, 600.0),
+    ("uPhrases", 0.0, f32::INFINITY),
+    // The key before, as `Sense::key_before` unpacks it; and the step.
+    ("uKeyWas", -1.0, 23.0),
+    ("uKeyStep", -5.0, 6.0),
+    ("uLeadPitch", 0.0, 127.0),
+    // For drivers and the readout only.
+    ("peaks", 0.0, f32::INFINITY),
+    ("song_length", 0.0, f32::INFINITY),
+    ("home_n", 0.0, f32::INFINITY),
+    ("chords_per_bar", 0.0, f32::INFINITY),
+    ("key_drift", f32::NEG_INFINITY, f32::INFINITY),
+    ("song_for", 0.0, f32::INFINITY),
+    ("came_in", 0.0, f32::INFINITY),
+    ("part_no", 0.0, f32::INFINITY),
+    ("floor_db", f32::NEG_INFINITY, f32::INFINITY),
+    ("over_db", f32::NEG_INFINITY, f32::INFINITY),
+    ("delay_s", 0.0, f32::INFINITY),
+];
+
+/// What the value `name` can be, from the least to the most (`RANGES`).
+fn range(name: &str) -> (f32, f32) {
+    let given = RANGES.iter().find(|(of, ..)| *of == name);
+    given.map_or((0.0, 1.0), |&(_, least, most)| (least, most))
+}
+
 /// What `--sense` takes from a trace written before (`--trace`), or from a
 /// table made up like one.
 pub struct Sensed {
@@ -604,7 +697,8 @@ impl Sensed {
     /// (`t`, in seconds, each row's no earlier than the one before), and
     /// what was sensed (`Sense::trace_header`). The readout's columns and a
     /// driver's are passed over; any other name is refused, for what was
-    /// meant by it would stay unknown.
+    /// meant by it would stay unknown. So is a number the ear would never
+    /// give (`RANGES`), which no preset is made for.
     fn read(text: &str) -> Result<Self, String> {
         let mut lines = text.lines();
         let names: Vec<&str> = lines.next().unwrap_or_default().split('\t').collect();
@@ -616,8 +710,10 @@ impl Sensed {
         let header = Sense::trace_header();
         let sensed: Vec<&str> = header.split('\t').collect();
         // (Those say whose they are, as `ear.tempo` and `refrain.dip` do.)
-        let whose = |name: &str| name.split_once('.').map(|(whose, _)| whose.to_string());
-        let passed = |name: &str| whose(name).is_some_and(|w| sensed.iter().all(|s| whose(s).as_ref() != Some(&w)));
+        let passed = |name: &str| {
+            let whose = name.split_once('.').map(|(whose, _)| whose);
+            whose.is_some_and(|whose| whose == "ear" || PRESETS.iter().any(|p| p.id == whose))
+        };
         if let Some(name) = names.iter().find(|n| **n != "t" && !sensed.contains(n) && !passed(n)) {
             return Err(format!("nothing that is sensed is named {name}"));
         }
@@ -631,6 +727,18 @@ impl Sensed {
         let mut rows: Vec<(u64, Sense)> = Vec::new();
         for (n, line) in lines.enumerate() {
             let values: Vec<&str> = line.split('\t').collect();
+            for (name, value) in names.iter().zip(&values).filter(|(name, _)| !passed(name)) {
+                let (least, most) = range(name);
+                let fits = |x: f32| x.is_finite() && least <= x && x <= most;
+                if *name == "knows" {
+                    if bits(value).is_none() {
+                        return Err(format!("row {}: knows is {value}, not bits, as 0x880", n + 2));
+                    }
+                } else if !value.parse().is_ok_and(fits) {
+                    let meant = format!("not a number from {least} to {most}");
+                    return Err(format!("row {}: {name} is {value}, {meant}", n + 2));
+                }
+            }
             let fields: Option<Vec<&str>> = (columns.iter().zip(&unknown))
                 .map(|(column, unknown)| match column {
                     Some(k) => values.get(*k).copied(),
@@ -654,12 +762,27 @@ impl Sensed {
         Ok(Self { rows, only })
     }
 
+    /// Where its rows end, in frames of the music, if a take that has
+    /// played `played` goes on past that: past when another row would have
+    /// been due, going by the last two.
+    fn ended(&self, played: u64) -> Option<u64> {
+        let mut back = self.rows.iter().rev().map(|(at, _)| *at);
+        let last = back.next()?;
+        let before = back.next().unwrap_or(last);
+        (played > last + (last - before)).then_some(last)
+    }
+
     /// What was sensed when `played` frames of the music had played: the
     /// last row's at or before then; nothing before the first.
     fn at(&self, played: u64) -> Sense {
         let rows = self.rows.partition_point(|(at, _)| *at <= played);
         rows.checked_sub(1).map_or(Sense::UNKNOWN, |row| self.rows[row].1)
     }
+}
+
+/// What a trace writes as `knows`: bits in hexadecimal, as `0x880`.
+fn bits(value: &str) -> Option<u64> {
+    u64::from_str_radix(value.strip_prefix("0x")?, 16).ok()
 }
 
 /// What was sensed, from the values of a row of a trace in the order
@@ -697,7 +820,7 @@ fn sense_of(v: &[&str]) -> Option<Sense> {
         delay_s: f(63)?,
         clipping: f(64)?,
         level_odds: four(65)?,
-        knows: u64::from_str_radix(v.get(69)?.strip_prefix("0x")?, 16).ok()?,
+        knows: bits(v.get(69)?)?,
         unknowing: match *v.get(70)? {
             "0" => false,
             "1" => true,
@@ -736,6 +859,8 @@ struct Take {
     /// With `--motion`: how much the picture changed from each frame to the
     /// next, as mean absolute difference on a 0-255 scale.
     motion: Vec<f32>,
+    /// Frames of the music it played (at `RATE`), the skipped ones too.
+    played: u64,
     summary: String,
 }
 
@@ -954,6 +1079,7 @@ fn take(
         }
         each.note(&stage.analysis, &stage.renderer).map_err(failed)?;
     }
+    let played = each.listen.played;
     if let Some(trace) = each.trace {
         trace.finish().map_err(failed)?;
     }
@@ -986,6 +1112,7 @@ fn take(
         frames,
         timing,
         motion,
+        played,
         summary,
     })
 }
@@ -1163,8 +1290,20 @@ pub fn run(o: &Opts, path: &str) -> Result<(), String> {
         None if o.motion => {}
         None => println!("  too few frames to time: raise --seconds"),
     }
-    if let Some(only) = shared.sensed.as_ref().and_then(|s| s.only.as_ref()) {
-        println!("  sensed only {}; the rest unknown", only.join(", "));
+    if let Some(sensed) = &shared.sensed {
+        if let Some(only) = &sensed.only {
+            println!("  sensed only {}; the rest unknown", only.join(", "));
+        }
+        // (All of a run's takes play as long.)
+        let played = takes.last().map_or(0, |t| t.played);
+        if let Some(last) = sensed.ended(played) {
+            let seconds = |frames: u64| frames as f64 / RATE as f64;
+            println!(
+                "  warning: what was sensed ends at {:.2} s, and the music at {:.2} s: its last row was held till then",
+                seconds(last),
+                seconds(played)
+            );
+        }
     }
     // How restless the picture is: its typical frame-to-frame change, and
     // how far the biggest jumps (the hits) stand above that.
@@ -1299,6 +1438,72 @@ mod tests {
             listen.frame(&mut a, 1.0 / fps);
             each(listen.played as f64 / RATE as f64, &a, &listen);
         }
+    }
+
+    #[test]
+    fn each_hearing_is_told_what_the_app_is_told() {
+        // Four seconds of the demo as a sound file, its drums playing, in a
+        // take of five.
+        let from = RATE as usize * 2 * 16;
+        let mut demo = vec![0.0f32; from + RATE as usize * 2 * 4];
+        DemoSynth::new(RATE).render(&mut demo);
+        let music = &demo[from..];
+        let (end, three) = (4 * RATE as u64, 3 * RATE as u64);
+        // Where it comes from, whether its songs are told by ear, and
+        // whether one is said to begin with it.
+        for (hear, source, by_ear, said) in [
+            (Hear::Ahead, Source::Demo, false, false),
+            (Hear::Demo, Source::Demo, false, true),
+            (Hear::File, Source::Player, false, true),
+            (Hear::Live, Source::System, true, false),
+            (Hear::Mic, Source::Mic, true, false),
+        ] {
+            let mut a = Analysis::new().mindful();
+            begin(hear, "none", false, &mut a);
+            assert_eq!(a.grid.expects(), said, "{hear:?}");
+            let (mut told, mut coming) = (None, 0);
+            play(
+                hear,
+                60.0,
+                5 * 60,
+                Some(music),
+                &mut Surveys::default(),
+                |t, a, listen| {
+                    assert_eq!(a.said(), (source, by_ear), "{hear:?}");
+                    // How far the music is known ahead: not at all from
+                    // elsewhere, three seconds played here, and of a file no
+                    // further than its end.
+                    let now = listen.played;
+                    let to = match hear {
+                        Hear::Live | Hear::Mic => None,
+                        Hear::Ahead | Hear::Demo => Some(now + three),
+                        Hear::File => Some((now + three).min(end).max(now)),
+                    };
+                    let known = a.ahead.as_ref();
+                    assert_eq!(
+                        known.map(|s| (s.now, s.reach)),
+                        to.map(|to| (now, to)),
+                        "{hear:?} at {t:.3} s"
+                    );
+                    if t < 1.0 {
+                        coming += known.map_or(0, |s| s.hits.iter().filter(|hit| hit.at > now).count());
+                    }
+                    if a.form.songs > 0.0 {
+                        told.get_or_insert(t);
+                    }
+                },
+            );
+            assert_eq!(coming > 0, !by_ear, "{hear:?}: {coming} hits known ahead");
+            // A song said to begin is told with its first sound, one told by
+            // ear a second or two in, and no other is.
+            let when = told.map(|t| if t < 0.5 { "at once" } else { "by ear" });
+            let meant = (said || by_ear).then_some(if said { "at once" } else { "by ear" });
+            assert_eq!(when, meant, "{hear:?}: {told:?}");
+        }
+        // (With the readout drawn, shots have always said that one begins.)
+        let mut a = Analysis::new().mindful();
+        begin(Hear::Ahead, "ear", false, &mut a);
+        assert!(a.grid.expects());
     }
 
     #[test]
@@ -1476,24 +1681,45 @@ mod tests {
     }
 
     #[test]
-    fn system_audio_stops_coming_in_a_silence() {
-        // Two seconds of the demo, then two of silence, then the demo again.
-        let mut music = vec![0.0f32; RATE as usize * 2 * 6];
+    fn system_audio_stops_coming_where_its_player_would_have_stopped() {
+        // Eight seconds of the demo as a sound file, with two silences made
+        // in it: one no longer than a song's own, and one that is.
+        let at = |seconds: f64| (seconds * RATE as f64) as usize * 2;
+        let mut music = vec![0.0f32; at(8.0)];
         DemoSynth::new(RATE).render(&mut music);
-        music[RATE as usize * 4..RATE as usize * 8].fill(0.0);
-        let mut surveys = Surveys::default();
+        music[at(2.0)..at(3.4)].fill(0.0);
+        music[at(5.005)..at(6.605)].fill(0.0);
+        // The first comes as the music does. Of the second nothing comes,
+        // from the first frame wholly in it (the 302nd) to the last (the
+        // 396th), nor of the silence after the file's end (from the 481st
+        // on), though the take ends half a second into that. Through a
+        // microphone all of it comes.
+        let stopped = |frame: u64| frame.clamp(301, 396) - 301 + frame.max(480) - 480;
         for hear in [Hear::Live, Hear::Mic] {
-            play(hear, 60.0, 6 * 60, Some(&music), &mut surveys, |t, _, listen| {
-                let played = listen.played;
-                // (Nothing comes from the first frame wholly silent to the
-                // last, for system audio.)
-                let silent = match hear {
-                    Hear::Live => played.clamp(2 * RATE as u64, 4 * RATE as u64) - 2 * RATE as u64,
-                    _ => 0,
-                };
-                assert_eq!(listen.tap.written(), played - silent, "{hear:?} at {t:.3} s");
-            });
+            play(
+                hear,
+                60.0,
+                8 * 60 + 30,
+                Some(&music),
+                &mut Surveys::default(),
+                |t, _, listen| {
+                    let frame = listen.frames as u64;
+                    let came = if hear == Hear::Live {
+                        frame - stopped(frame)
+                    } else {
+                        frame
+                    };
+                    assert_eq!(listen.tap.written(), came * 800, "{hear:?} at {t:.3} s");
+                },
+            );
         }
+        // Nor does a voice of the demo stop between its notes: the bass alone
+        // comes all the while, once it has begun.
+        let bass = Listen::new(Hear::Live, false, Some(3), 60.0, 30 * 60, None, None, &Analysis::new());
+        let [before] = &bass.stops[..] else {
+            panic!("{:?}", bass.stops)
+        };
+        assert_eq!(before.start, 0);
     }
 
     #[test]
@@ -1532,10 +1758,16 @@ mod tests {
     }
 
     /// Something sensed of the music at frame `frame`, made up: every value
-    /// unlike the others (in the order a trace writes them) and unlike the
-    /// frame before's, in sixteenths, which a trace writes exactly.
+    /// one that the ear could give, unlike the others (in the order a trace
+    /// writes them) and unlike the frame before's.
     fn made_up(frame: usize) -> Sense {
-        let n = |k: usize| k as f32 + (frame % 16) as f32 / 16.0;
+        let header = Sense::trace_header();
+        let names: Vec<&str> = header.split('\t').collect();
+        let n = |k: usize| {
+            let (least, most) = range(names[k]);
+            let (least, most) = (least.max(-100.0), most.min(100.0));
+            least + (most - least) * (k as f32 + (frame % 16) as f32 / 16.0) / names.len() as f32
+        };
         let four = |k: usize| [n(k), n(k + 1), n(k + 2), n(k + 3)];
         Sense {
             song_zw: [n(0), n(1)],
@@ -1587,7 +1819,9 @@ mod tests {
     #[test]
     fn what_was_sensed_reads_back_as_it_was_written() {
         for unknowing in [false, true] {
+            // (And exactly so, a bar all but over as no bar more.)
             let sense = Sense {
+                phrase: [7.99996, 1.0 / 3.0, 1.0e-7, 9.999_99],
                 unknowing,
                 ..made_up(5)
             };
@@ -1627,16 +1861,70 @@ mod tests {
             ("t\tuArc\tuArc\n0\t0\t1\n", "two columns are named uArc"),
             ("t\tuArc\tuarc\n0\t0\t1\n", "is named uarc"),
             ("t\tuHear.musik\n0\t1\n", "is named uHear.musik"),
+            // (With a point in it as a driver's has, but no preset's.)
+            ("t\tuArc\tuPhase.bar\n0\t0\t1\n", "is named uPhase.bar"),
+            ("t\tuArc\tgrove.wear\n0\t0\t1\n", "is named grove.wear"),
             // (The readout's columns before they were named for it.)
             ("t\ttempo\tsong_for\n0.1\t120\t3\n", "is named tempo"),
             ("t\tuArc\n", "no rows"),
-            ("t\tuArc\n0\t0.5\n1\thigh\n", "row 3: not a row"),
+            ("t\tuArc\n0\t0.5\n1\thigh\n", "row 3: uArc is high, not a number"),
+            ("t\tknows\n0\t880\n", "row 2: knows is 880, not bits"),
+            ("t\tpeaks\n0\t1.5\n", "row 2: not a row"),
             ("t\tuArc\n0\t0.5\n1\n", "row 3: not a row"),
             ("t\tuArc\n1\t0.5\n0.5\t1\n", "row 3: earlier"),
+            (
+                "t\tuArc\n0\t0.5\n1\t37\n",
+                "row 3: uArc is 37, not a number from 0 to 1",
+            ),
+            ("t\tuArc\n-1\t0.5\n", "row 2: t is -1, not"),
+            ("t\tuArc\nNaN\t0.5\n", "row 2: t is NaN, not"),
         ] {
             let error = Sensed::read(text).err().unwrap_or_default();
             assert!(error.contains(why), "{text:?}: {error:?}");
         }
+        // (The readout's and the presets' own are passed over, whatever
+        // they say.)
+        let passed = "t\tear.tempo\tuArc\trefrain.dip\n0\t124\t1\t-7\n";
+        assert_eq!(Sensed::read(passed).unwrap().only.unwrap(), ["uArc"]);
+    }
+
+    #[test]
+    fn what_the_ear_would_never_give_is_refused() {
+        let header = Sense::trace_header();
+        let names: Vec<&str> = header.split('\t').collect();
+        for (name, ..) in RANGES {
+            assert!(name == "t" || names.contains(&name), "nothing is named {name}");
+        }
+        for name in names.iter().filter(|name| !["knows", "unknowing"].contains(name)) {
+            let takes = |x: f32| Sensed::read(&format!("t\t{name}\n0\t{x}\n")).is_ok();
+            let (least, most) = range(name);
+            assert!(takes(least.max(-200.0)) && takes(most.min(200.0)), "{name}");
+            assert!(least.is_infinite() || !takes(least.next_down()), "{name}");
+            assert!(most.is_infinite() || !takes(most.next_up()), "{name}");
+            for x in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert!(!takes(x), "{name}: {x}");
+            }
+        }
+        // What is not known can be played back as that.
+        let unknown = format!("t\t{header}\n0\t{}\n", Sense::UNKNOWN.trace_row());
+        assert_eq!(Sensed::read(&unknown).unwrap().at(0), Sense::UNKNOWN);
+    }
+
+    #[test]
+    fn a_trace_that_ends_before_the_take_is_told_of() {
+        let ended = |rows: &str, seconds: f64| {
+            let sensed = Sensed::read(&format!("t\tuArc\n{rows}")).unwrap();
+            let last = sensed.ended((seconds * RATE as f64) as u64);
+            last.map(|frames| frames as f64 / RATE as f64)
+        };
+        // With a row every twentieth of a second, until another is due.
+        let rows = "3.9\t0.5\n3.95\t0.5\n";
+        assert_eq!(ended(rows, 3.0), None);
+        assert_eq!(ended(rows, 3.98), None);
+        assert_eq!(ended(rows, 4.01), Some(3.95));
+        // One row alone is held from its own moment on.
+        assert_eq!(ended("2\t0.5\n", 2.0), None);
+        assert_eq!(ended("2\t0.5\n", 2.1), Some(2.0));
     }
 
     #[test]

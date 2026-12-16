@@ -45,7 +45,7 @@ use super::Source;
 use super::analysis::{Analysis, PACE};
 use super::band::Rng;
 use super::grid::Told;
-use super::looks::{EARLY, EVERY, FLUX, MEASURES, WIDTH};
+use super::looks::{EARLY, EVERY, FLUX, Looker, MEASURES, WIDTH};
 use super::resample::Resampler;
 use super::ring::Tap;
 
@@ -1075,6 +1075,9 @@ pub fn feed(c: &Captured, a: &mut Analysis, fps: f32, mut each: impl FnMut(&mut 
     let (rate, channels) = (c.rate as f64, c.channels.max(1));
     let (mut kept, mut stands) = ([0; 2], 0.0f64);
     for turn in turns(c, fps) {
+        if let Some(first) = turn.push.first().filter(|_| !a.flowing) {
+            begin_again(a, first.start as f64 / rate, &mut kept);
+        }
         for r in &turn.push {
             tap.push_interleaved(&c.audio[r.start * channels..r.end * channels], channels);
         }
@@ -1085,6 +1088,24 @@ pub fn feed(c: &Captured, a: &mut Analysis, fps: f32, mut each: impl FnMut(&mut 
         // it has shown.)
         stands = stands.max(now);
         each(a, stands);
+    }
+}
+
+/// Where sound comes in after a wait, for the first block of all or for a
+/// player that had stopped: until then the analyzer heard silence by the
+/// picture's clock, for longer than the music is silent. What `a` keeps is
+/// cut back to where the sound starts, `start` seconds into the music, and
+/// the look at hand begins with it (so to the nearest look).
+fn begin_again(a: &mut Analysis, start: f64, kept: &mut [usize; 2]) {
+    let start = (start / PACE + 1e-6) as usize;
+    if let Some(told) = &mut a.told {
+        told.truncate(start);
+        kept[0] = told.len();
+    }
+    if let Some(looks) = &mut a.looks {
+        looks.truncate((start + EVERY / 2) / EVERY);
+        kept[1] = looks.len();
+        a.looker = Looker::new();
     }
 }
 
@@ -3104,7 +3125,7 @@ mod tests {
 
     use super::*;
     use crate::audio::band::{self, RATE};
-    use crate::audio::looks::{HITS, Look};
+    use crate::audio::looks::{BANDS, HITS, Look};
     use crate::audio::{real, teach};
 
     /// The first `seconds` of a band song.
@@ -3178,6 +3199,97 @@ mod tests {
                 looks(&a.looks.take().unwrap()),
                 looks(&teach::looks_of(&audio, RATE)),
                 "{name}: the looks"
+            );
+        }
+    }
+
+    /// How loud each hop and each look was that is kept of a piece.
+    fn loudness(heard: &Captured) -> (Vec<f32>, Vec<f32>) {
+        let mut a = Analysis::new();
+        (a.told, a.looks) = (Some(Vec::new()), Some(Vec::new()));
+        feed(heard, &mut a, 100.0, |_, _| {});
+        let (told, looks) = (a.told.take().unwrap(), a.looks.take().unwrap());
+        (
+            told.iter().map(|hop| hop.level.iter().sum()).collect(),
+            looks.iter().map(|look| look[..BANDS].iter().sum()).collect(),
+        )
+    }
+
+    /// How unlike `a` the loudness `b` is at `at`, moved by some places.
+    fn unlike(a: &[f32], b: &[f32], at: Range<usize>, by: isize) -> f32 {
+        at.map(|i| (a[i] - b.get(i.wrapping_add_signed(by)).copied().unwrap_or(0.0)).abs())
+            .sum()
+    }
+
+    /// How many places late `b` is against `a`.
+    fn late(a: &[f32], b: &[f32], at: Range<usize>) -> isize {
+        let off = |by: &isize| unlike(a, b, at.clone(), *by);
+        (-40..=40).min_by(|x, y| off(x).total_cmp(&off(y))).unwrap()
+    }
+
+    /// `music` through `c`, once for each length a block can have.
+    fn in_blocks(c: &Condition, music: &[f32]) -> Vec<Captured> {
+        let mut each: Vec<Captured> = Vec::new();
+        for piece in 0..12 {
+            let heard = c.apply(music, RATE, piece);
+            let size = heard.blocks[0].frames;
+            if each.iter().all(|other| other.blocks[0].frames != size) {
+                each.push(heard);
+            }
+        }
+        assert_eq!(each.len(), 4);
+        each
+    }
+
+    /// Music that is only cut into blocks, none of it lost, is kept as it is
+    /// clean: every hop and every look in its own place, whatever a block's
+    /// length and its delay.
+    #[test]
+    fn music_only_cut_into_blocks_is_kept_in_its_place() {
+        let music = excerpt("house", 12.0);
+        let (hops, looks) = loudness(&clean().apply(&music, RATE, 0));
+        for heard in in_blocks(&named("blocks-smooth").unwrap(), &music) {
+            let size = heard.blocks[0].frames;
+            let (there, seen) = loudness(&heard);
+            assert!(there.len().abs_diff(hops.len()) <= 2, "{size}: {} hops", there.len());
+            assert!(seen.len().abs_diff(looks.len()) <= 1, "{size}: {} looks", seen.len());
+            let moved = late(&hops, &there, 0..hops.len());
+            assert!(
+                moved.abs() <= 1,
+                "in blocks of {size}, the hops are kept {moved} places late"
+            );
+            let [before, here, after] = [-1, 0, 1].map(|by| unlike(&looks, &seen, 1..looks.len() - 1, by));
+            assert!(
+                3.0 * here < before.min(after),
+                "in blocks of {size}, the looks are off by {before}, {here}, {after}"
+            );
+        }
+    }
+
+    /// Where the player stops and goes on, the music after it is kept in its
+    /// place as well: the stop is as long as it was, not a block longer.
+    #[test]
+    fn a_stop_is_kept_as_long_as_it_was() {
+        let mut music = excerpt("house", 16.0);
+        let frames = |s: usize| 2 * s * RATE as usize;
+        music[frames(6)..frames(9)].fill(0.0);
+        let (hops, looks) = loudness(&clean().apply(&music, RATE, 0));
+        let mut c = named("blocks-smooth").unwrap();
+        c.deliver.stall = true;
+        for heard in in_blocks(&c, &music) {
+            let size = heard.blocks[0].frames;
+            assert!(heard.blocks.iter().any(|block| !block.sent));
+            let (there, seen) = loudness(&heard);
+            let moved = late(&hops, &there, 1850..3150);
+            let [before, here, after] = [-1, 0, 1].map(|by| unlike(&looks, &seen, 185..315, by));
+            println!("in blocks of {size}, after a stop: hops {moved} late, looks off by {before}, {here}, {after}");
+            assert!(
+                moved.abs() <= 2,
+                "in blocks of {size}, the hops after a stop are kept {moved} places late"
+            );
+            assert!(
+                here < before.min(after),
+                "in blocks of {size}, the looks after a stop are off by {before}, {here}, {after}"
             );
         }
     }
