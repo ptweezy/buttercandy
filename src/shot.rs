@@ -16,9 +16,10 @@ use std::ops::Range;
 use crate::Opts;
 use crate::audio::Source;
 use crate::audio::ahead::{self, Ahead, Hit};
-use crate::audio::analysis::{Analysis, BINS};
+use crate::audio::analysis::{AGE_CAP, Analysis, BINS};
 use crate::audio::demo::DemoSynth;
 use crate::audio::ear::Ear;
+use crate::audio::form::KINDS;
 use crate::audio::mind::WHO;
 use crate::audio::ring::Tap;
 use crate::audio::sense::Sense;
@@ -634,6 +635,53 @@ fn trace_path(path: &str, label: Option<&str>) -> String {
     .into_owned()
 }
 
+/// What the values that are sensed can be, from the least to the most, but
+/// for those that go from 0 to 1 (how sure, how much, how far): as the ear
+/// gives them (sense.rs, and `shaders/preset_header.wgsl` for what each is),
+/// and with them the time of a row.
+const RANGES: [(&str, f32, f32); 29] = [
+    ("t", 0.0, f32::INFINITY),
+    // Rising or falling.
+    ("uArcTrend", -1.0, 1.0),
+    ("uTuneSlope", -1.0, 1.0),
+    // Seconds since, or to come: no more than ten.
+    ("uLiftIn", 0.0, AGE_CAP),
+    ("uEndIn", 0.0, AGE_CAP),
+    ("uPhrase.line_in", 0.0, AGE_CAP),
+    ("uHomeAge", 0.0, AGE_CAP),
+    ("uKeyAge", 0.0, AGE_CAP),
+    ("uLeapAge", 0.0, AGE_CAP),
+    ("uLeadNoteAge", 0.0, AGE_CAP),
+    ("fall_in", 0.0, AGE_CAP),
+    // The bar of eight, up to 8 and never there.
+    ("uPhrase.bar", 0.0, 8.0f32.next_down()),
+    ("uKind", 0.0, (KINDS - 1) as f32),
+    ("uPartFor", 0.0, 600.0),
+    ("uPhrases", 0.0, f32::INFINITY),
+    // The key before, as `Sense::key_before` unpacks it; and the step.
+    ("uKeyWas", -1.0, 23.0),
+    ("uKeyStep", -5.0, 6.0),
+    ("uLeadPitch", 0.0, 127.0),
+    // For drivers and the readout only.
+    ("peaks", 0.0, f32::INFINITY),
+    ("song_length", 0.0, f32::INFINITY),
+    ("home_n", 0.0, f32::INFINITY),
+    ("chords_per_bar", 0.0, f32::INFINITY),
+    ("key_drift", f32::NEG_INFINITY, f32::INFINITY),
+    ("song_for", 0.0, f32::INFINITY),
+    ("came_in", 0.0, f32::INFINITY),
+    ("part_no", 0.0, f32::INFINITY),
+    ("floor_db", f32::NEG_INFINITY, f32::INFINITY),
+    ("over_db", f32::NEG_INFINITY, f32::INFINITY),
+    ("delay_s", 0.0, f32::INFINITY),
+];
+
+/// What the value `name` can be, from the least to the most (`RANGES`).
+fn range(name: &str) -> (f32, f32) {
+    let given = RANGES.iter().find(|(of, ..)| *of == name);
+    given.map_or((0.0, 1.0), |&(_, least, most)| (least, most))
+}
+
 /// What `--sense` takes from a trace written before (`--trace`), or from a
 /// table made up like one.
 pub struct Sensed {
@@ -649,7 +697,8 @@ impl Sensed {
     /// (`t`, in seconds, each row's no earlier than the one before), and
     /// what was sensed (`Sense::trace_header`). The readout's columns and a
     /// driver's are passed over; any other name is refused, for what was
-    /// meant by it would stay unknown.
+    /// meant by it would stay unknown. So is a number the ear would never
+    /// give (`RANGES`), which no preset is made for.
     fn read(text: &str) -> Result<Self, String> {
         let mut lines = text.lines();
         let names: Vec<&str> = lines.next().unwrap_or_default().split('\t').collect();
@@ -661,8 +710,10 @@ impl Sensed {
         let header = Sense::trace_header();
         let sensed: Vec<&str> = header.split('\t').collect();
         // (Those say whose they are, as `ear.tempo` and `refrain.dip` do.)
-        let whose = |name: &str| name.split_once('.').map(|(whose, _)| whose.to_string());
-        let passed = |name: &str| whose(name).is_some_and(|w| sensed.iter().all(|s| whose(s).as_ref() != Some(&w)));
+        let passed = |name: &str| {
+            let whose = name.split_once('.').map(|(whose, _)| whose);
+            whose.is_some_and(|whose| whose == "ear" || PRESETS.iter().any(|p| p.id == whose))
+        };
         if let Some(name) = names.iter().find(|n| **n != "t" && !sensed.contains(n) && !passed(n)) {
             return Err(format!("nothing that is sensed is named {name}"));
         }
@@ -676,6 +727,18 @@ impl Sensed {
         let mut rows: Vec<(u64, Sense)> = Vec::new();
         for (n, line) in lines.enumerate() {
             let values: Vec<&str> = line.split('\t').collect();
+            for (name, value) in names.iter().zip(&values).filter(|(name, _)| !passed(name)) {
+                let (least, most) = range(name);
+                let fits = |x: f32| x.is_finite() && least <= x && x <= most;
+                if *name == "knows" {
+                    if bits(value).is_none() {
+                        return Err(format!("row {}: knows is {value}, not bits, as 0x880", n + 2));
+                    }
+                } else if !value.parse().is_ok_and(fits) {
+                    let meant = format!("not a number from {least} to {most}");
+                    return Err(format!("row {}: {name} is {value}, {meant}", n + 2));
+                }
+            }
             let fields: Option<Vec<&str>> = (columns.iter().zip(&unknown))
                 .map(|(column, unknown)| match column {
                     Some(k) => values.get(*k).copied(),
@@ -705,6 +768,11 @@ impl Sensed {
         let rows = self.rows.partition_point(|(at, _)| *at <= played);
         rows.checked_sub(1).map_or(Sense::UNKNOWN, |row| self.rows[row].1)
     }
+}
+
+/// What a trace writes as `knows`: bits in hexadecimal, as `0x880`.
+fn bits(value: &str) -> Option<u64> {
+    u64::from_str_radix(value.strip_prefix("0x")?, 16).ok()
 }
 
 /// What was sensed, from the values of a row of a trace in the order
@@ -742,7 +810,7 @@ fn sense_of(v: &[&str]) -> Option<Sense> {
         delay_s: f(63)?,
         clipping: f(64)?,
         level_odds: four(65)?,
-        knows: u64::from_str_radix(v.get(69)?.strip_prefix("0x")?, 16).ok()?,
+        knows: bits(v.get(69)?)?,
         unknowing: match *v.get(70)? {
             "0" => false,
             "1" => true,
@@ -1664,10 +1732,16 @@ mod tests {
     }
 
     /// Something sensed of the music at frame `frame`, made up: every value
-    /// unlike the others (in the order a trace writes them) and unlike the
-    /// frame before's, in sixteenths, which a trace writes exactly.
+    /// one that the ear could give, unlike the others (in the order a trace
+    /// writes them) and unlike the frame before's.
     fn made_up(frame: usize) -> Sense {
-        let n = |k: usize| k as f32 + (frame % 16) as f32 / 16.0;
+        let header = Sense::trace_header();
+        let names: Vec<&str> = header.split('\t').collect();
+        let n = |k: usize| {
+            let (least, most) = range(names[k]);
+            let (least, most) = (least.max(-100.0), most.min(100.0));
+            least + (most - least) * (k as f32 + (frame % 16) as f32 / 16.0) / names.len() as f32
+        };
         let four = |k: usize| [n(k), n(k + 1), n(k + 2), n(k + 3)];
         Sense {
             song_zw: [n(0), n(1)],
@@ -1761,16 +1835,53 @@ mod tests {
             ("t\tuArc\tuArc\n0\t0\t1\n", "two columns are named uArc"),
             ("t\tuArc\tuarc\n0\t0\t1\n", "is named uarc"),
             ("t\tuHear.musik\n0\t1\n", "is named uHear.musik"),
+            // (With a point in it as a driver's has, but no preset's.)
+            ("t\tuArc\tuPhase.bar\n0\t0\t1\n", "is named uPhase.bar"),
+            ("t\tuArc\tgrove.wear\n0\t0\t1\n", "is named grove.wear"),
             // (The readout's columns before they were named for it.)
             ("t\ttempo\tsong_for\n0.1\t120\t3\n", "is named tempo"),
             ("t\tuArc\n", "no rows"),
-            ("t\tuArc\n0\t0.5\n1\thigh\n", "row 3: not a row"),
+            ("t\tuArc\n0\t0.5\n1\thigh\n", "row 3: uArc is high, not a number"),
+            ("t\tknows\n0\t880\n", "row 2: knows is 880, not bits"),
+            ("t\tpeaks\n0\t1.5\n", "row 2: not a row"),
             ("t\tuArc\n0\t0.5\n1\n", "row 3: not a row"),
             ("t\tuArc\n1\t0.5\n0.5\t1\n", "row 3: earlier"),
+            (
+                "t\tuArc\n0\t0.5\n1\t37\n",
+                "row 3: uArc is 37, not a number from 0 to 1",
+            ),
+            ("t\tuArc\n-1\t0.5\n", "row 2: t is -1, not"),
+            ("t\tuArc\nNaN\t0.5\n", "row 2: t is NaN, not"),
         ] {
             let error = Sensed::read(text).err().unwrap_or_default();
             assert!(error.contains(why), "{text:?}: {error:?}");
         }
+        // (The readout's and the presets' own are passed over, whatever
+        // they say.)
+        let passed = "t\tear.tempo\tuArc\trefrain.dip\n0\t124\t1\t-7\n";
+        assert_eq!(Sensed::read(passed).unwrap().only.unwrap(), ["uArc"]);
+    }
+
+    #[test]
+    fn what_the_ear_would_never_give_is_refused() {
+        let header = Sense::trace_header();
+        let names: Vec<&str> = header.split('\t').collect();
+        for (name, ..) in RANGES {
+            assert!(name == "t" || names.contains(&name), "nothing is named {name}");
+        }
+        for name in names.iter().filter(|name| !["knows", "unknowing"].contains(name)) {
+            let takes = |x: f32| Sensed::read(&format!("t\t{name}\n0\t{x}\n")).is_ok();
+            let (least, most) = range(name);
+            assert!(takes(least.max(-200.0)) && takes(most.min(200.0)), "{name}");
+            assert!(least.is_infinite() || !takes(least.next_down()), "{name}");
+            assert!(most.is_infinite() || !takes(most.next_up()), "{name}");
+            for x in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert!(!takes(x), "{name}: {x}");
+            }
+        }
+        // What is not known can be played back as that.
+        let unknown = format!("t\t{header}\n0\t{}\n", Sense::UNKNOWN.trace_row());
+        assert_eq!(Sensed::read(&unknown).unwrap().at(0), Sense::UNKNOWN);
     }
 
     #[test]

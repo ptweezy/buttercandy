@@ -120,7 +120,8 @@ Headless rendering (no window, no audio device):
                        the music's time comes to each, instead of sensing
                        it; or from a table made up like one: a column t, in
                        seconds, and one for each value it gives (the rest
-                       stay unknown)
+                       stay unknown); what the ear would never give is
+                       refused
   --preset-file <wgsl> render this preset file instead of the built-in preset
                        of the same name (or the one given with --preset);
                        a compile error is printed and exits non-zero
