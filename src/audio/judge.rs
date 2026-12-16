@@ -708,7 +708,8 @@ fn songs() -> Vec<&'static str> {
 /// The band heard at `fps`, as its scores are kept (scores.rs): with
 /// the sample rate it is brought to first, how the mind is asked, how
 /// reactive the analyzer is and which songs, where those are set, after
-/// commas (a song's own scores add `/` and its name).
+/// commas (a song's own scores add `/` and its name). What is named here,
+/// the rows' condition does not name again (`scores::BY_THE_BAND`).
 fn band_set(fps: f32) -> String {
     let mut set = format!("band@{fps}");
     for (name, says) in [

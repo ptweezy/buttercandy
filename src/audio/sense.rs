@@ -21,8 +21,9 @@
 //!   whether a look came in it or not (what the nets say is new only where
 //!   one did); `hear_note` of each note, where there is a mind.
 //! - Hops and looks go on through silences and pauses, as silence. Music
-//!   is taken to have stopped 1.4 seconds into a silence, and as soon as it
-//!   is paused; and to play again a tenth of a second after its first sound
+//!   is taken to have stopped a second and a half after its last sound, but
+//!   from the next hop on where it is paused or its source sends nothing at
+//!   all; and to play again a tenth of a second after its first sound
 //!   (`music`, as the grid and the chords are told).
 //! - How long it has been silent as the mind hears it (`hushed`) is
 //!   counted only where there is a mind. Without one it stays at `FORGET`,
@@ -643,41 +644,63 @@ pub(crate) mod tests {
             .map_or(-1.0, |(tonic, minor)| tonic as f32 + if minor { 12.0 } else { 0.0 })
     }
 
-    /// The rest of what a trace holds, which no preset is given: what it
-    /// calls each, the bit that says it is known, and how far apart it may
-    /// be. (No bit where the number says by itself that it is not known, or
-    /// is a plain measure of how the sound comes in.)
-    const REST: [(&str, u64, f32); 23] = [
-        ("uHear.w", 0, SAME),
-        ("grid.w", 0, SAME),
-        ("fall_in", Sense::FALL, SECONDS),
-        ("fall_sure", Sense::FALL, SHARE),
-        ("peaks", Sense::MOMENT, SAME),
-        ("song_length", 0, SECONDS),
-        ("home_n", Sense::HOME, SAME),
-        ("chord_belief", Sense::BELIEF, SHARE),
-        ("chords_per_bar", 0, SHARE),
-        ("key_drift", 0, SHARE),
-        ("song_for", Sense::SONG_HOW, SECONDS),
-        ("came_in", Sense::SONG_HOW, SAME),
-        ("part_no", Sense::PART_FOR, SAME),
-        ("floor_db", 0, 0.1),
-        ("over_db", 0, 0.1),
-        ("delay_s", 0, 0.001),
-        ("clipping", 0, 0.01),
-        ("level_odds.half", Sense::LEVEL, SHARE),
-        ("level_odds.x1", Sense::LEVEL, SHARE),
-        ("level_odds.x2", Sense::LEVEL, SHARE),
-        ("level_odds.none", Sense::LEVEL, SHARE),
-        ("knows", 0, SAME),
-        ("unknowing", 0, SAME),
+    /// The rest of what a trace holds, which no preset is given.
+    struct Rest {
+        /// What the trace calls it, and the bit that says it is known (none
+        /// where the number says by itself that it is not, or is a plain
+        /// measure of how the sound comes in).
+        trace: &'static str,
+        bit: u64,
+        /// How far apart it may be, as a number the presets are given.
+        within: f32,
+        /// Says something there that is not what it says unknown.
+        say: fn(&mut Sense),
+    }
+
+    const fn rest(trace: &'static str, bit: u64, within: f32, say: fn(&mut Sense)) -> Rest {
+        Rest {
+            trace,
+            bit,
+            within,
+            say,
+        }
+    }
+
+    #[rustfmt::skip]
+    const REST: [Rest; 23] = [
+        rest("uHear.w",         0,               SAME,    |s| s.hear[3] = 20.0),
+        rest("grid.w",          0,               SAME,    |s| s.grid[3] = 20.0),
+        rest("fall_in",         Sense::FALL,     SECONDS, |s| s.fall[0] = 20.0),
+        rest("fall_sure",       Sense::FALL,     SHARE,   |s| s.fall[1] = 20.0),
+        rest("peaks",           Sense::MOMENT,   SAME,    |s| s.peaks = 20),
+        rest("song_length",     0,               SECONDS, |s| s.song_length = 20.0),
+        rest("home_n",          Sense::HOME,     SAME,    |s| s.home_n = 20),
+        rest("chord_belief",    Sense::BELIEF,   SHARE,   |s| s.chord_belief = 20.0),
+        rest("chords_per_bar",  0,               SHARE,   |s| s.chords_per_bar = 20.0),
+        rest("key_drift",       0,               SHARE,   |s| s.key_drift = 20.0),
+        rest("song_for",        Sense::SONG_HOW, SECONDS, |s| s.song_for = 20.0),
+        rest("came_in",         Sense::SONG_HOW, SAME,    |s| s.came_in = 20),
+        rest("part_no",         Sense::PART_FOR, SAME,    |s| s.part_no = 20),
+        rest("floor_db",        0,               0.1,     |s| s.floor_db = 20.0),
+        rest("over_db",         0,               0.1,     |s| s.over_db = 20.0),
+        rest("delay_s",         0,               0.001,   |s| s.delay_s = 20.0),
+        rest("clipping",        0,               0.01,    |s| s.clipping = 20.0),
+        // (The beat felt is at half the pulse heard, at it, at twice it, or
+        // at none of these: in this order, as the net's answers are.)
+        rest("level_odds.half", Sense::LEVEL,    SHARE,   |s| s.level_odds[0] = 20.0),
+        rest("level_odds.x1",   Sense::LEVEL,    SHARE,   |s| s.level_odds[1] = 20.0),
+        rest("level_odds.x2",   Sense::LEVEL,    SHARE,   |s| s.level_odds[2] = 20.0),
+        rest("level_odds.none", Sense::LEVEL,    SHARE,   |s| s.level_odds[3] = 20.0),
+        rest("knows",           0,               SAME,    |s| s.knows = 20),
+        rest("unknowing",       0,               SAME,    |s| s.unknowing = true),
     ];
 
     /// Every value of a trace in the order it has them: its name, the bit
     /// that says it is known and how far apart it may be.
     fn traced() -> Vec<(String, u64, f32)> {
-        let known = NUMBERS.iter().map(|n| (n.trace, n.bit, n.within));
-        let all: Vec<(&str, u64, f32)> = known.chain(REST).collect();
+        let given = NUMBERS.iter().map(|n| (n.trace, n.bit, n.within));
+        let rest = REST.iter().map(|r| (r.trace, r.bit, r.within));
+        let all: Vec<(&str, u64, f32)> = given.chain(rest).collect();
         let named: Vec<(String, u64, f32)> = Sense::trace_header()
             .split('\t')
             .map(|name| {
@@ -736,6 +759,15 @@ pub(crate) mod tests {
     #[test]
     fn each_number_is_read_and_traced_by_its_name() {
         let names: Vec<String> = traced().into_iter().map(|value| value.0).collect();
+        // What a trace of `s` says otherwise than where nothing is known.
+        let said = |s: &Sense| -> Vec<&String> {
+            names
+                .iter()
+                .zip(values(s).into_iter().zip(values(&Sense::UNKNOWN)))
+                .filter(|(_, (now, unknown))| now != unknown)
+                .map(|(name, _)| name)
+                .collect()
+        };
         for n in &NUMBERS {
             // (A number no other has; the key before is packed, and 20 is
             // A flat minor.)
@@ -743,17 +775,16 @@ pub(crate) mod tests {
             let mut s = Sense::UNKNOWN;
             put(&mut s, n, x);
             assert_eq!((n.read)(&s), x, "{} is read elsewhere", n.trace);
-            let moved: Vec<&String> = names
-                .iter()
-                .zip(values(&s).into_iter().zip(values(&Sense::UNKNOWN)))
-                .filter(|(_, (now, unknown))| now != unknown)
-                .map(|(name, _)| name)
-                .collect();
-            assert_eq!(moved, [n.trace]);
+            assert_eq!(said(&s), [n.trace]);
             assert_eq!(unbacked(&s), [n.trace]);
             s.knows = n.bit;
             assert_eq!(unbacked(&s), [""; 0]);
             assert_eq!(n.bit.count_ones(), 1, "{} has one bit", n.trace);
+        }
+        for r in &REST {
+            let mut s = Sense::UNKNOWN;
+            (r.say)(&mut s);
+            assert_eq!(said(&s), [r.trace]);
         }
         assert_eq!(unbacked(&Sense::UNKNOWN), [""; 0]);
     }
