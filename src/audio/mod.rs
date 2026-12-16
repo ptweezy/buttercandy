@@ -9,6 +9,8 @@ pub mod arc;
 #[cfg(test)]
 pub mod band;
 #[cfg(test)]
+pub mod capture;
+#[cfg(test)]
 mod changes;
 pub mod demo;
 pub mod drums;
