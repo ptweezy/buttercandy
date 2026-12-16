@@ -890,26 +890,50 @@ fn state_of_songs() {
         }
         heard.ok()
     });
-    let read = |rap: bool| -> Vec<[f64; 3]> {
+    let read = |kind: usize| -> Vec<[f64; 3]> {
         songs
             .iter()
             .zip(&of)
-            .filter(|(song, _)| song.0 == rap)
+            .filter(|(song, _)| song.0[kind])
             .filter_map(|(_, result)| *result)
             .collect()
     };
-    line("fma kept out, no rap", &read(false));
-    line("fma hip-hop and rap", &read(true));
+    line("fma kept out, no rap", &read(0));
+    line("fma hip-hop and rap", &read(1));
+    line("fma ambient, minimal", &read(2));
+    // (Which those are that were said to be nothing for longest.)
+    let mut least: Vec<(f64, &PathBuf)> = songs
+        .iter()
+        .zip(&of)
+        .filter_map(|((_, path), result)| result.map(|[all, _, nothing]| (100.0 * nothing / all.max(1e-9), path)))
+        .filter(|(share, _)| *share > 1.0)
+        .collect();
+    least.sort_by(|a, b| b.0.total_cmp(&a.0));
+    for (share, path) in least.iter().take(12) {
+        println!("  {share:5.1}% nothing: {}", path.display());
+    }
     let fell = fell.into_inner();
     assert!(fell == 0, "the analyzer fell over on {fell} songs");
 }
 
+/// What the archive calls the music that comes closest to a room in which
+/// nothing plays: held sounds, with no beat and hardly a change.
+const STILL: [&str; 5] = [
+    "Ambient",
+    "Ambient Electronic",
+    "Minimalism",
+    "New Age",
+    "Electroacoustic",
+];
+
 /// The songs of the Free Music Archive that taught nothing (those fetched,
-/// `fma/chosen.tsv`, less those in `taught-fma.txt`), every other one:
-/// whether each is hip-hop or rap, and where it is. All of those that are,
-/// since they come closest to talk, and one in four of the rest, which are
-/// some forty hours of music (`BUTTERCANDY_ALL` hears them all).
-fn kept_out() -> Vec<(bool, PathBuf)> {
+/// `fma/chosen.tsv`, less those in `taught-fma.txt`), every other one: which
+/// of three kinds each counts among, and where it is. All the hip-hop and
+/// rap (the second), which comes closest to talk; all the `STILL` music (the
+/// third), which comes closest to nothing; and one in four of whatever is no
+/// rap (the first), which is some forty hours of music (`BUTTERCANDY_ALL`
+/// hears all of it).
+fn kept_out() -> Vec<([bool; 3], PathBuf)> {
     let root = capture::teaching_sets();
     let table = |name: &str| std::fs::read_to_string(root.join(name)).unwrap_or_default();
     let number = |text: &str| text.parse::<u32>().ok();
@@ -921,23 +945,28 @@ fn kept_out() -> Vec<(bool, PathBuf)> {
     if taught.is_empty() {
         return Vec::new();
     }
-    let mut songs: Vec<(u32, bool)> = table("fma/chosen.tsv")
+    let mut songs: Vec<(u32, bool, bool)> = table("fma/chosen.tsv")
         .lines()
         .filter_map(|line| {
             let of: Vec<&str> = line.split('\t').collect();
             let genres = of.last()?;
-            Some((number(of[0])?, genres.contains("Hip-Hop") || genres.contains("Rap")))
+            let rap = genres.contains("Hip-Hop") || genres.contains("Rap");
+            let still = genres.split("; ").any(|genre| STILL.contains(&genre));
+            Some((number(of[0])?, rap, still))
         })
-        .filter(|(id, _)| !taught.contains(id))
+        .filter(|(id, ..)| !taught.contains(id))
         .collect();
     songs.sort_unstable();
     let all = std::env::var_os("BUTTERCANDY_ALL").is_some();
     songs
         .into_iter()
         .enumerate()
-        .filter(|&(i, (_, rap))| i % 2 == held() as usize && (rap || all || i / 2 % 4 == 0))
-        .map(|(_, (id, rap))| (rap, root.join(format!("fma/audio/{:03}/{id:06}.mp3", id / 1000))))
-        .filter(|(_, path)| path.exists())
+        .filter(|(i, _)| i % 2 == held() as usize)
+        .map(|(i, (id, rap, still))| {
+            let kinds = [!rap && (all || i / 2 % 4 == 0), rap, still];
+            (kinds, root.join(format!("fma/audio/{:03}/{id:06}.mp3", id / 1000)))
+        })
+        .filter(|(kinds, path)| kinds.contains(&true) && path.exists())
         .collect()
 }
 
