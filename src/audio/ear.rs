@@ -56,6 +56,10 @@ pub const LIFT_SURE: f32 = 0.5;
 pub const LAST_SURE: f32 = 0.5;
 pub const PHRASE_SURE: f32 = 0.6;
 
+/// How near the song's end or a lift must be to be foreseen, in seconds:
+/// `Ear::end_in` and `Ear::lift_in` read so much where none is.
+pub const FORESEEN: f32 = 10.0;
+
 /// How firmly the grid must hold the bar for the readout to count bars.
 pub const BARS_HELD: f32 = 0.5;
 
@@ -127,12 +131,13 @@ pub struct Ear {
     // What the rows still to be shown say (`Ear::SHOWN_*`), each filled by
     // the part that hears it (`Ear::of_<part>`). Until it is, each reads as
     // unknown (`Ear::default()`, as `Sense::UNKNOWN` has it).
-    /// What the sound is (one of `HEARING`), and how sure it is of each:
-    /// music, talk, only the room (and a spare), 0..1. Through a
+    /// What the sound is (one of `HEARING`, or none where that is not
+    /// known), and how sure it is of each: music, talk, only the room (and
+    /// a spare), 0..1. Through a
     /// microphone, the room's own level and the music's over it (dB), and
     /// how much of the sound clips, 0..1; and the delay the sound comes
     /// with, as the system reports it, in seconds (less than 0: early).
-    pub hearing: usize,
+    pub hearing: Option<usize>,
     pub hear: [f32; 4],
     pub floor_db: f32,
     pub over_db: f32,
@@ -140,8 +145,8 @@ pub struct Ear {
     pub delay_s: f32,
     /// How sure it is that another song is coming in, and that this one
     /// was mixed into the one before; seconds since this one began, from
-    /// where it began (it is told a little later); and how it came in (one
-    /// of `CAME_IN`).
+    /// where it began (it is told a little later; 0 where that is not
+    /// known); and how it came in (one of `CAME_IN`).
     pub song_new: f32,
     pub song_mixed: f32,
     pub song_began: f32,
@@ -151,7 +156,8 @@ pub struct Ear {
     pub arc: f32,
     pub arc_trend: f32,
     pub arc_bars: ArcBars,
-    /// Seconds until the song ends (10: not foreseen), and how sure.
+    /// Seconds until the song ends (10: not foreseen), and how sure of
+    /// that, whichever it is (so see `song_ends`).
     pub end_in: f32,
     pub end_sure: f32,
     /// The bars as lines: which bar of a line of eight (with the fraction
@@ -159,7 +165,8 @@ pub struct Ear {
     /// to the next line of four; and lines of eight so far in this part.
     pub phrase: [f32; 4],
     pub phrases: f32,
-    /// Seconds until the music lifts (10: not foreseen), and how sure.
+    /// Seconds until the music lifts (10: not foreseen), and how sure of
+    /// that, whichever it is (so see `lifts`).
     pub lift_in: f32,
     pub lift_sure: f32,
     /// What the moment is, each how much: the intro; a build, a peak, a
@@ -240,7 +247,7 @@ impl Default for Ear {
             energy: 0.0,
             playing: [0.0; WHO.len()],
             singing: 0.0,
-            hearing: 3,
+            hearing: None,
             hear: [0.0; 4],
             floor_db: 0.0,
             over_db: 0.0,
@@ -440,16 +447,20 @@ impl Ear {
     // What the newer rows say, in words.
 
     /// The song, and how long it has been playing: "2  ·  1:14". With
-    /// `how`, the clock runs from where the song was heard to begin, and
-    /// it says how the song came in where that is known: "2  ·  1:16  ·
-    /// mixed in".
+    /// `how`, the clock runs from where the song was heard to begin, if
+    /// that is known (which is before it was told), and it says how the
+    /// song came in where that is known: "2  ·  1:16  ·  mixed in".
     pub fn song_name(&self, how: bool) -> String {
         if self.song == 0 {
             return "–".to_owned();
         }
         let mut words = vec![
             self.song.to_string(),
-            clock(if how { self.song_began } else { self.song_for }),
+            clock(if how {
+                self.song_began.max(self.song_for)
+            } else {
+                self.song_for
+            }),
         ];
         match CAME_IN.get(self.came_in as usize) {
             Some(came) if how && !came.is_empty() => words.push(came.to_string()),
@@ -458,11 +469,12 @@ impl Ear {
         words.join("  ·  ")
     }
 
-    /// What the sound is, and how sure of it: ("Music", 0.9).
-    pub fn hearing_name(&self) -> (&'static str, f32) {
-        let k = self.hearing.min(HEARING.len() - 1);
+    /// What the sound is, and how sure of it: ("Music", 0.9). (None where
+    /// that is not known.)
+    pub fn hearing_name(&self) -> Option<(&'static str, f32)> {
+        let k = self.hearing?.min(HEARING.len() - 1);
         // (Silence is as quiet as the room alone.)
-        (HEARING[k], self.hear[k.min(2)])
+        Some((HEARING[k], self.hear[k.min(2)]))
     }
 
     /// Through a microphone, how far the music stands over the room's own
@@ -491,6 +503,18 @@ impl Ear {
         Some(format!("{:.0} ms {way}{whose}", ms.abs()))
     }
 
+    /// How sure it is that the song is ending: only where its end is
+    /// foreseen. (Of a file heard through before it is sure all along: till
+    /// the last ten seconds, that no end is near.)
+    pub fn song_ends(&self) -> f32 {
+        if self.end_in < FORESEEN { self.end_sure } else { 0.0 }
+    }
+
+    /// And how sure that the music lifts, the same way.
+    pub fn lifts(&self) -> f32 {
+        if self.lift_in < FORESEEN { self.lift_sure } else { 0.0 }
+    }
+
     /// The moment of the song, the most of the intro and the four of
     /// `moment`, and how much it is that (none where nothing is). A build
     /// says when the lift is due, in bars, where one is foreseen and the
@@ -509,8 +533,7 @@ impl Ear {
             return None;
         }
         let mut words = vec![MOMENTS[k].to_owned()];
-        let lift = self.lift_sure >= LIFT_SURE && self.lift_in < 10.0;
-        if k == 1 && lift && self.lock >= BARS_HELD && self.tempo > 0.0 {
+        if k == 1 && self.lifts() >= LIFT_SURE && self.lock >= BARS_HELD && self.tempo > 0.0 {
             let bars = (self.lift_in * self.tempo / 60.0 / self.meter.max(1) as f32)
                 .round()
                 .max(1.0);
@@ -633,14 +656,25 @@ mod tests {
         assert_eq!(song.song_name(false), "2  ·  1:14");
         assert_eq!(song.song_name(true), "2  ·  1:16  ·  mixed in");
         assert_eq!(Ear { came_in: 0, ..song }.song_name(true), "2  ·  1:16");
+        // (Where it began is not known: from when it was told.)
+        let told = Ear {
+            song_began: 0.0,
+            came_in: 0,
+            ..song
+        };
+        assert_eq!(told.song_name(true), "2  ·  1:14");
         // What is heard, and through a microphone how loud:
         let heard = Ear {
-            hearing: 1,
+            hearing: Some(1),
             hear: [0.2, 0.7, 0.1, 0.0],
             ..ear
         };
-        assert_eq!(heard.hearing_name(), ("Talk", 0.7));
-        assert_eq!(Ear { hearing: 3, ..heard }.hearing_name(), ("Silence", 0.1));
+        assert_eq!(heard.hearing_name(), Some(("Talk", 0.7)));
+        let silent = Ear {
+            hearing: Some(3),
+            ..heard
+        };
+        assert_eq!(silent.hearing_name(), Some(("Silence", 0.1)));
         let mic = Ear { over_db: 34.2, ..ear };
         assert_eq!(mic.over_room(false).as_deref(), Some("34 dB over the room"));
         assert_eq!(mic.over_room(true).as_deref(), Some("34 dB over"));
@@ -670,6 +704,23 @@ mod tests {
             Some("Build  ·  lift in ~1 bar")
         );
         assert_eq!(moment(Ear { lock: 0.3, ..build }).as_deref(), Some("Build"));
+        // (A lift, or the song's end, only where one is foreseen: of a file
+        // known through it is as sure that there is none.)
+        let known = Ear {
+            lift_in: 10.0,
+            lift_sure: 1.0,
+            end_in: 10.0,
+            end_sure: 1.0,
+            ..build
+        };
+        assert_eq!((known.lifts(), known.song_ends()), (0.0, 0.0));
+        assert_eq!(moment(known).as_deref(), Some("Build"));
+        let near = Ear {
+            lift_in: 9.9,
+            end_in: 3.0,
+            ..known
+        };
+        assert_eq!((near.lifts(), near.song_ends()), (1.0, 1.0));
         let peak = Ear {
             moment: [0.0, 0.8, 0.0, 0.0],
             last: 0.6,
@@ -756,7 +807,7 @@ mod tests {
         );
         assert_eq!(ear.roles, un.roles);
         // And says nothing.
-        assert_eq!(ear.hearing_name(), ("Silence", 0.0));
+        assert_eq!(ear.hearing_name(), None);
         assert_eq!((ear.song_name(true), ear.lead_name()), ("–".to_owned(), ""));
         let said = [
             ear.over_room(false),
@@ -767,6 +818,7 @@ mod tests {
         ];
         assert_eq!(said, [const { None }; 5]);
         assert_eq!((ear.other_tempo(), ear.home()), (None, 0.0));
+        assert_eq!((ear.song_ends(), ear.lifts()), (0.0, 0.0));
         assert_eq!(
             (ear.arc_bars, ear.lead_pitches),
             (ArcBars::default(), [0.0; LEAD_NOTES])

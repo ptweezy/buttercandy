@@ -2222,10 +2222,10 @@ fn ear_readout(cx: &mut Cx, dock_top: f32, w: f32) {
             // the delay it comes with: in short where there is no room for
             // all of it in full.
             EarRow::Hearing => {
-                let (word, sure) = e.hearing_name();
+                let heard = e.hearing_name().filter(|_| Ear::SHOWN_HEARING);
                 let line = |short: bool| {
                     let parts = [
-                        Ear::SHOWN_HEARING.then(|| word.to_owned()),
+                        heard.map(|(word, _)| word.to_owned()),
                         e.over_room(short).filter(|_| Ear::SHOWN_OVER_ROOM),
                         e.delay_name(short).filter(|_| Ear::SHOWN_DELAY),
                     ];
@@ -2235,8 +2235,11 @@ fn ear_readout(cx: &mut Cx, dock_top: f32, w: f32) {
                 if cx.ui.text_width(&text, 12.5, MEDIUM) > right - x {
                     text = line(true);
                 }
-                let sure = if Ear::SHOWN_HEARING { sure } else { live };
-                words(cx, i, x, if text.is_empty() { "–" } else { &text }, said(sure));
+                match heard {
+                    _ if text.is_empty() => words(cx, i, x, "–", said(0.0)),
+                    Some((_, sure)) => words(cx, i, x, &text, said(sure)),
+                    None => words(cx, i, x, &text, said(live)),
+                }
             }
             // The song, and how long it has been playing.
             EarRow::Song => words(cx, i, x, &e.song_name(Ear::SHOWN_SONG_HOW), said(live)),
@@ -2277,7 +2280,7 @@ fn ear_readout(cx: &mut Cx, dock_top: f32, w: f32) {
                     None => words(cx, i, x, "–", said(0.0)),
                 }
                 if Ear::SHOWN_ENDING {
-                    let ending = e.end_sure * live;
+                    let ending = e.song_ends() * live;
                     lamp(cx, i, x + 138.0, ending, a2);
                     if ending >= ear::END_SURE {
                         small(cx, i, x + 148.0, right - x - 148.0, "ending", said(ending));
@@ -2329,7 +2332,7 @@ fn ear_readout(cx: &mut Cx, dock_top: f32, w: f32) {
                     // (A lift, as the song's arc foresees it where it does so
                     // better than the mind.)
                     let level = (if k == 0 && Ear::SHOWN_LIFT_NET {
-                        e.lift_sure
+                        e.lifts()
                     } else {
                         e.next[k]
                     }) * live;
@@ -2515,6 +2518,35 @@ mod tests {
         let ph = 24.0 * 16.0 + 14.0 * 2.0;
         let y = ((76.0 + dock_top - ph) * 0.5).max(84.0);
         (Rect::new(w - 16.0 - 284.0, y, 284.0, ph), 24.0)
+    }
+
+    /// The readout's rows, top to bottom: today's sixteen. A newer one is
+    /// not among them until what it says has been measured to be worth
+    /// showing: whoever turns its switch on puts its name in here.
+    #[test]
+    fn the_ear_readout_has_todays_rows_in_their_order() {
+        let shown = EAR_ROWS.iter().filter(|(_, on)| *on);
+        let names: Vec<&str> = shown.map(|(row, _)| row.name()).collect();
+        #[rustfmt::skip]
+        let today = [
+            "Song",
+            "Through",
+            "Ending",
+            "Same song",
+            "Part",
+            "Next",
+            "Build",
+            "Tempo",
+            "Beat",
+            "Feel",
+            "Key",
+            "Chord",
+            "Energy",
+            "Singing",
+            "Playing",
+            "",
+        ];
+        assert_eq!(names, today);
     }
 
     #[test]
