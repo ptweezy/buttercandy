@@ -182,11 +182,11 @@ struct Step {
     begins: f32,
 }
 
-/// How well a step goes with each key in each kind of song (1 for what it goes
-/// with best); and that parted, in the kinds that stay in their key, between
-/// the key the part leans to and the song's own.
+/// How well a step goes with each key (1 for what it goes with best): in a song
+/// whose parts take up keys of their own; and in each kind that stays in its
+/// key, parted between the key the part leans to and the song's own.
 struct Fits {
-    all: Belief,
+    moves: [f32; KEYS],
     part: [[f32; KEYS]; STAY],
     song: [[f32; KEYS]; STAY],
 }
@@ -198,14 +198,6 @@ struct Fits {
 struct Believed {
     moves: [f32; KEYS],
     stays: [[[f32; KEYS]; KEYS]; STAY],
-}
-
-/// A change of key told: the key before it, how many seconds ago the new one
-/// began, and whether it is the song's first.
-pub(super) struct Change {
-    pub before: usize,
-    pub ago: f32,
-    pub first: bool,
 }
 
 /// The tables, as they are weighed by: what each chord says of each key
@@ -317,8 +309,8 @@ impl KeyBelief {
 
     /// A look of the nets: how likely each chord is and each key (the first
     /// 24 of each), and the form net's word on how long ago the part began,
-    /// if there is one. A change of key told is returned.
-    pub fn hear(&mut self, chords: &[f32], keys: &[f32], ago: Option<&[f32; SINCE + 1]>) -> Option<Change> {
+    /// if there is one.
+    pub fn hear(&mut self, chords: &[f32], keys: &[f32], ago: Option<&[f32; SINCE + 1]>) {
         for (sum, p) in self.chords.iter_mut().zip(chords) {
             *sum += p / LOOKS as f32;
         }
@@ -330,7 +322,7 @@ impl KeyBelief {
         }
         self.looks += 1;
         if self.looks < LOOKS {
-            return None;
+            return;
         }
         self.looks = 0;
         let (chords, keys) = (std::mem::take(&mut self.chords), std::mem::take(&mut self.keys));
@@ -359,7 +351,7 @@ impl KeyBelief {
         });
         self.heard = true;
         self.go_over();
-        self.tell()
+        self.tell();
     }
 
     /// Another song began `ago` seconds back: nothing is believed but what
@@ -406,48 +398,21 @@ impl KeyBelief {
     }
 
     /// Tells another key, if it is time to.
-    fn tell(&mut self) -> Option<Change> {
+    fn tell(&mut self) {
         let kinds = self.belief.map(|of| of.iter().sum::<f32>());
         let told: f32 = kinds.iter().zip(&KINDS).map(|(p, kind)| p * kind.told).sum();
         let left: f32 = kinds.iter().zip(&KINDS).map(|(p, kind)| p * kind.left).sum();
-        let (before, best) = (self.key, self.likeliest());
+        let best = self.likeliest();
         if self.known {
-            if best == before || self.likely(best) <= told || self.likely(before) >= left {
-                return None;
-            }
-            self.key = best;
-        } else {
-            if self.likely(best) > self.likely(before) + LEAD {
+            if self.likely(best) > told && self.sure() < left {
                 self.key = best;
             }
-            if self.sure() <= told {
-                return None;
+        } else {
+            if self.likely(best) > self.sure() + LEAD {
+                self.key = best;
             }
-            self.known = true;
-            return Some(Change {
-                before,
-                ago: self.song,
-                first: true,
-            });
+            self.known = self.sure() > told;
         }
-        // When it began: where what has been heard since speaks for it most.
-        let (mut lead, mut most, mut began) = (0.0f32, 0.0f32, 1);
-        for (i, step) in self.steps.iter().rev().enumerate() {
-            let better = |fits: &[f32; KEYS]| (fits[best].max(1e-9) / fits[before].max(1e-9)).ln();
-            lead += kinds
-                .iter()
-                .zip(&step.fits.all)
-                .map(|(p, fits)| p * better(fits))
-                .sum::<f32>();
-            if lead > most {
-                (most, began) = (lead, i + 1);
-            }
-        }
-        Some(Change {
-            before,
-            ago: began as f32 * STEP,
-            first: false,
-        })
     }
 }
 
@@ -480,7 +445,7 @@ impl Weighed {
         let best = nats.iter().flatten().cloned().fold(f32::MIN, f32::max);
         let parted = |share: f32| std::array::from_fn(|kind| nats[kind + 1].map(|n| (share * (n - best)).exp()));
         Fits {
-            all: nats.map(|of| of.map(|n| (n - best).exp())),
+            moves: nats[0].map(|n| (n - best).exp()),
             part: parted(OF_THE_PART),
             song: parted(1.0 - OF_THE_PART),
         }
@@ -537,7 +502,7 @@ impl Weighed {
                 }
             }
         }
-        for (p, fits) in believed.moves.iter_mut().zip(&step.fits.all[0]) {
+        for (p, fits) in believed.moves.iter_mut().zip(&step.fits.moves) {
             *p *= fits;
             all += *p;
         }
@@ -560,15 +525,17 @@ mod tests {
 
     /// Plays chords of two seconds each, the net naming no key, in parts that
     /// began when `part_from` says (seconds before the first of them).
-    /// Returns when each change was told (seconds from the first chord).
-    fn play(belief: &mut KeyBelief, chords: &[usize], part_from: f32) -> Vec<(f32, usize, Change)> {
+    /// Returns when another key was told (seconds from the first chord).
+    fn play(belief: &mut KeyBelief, chords: &[usize], part_from: f32) -> Vec<(f32, usize)> {
         let mut told = Vec::new();
         for look in 0..chords.len() * 40 {
             let mut heard = [0.0; KEYS];
             heard[chords[look / 40]] = 0.97;
             let at = (look + 1) as f32 / 20.0;
-            if let Some(change) = belief.hear(&heard, &[0.04; KEYS], Some(&part(part_from + at))) {
-                told.push((at, belief.key, change));
+            let before = belief.key;
+            belief.hear(&heard, &[0.04; KEYS], Some(&part(part_from + at)));
+            if belief.key != before {
+                told.push((at, belief.key));
             }
         }
         told
@@ -613,14 +580,9 @@ mod tests {
             play(&mut belief, &plain(0), i as f32 * 16.0);
         }
         assert_eq!((belief.key, belief.known), (0, true));
-        // A new part, in E flat: told within eight seconds, and dated back
-        // to where it began.
+        // A new part, in E flat: told once, within eight seconds.
         let told = play(&mut belief, &plain(3), 0.0);
-        assert_eq!(told.len(), 1, "told once");
-        let (at, key, change) = &told[0];
-        assert_eq!((*key, change.before, change.first), (3, 0, false));
-        assert!(*at <= 8.0, "told at {at} s");
-        assert!((at - change.ago).abs() < 1.0, "began {} s before {at}", change.ago);
+        assert!(told.len() == 1 && told[0].1 == 3 && told[0].0 <= 8.0, "{told:?}");
     }
 
     #[test]
@@ -636,19 +598,10 @@ mod tests {
         assert_eq!((belief.key, belief.known), (0, true));
         assert!(belief.sure() > 0.8, "sure {}", belief.sure());
         // Then it goes up to D, and stays: the song's key has changed, and is
-        // told once, dated back to where it did.
-        let mut told = Vec::new();
-        for i in 0..4 {
-            let part = play(&mut belief, &plain(2), 0.0);
-            told.extend(
-                part.into_iter()
-                    .map(|(at, key, change)| (at + i as f32 * 16.0, key, change)),
-            );
-        }
-        assert_eq!(told.len(), 1, "told once");
-        let (at, key, change) = &told[0];
-        assert_eq!((*key, change.before, change.first), (2, 0, false));
-        assert!((at - change.ago).abs() < 1.0, "began {} s before {at}", change.ago);
+        // told once, before the second part is over.
+        let parts: Vec<_> = (0..4).map(|_| play(&mut belief, &plain(2), 0.0)).collect();
+        assert_eq!(parts.iter().flatten().count(), 1, "{parts:?}");
+        assert!(belief.key == 2 && parts[2..].iter().all(Vec::is_empty), "{parts:?}");
     }
 
     #[test]
@@ -699,9 +652,9 @@ mod tests {
         let sure = belief.sure();
         // Drums alone for a minute: no chord, and no word on the key.
         for _ in 0..1200 {
-            assert!(belief.hear(&[0.0; KEYS], &[0.0; KEYS], Some(&part(60.0))).is_none());
+            belief.hear(&[0.0; KEYS], &[0.0; KEYS], Some(&part(60.0)));
+            assert_eq!(belief.key, 5);
         }
-        assert_eq!(belief.key, 5);
         assert!(belief.sure() > sure - 0.1, "{} after {sure}", belief.sure());
     }
 }
