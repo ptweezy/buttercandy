@@ -33,7 +33,9 @@
 //!   in and the harmony most often moves, counted over the whole song.
 //! - How plainly the music has each beat, told as the grid's hold is.
 
-use super::grid::{Hop, LATE, WAITS, WEIGHTS, echo, take_turns};
+use super::grid::{Hop, LATE, Said, WAITS, WEIGHTS, echo, take_turns};
+use super::looks::{A_SECOND, Look, WIDTH};
+use super::net::Follower;
 
 /// How many moments of a song are kept a second.
 pub const RATE: f64 = 100.0;
@@ -152,6 +154,216 @@ impl Heard {
         self.close();
         &self.moments
     }
+}
+
+/// What a pulse net that heard the whole song says of each of its looks
+/// (`A_SECOND` a second, each of the music as it sounds at the look's
+/// end): its word on the beat and the bar, as the net that follows the
+/// music as it plays gives it (`grid::Said`), and how likely it holds
+/// each of its tempos.
+#[derive(Default)]
+pub struct Words {
+    pub said: Vec<Said>,
+    pub tempos: Vec<[f32; TEMPOS]>,
+}
+
+/// A pulse net that hears a song whole. One taught to hear as far past
+/// each look as before it (`teach/teach_pulse.py --centered`) says what it
+/// says of a look once it has heard that far past it, and of the song's
+/// last looks once it has heard the silence after it; the net that follows
+/// the music as it plays hears up to each look, and says it at once.
+pub struct Pulse {
+    net: Follower,
+    /// How many looks it has been told (of the song, and of the silence
+    /// after it), and how many of them were the song's.
+    told: usize,
+    looks: usize,
+    words: Words,
+}
+
+/// The net a song is heard whole with (`whole.bin`, written by
+/// `teach/teach_pulse.py --centered`): a pulse net that hears the nineteen
+/// seconds after each look as well as those before, and so says where the
+/// beats and the bars fall and how fast the beat goes with the music still
+/// to come in its ears. (A test may do without it, or name another to try.)
+fn pulse_net() -> Option<Follower> {
+    #[cfg(test)]
+    match std::env::var("BUTTERCANDY_WHOLE_PULSE").ok().as_deref() {
+        Some("0") => return None,
+        Some(path) => {
+            let bytes = std::fs::read(path).expect("BUTTERCANDY_WHOLE_PULSE names a file");
+            return Some(Follower::read(&bytes).expect("a net"));
+        }
+        None => {}
+    }
+    Some(Follower::read(include_bytes!("whole.bin")).expect("whole.bin is no net"))
+}
+
+impl Pulse {
+    pub fn new() -> Option<Self> {
+        Some(Self {
+            net: pulse_net()?,
+            told: 0,
+            looks: 0,
+            words: Words::default(),
+        })
+    }
+
+    /// The song's next look.
+    pub fn hear(&mut self, look: &Look) {
+        self.looks += 1;
+        self.tell(look);
+    }
+
+    fn tell(&mut self, look: &Look) {
+        let delay = self.net.delay();
+        let out = self.net.hear(look);
+        self.told += 1;
+        if self.told > delay {
+            let tempos = &out[4..4 + TEMPOS];
+            let most = tempos.iter().copied().fold(f32::MIN, f32::max);
+            let all: f32 = tempos.iter().map(|x| (x - most).exp()).sum();
+            self.words.said.push(Said::of(out));
+            self.words
+                .tempos
+                .push(std::array::from_fn(|i| (tempos[i] - most).exp() / all));
+        }
+    }
+
+    /// The song has been heard to its end: have the net say its word on
+    /// the song's last looks.
+    pub fn finish(&mut self) {
+        while self.words.said.len() < self.looks {
+            self.tell(&[0.0; WIDTH]);
+        }
+    }
+
+    /// Its word on each look of the song it has heard far enough past.
+    pub fn words(&self) -> &Words {
+        &self.words
+    }
+
+    #[cfg(test)]
+    pub fn into_words(self) -> Words {
+        self.words
+    }
+}
+
+/// The word of a net that heard the song whole (`Words`) on each moment
+/// of it: how near a beat it had the music, and how near the first beat
+/// of a bar. Past its last word, the word of the net that followed the
+/// music as it played (`Moment`), weighed as that is beside this one
+/// (`word`, what this one's counts for).
+fn said_through(whole: &Words, moments: &[Moment], word: [f32; 2]) -> (Vec<f32>, Vec<f32>) {
+    let own = words();
+    let ratio = [0, 1].map(|i| if word[i] > 0.0 { own[i] / word[i] } else { 0.0 });
+    moments
+        .iter()
+        .enumerate()
+        .map(|(k, m)| {
+            // (A moment is heard `SETTLE` of the way into it; a look's
+            // word is of the music as it sounds at the look's end, the
+            // first look's a look into the song.)
+            let t = (k as f64 + SETTLE) / RATE;
+            match ((t * A_SECOND as f64) as usize).checked_sub(1) {
+                None => (0.0, 0.0),
+                Some(i) => match whole.said.get(i) {
+                    Some(said) => {
+                        let ago = (t - (i + 1) as f64 / A_SECOND as f64) as f32;
+                        (said.on_beat(ago, said.period()), said.bar)
+                    }
+                    None => (m.on_beat * ratio[0], m.first * ratio[1]),
+                },
+            }
+        })
+        .unzip()
+}
+
+/// What a net that heard the song whole says of a run of it (moments
+/// `from` to `to`, of a pulse `period` moments long; see `said_of_run`).
+#[derive(Clone, Copy, Debug)]
+struct RunSaid {
+    /// How much of its word holds the tempo of the beat at each level
+    /// (`LEVELS`: half the pulse, the pulse, twice it), as a share of its
+    /// looks over the run; none where that beat is out of reach.
+    held: [Option<f32>; 3],
+    /// How many of its beats go to its bar, by how far round its word on
+    /// the beat and its word on the bar went over the run (each step
+    /// weighed by how sure it was of both); none where it is unsure of
+    /// the bar.
+    beats_to_bar: Option<f32>,
+}
+
+/// The levels a run's beat may be counted at: how many times its pulse's
+/// period the beat's is.
+const LEVELS: [f32; 3] = [0.5, 1.0, 2.0];
+
+/// What a net that heard the song whole says of a run (`RunSaid`); none
+/// where it said nothing of it.
+fn said_of_run(whole: &Words, period: f32, from: usize, to: usize) -> Option<RunSaid> {
+    let look = |k: usize| (((k as f64 + SETTLE) / RATE * A_SECOND as f64) as usize).saturating_sub(1);
+    let (a, b) = (look(from), look(to).min(whole.said.len()));
+    if b < a + 2 {
+        return None;
+    }
+    let held = LEVELS.map(|times| {
+        if !(SHORTEST as f32..=LONGEST as f32).contains(&(period * times)) {
+            return None;
+        }
+        let step = A_DOUBLING * (60.0 * RATE as f32 / (period * times) / SLOWEST).log2();
+        let all: f32 = whole.tempos[a..b]
+            .iter()
+            .map(|likely| {
+                likely
+                    .iter()
+                    .enumerate()
+                    .map(|(c, p)| p * (1.0 - (c as f32 - step).abs() / NEAR_STEPS).max(0.0))
+                    .sum::<f32>()
+            })
+            .sum();
+        Some(all / (b - a) as f32)
+    });
+    let wrap = |d: f32| (d + 0.5).rem_euclid(1.0) - 0.5;
+    let (mut beats, mut bars) = (0.0, 0.0);
+    for w in whole.said[a..b].windows(2) {
+        let sure = w[0].beat_sure.min(w[1].beat_sure) * w[0].bar_sure.min(w[1].bar_sure);
+        beats += sure * wrap(w[1].beat - w[0].beat);
+        bars += sure * wrap(w[1].bar_place - w[0].bar_place);
+    }
+    Some(RunSaid {
+        held,
+        beats_to_bar: (bars >= 1.0).then_some(beats / bars),
+    })
+}
+
+impl RunSaid {
+    /// How many times as likely as the next likeliest level's the net holds
+    /// the likeliest level's tempo (`f32::MAX` where only one level fits).
+    fn surer(&self) -> f32 {
+        let mut held: Vec<f32> = self.held.iter().flatten().copied().collect();
+        held.sort_by(|a, b| b.total_cmp(a));
+        match held[..] {
+            [best, next, ..] => best / next.max(1e-6),
+            _ => f32::MAX,
+        }
+    }
+}
+
+/// The level a run of the song is counted at, as a net that heard the
+/// song whole has it: the one whose tempo its word holds the most; and the
+/// beats to the bar, as many of its beats as its word on the bar goes once
+/// round in (three or four; none where it is unsure). None where it said
+/// nothing of the run.
+fn level_said(said: &RunSaid) -> Option<(f32, Option<usize>)> {
+    let (times, _) = (0..LEVELS.len())
+        .filter_map(|l| said.held[l].map(|h| (LEVELS[l], h)))
+        .max_by(|x, y| x.1.total_cmp(&y.1))?;
+    let meter = said.beats_to_bar.and_then(|r| match r {
+        r if r < 2.5 => None,
+        r if r < 3.5 => Some(3),
+        _ => Some(4),
+    });
+    Some((times, meter))
 }
 
 /// A curve less its slow trend (what it is on average over a third of a
@@ -286,6 +498,55 @@ fn words() -> [f32; 2] {
     #[cfg(not(test))]
     [BEAT_WORD, FIRST_WORD]
 }
+/// Where a pulse net heard the song whole (see `Pulse`): what its word
+/// counts for, as `BEAT_WORD` and `FIRST_WORD` for the net that follows
+/// the music as it plays; whether the tempo it holds likeliest chooses
+/// the level each run of the song is counted at (1), and its bar the
+/// beats to the bar as well (2), or chooses the level only where the song
+/// shows none plainly (`plain_level`) and the net holds that level's tempo
+/// `NET_SURER` times as likely as any other's (3), and then its bar the
+/// beats to the bar as well (4); and whether its word on the bar goes
+/// unheard where the kick falls on nearly every beat, as that net's does.
+/// Measured on real recordings (the chosen half and the held one), the net
+/// that hears the song whole, its word counting four times what the other
+/// net's does and its tempo choosing the level everywhere (1), lays the
+/// beats of the Ballroom pieces F 92.0 and 90.8, with the tempo of 91 and
+/// 90% of them right and the first beat of 88 and 84% of their bars, where
+/// the net that follows the music as it plays did so heard through the
+/// whole file, its word counting as it does there and choosing the level
+/// only where the song shows none plainly (3): 89.7 and 89.8, 87 and 89%,
+/// 84 and 83%. Its word counted for less, it lays fewer beats right on
+/// every level; choosing the level only so (3), it counts the test band's
+/// pop song at twice its tempo; and the beats to the bar taken from its
+/// bar (2, 4) are right less often. (A test may try others.)
+const NET_BEAT: f32 = 8.0;
+const NET_FIRST: f32 = 4.0;
+const NET_LEVEL: u8 = 1;
+const NET_FLOOR: bool = true;
+const NET_SURER: f32 = 2.0;
+fn net_words() -> ([f32; 2], u8, bool) {
+    #[cfg(test)]
+    {
+        let tried = |name: &str, usual: f32| std::env::var(name).ok().and_then(|s| s.parse().ok()).unwrap_or(usual);
+        (
+            [
+                tried("BUTTERCANDY_WHOLE_NET_BEAT", NET_BEAT),
+                tried("BUTTERCANDY_WHOLE_NET_FIRST", NET_FIRST),
+            ],
+            tried("BUTTERCANDY_WHOLE_NET_LEVEL", NET_LEVEL as f32) as u8,
+            tried("BUTTERCANDY_WHOLE_NET_FLOOR", NET_FLOOR as u8 as f32) > 0.0,
+        )
+    }
+    #[cfg(not(test))]
+    ([NET_BEAT, NET_FIRST], NET_LEVEL, NET_FLOOR)
+}
+/// The pulse net's tempos: how many, how many to a doubling, and the
+/// slowest, in beats a minute (see `grid::Said::of`); and how many of
+/// them either side of a tempo count toward it, the nearer the more.
+const TEMPOS: usize = 40;
+const A_DOUBLING: f32 = 16.0;
+const SLOWEST: f32 = 40.0;
+const NEAR_STEPS: f32 = 2.0;
 /// Over how many beats either side of a beat the notes sounding are held
 /// against each other, for how much they change at it: two, so that a
 /// chord that swells in behind its beat still changes most at that beat.
@@ -604,7 +865,13 @@ fn signs(curves: &Curves, pulses: &[usize]) -> Signs {
 /// period (`period`, in moments) the beat's is, and the beats to the bar.
 /// (See the head of this file.)
 fn level(signs: &Signs, period: f32) -> (f32, usize) {
-    const LEVELS: [f32; 3] = [0.5, 1.0, 2.0];
+    plain_level(signs, period).unwrap_or((1.0, 4))
+}
+
+/// The level, where the song shows it plainly: where the kick and the
+/// snare take turns plainly, or the song comes round in threes (none
+/// where neither shows, and the level nearest 120 a minute is taken).
+fn plain_level(signs: &Signs, period: f32) -> Option<(f32, usize)> {
     let fits = |times: f32| (SHORTEST as f32..=LONGEST as f32).contains(&(period * times));
     let most = |of: &[f32; 3]| {
         (0..3)
@@ -614,12 +881,11 @@ fn level(signs: &Signs, period: f32) -> (f32, usize) {
     };
     // The kick and the snare, where they take turns plainly.
     if let Some((times, _)) = most(&signs.turns).filter(|m| m.1 >= TURNS) {
-        return (times, 4);
+        return Some((times, 4));
     }
-    if let Some((times, _)) = most(&signs.threes).filter(|m| m.1 >= THREES) {
-        return (times, 3);
-    }
-    (1.0, 4)
+    most(&signs.threes)
+        .filter(|m| m.1 >= THREES)
+        .map(|(times, _)| (times, 3))
 }
 
 /// A run of the song at one tempo: the stretches and the moments it is
@@ -757,7 +1023,16 @@ fn straight(o: &[f32], beats: &[usize], from: usize, to: usize) -> Option<Vec<f6
 /// in bars of `meter`. A bar's first beat is where the low end comes in
 /// and where the notes sounding change; a bar is as long as the last
 /// unless a good deal says otherwise.
-fn bars(moments: &[Moment], curves: &Curves, beats: &[usize], meter: usize) -> Vec<(u8, u8)> {
+/// A pulse net's word on where bars begin, moment by moment (how near a
+/// bar's first beat it had the music); what it counts for; and whether it
+/// goes unheard where the kick falls on nearly every beat.
+struct FirstSaid<'a> {
+    near: &'a [f32],
+    word: f32,
+    floor: bool,
+}
+
+fn bars(moments: &[Moment], curves: &Curves, said: &FirstSaid, beats: &[usize], meter: usize) -> Vec<(u8, u8)> {
     let n = beats.len();
     if n < 2 {
         return vec![(meter as u8, 0); n];
@@ -770,8 +1045,8 @@ fn bars(moments: &[Moment], curves: &Curves, beats: &[usize], meter: usize) -> V
         .iter()
         .map(|&beat| {
             let at = beat.saturating_sub(SOUNDED);
-            (at.saturating_sub(3)..(at + 4).min(moments.len()))
-                .map(|j| moments[j].first)
+            (at.saturating_sub(3)..(at + 4).min(said.near.len()))
+                .map(|j| said.near[j])
                 .fold(0.0, f32::max)
         })
         .collect();
@@ -788,9 +1063,9 @@ fn bars(moments: &[Moment], curves: &Curves, beats: &[usize], meter: usize) -> V
         .filter(|&i| kick[i.saturating_sub(2)..(i + 3).min(n)].contains(&true))
         .count();
     let kicked = kick.iter().filter(|&&k| k).count();
-    let floor = kicked > 0 && kicked as f32 >= FLOOR * about as f32;
+    let floor = said.floor && kicked > 0 && kicked as f32 >= FLOOR * about as f32;
     let word = if told_mean > 0.02 && !floor {
-        words()[1] / told_mean
+        said.word / told_mean
     } else {
         0.0
     };
@@ -898,10 +1173,13 @@ struct Found {
     middles: Vec<f32>,
     /// (Each run: its pulse, what told its level, and the level.)
     #[cfg(test)]
-    told: Vec<(f32, Signs, f32, usize)>,
+    told: Vec<(f32, Signs, f32, usize, Option<RunSaid>)>,
+    /// (The curves the beats and the bars were found by: see `kept`.)
+    #[cfg(test)]
+    kept: Vec<Vec<f32>>,
 }
 
-fn find(moments: &[Moment]) -> Option<Found> {
+fn find(moments: &[Moment], whole: Option<&Words>) -> Option<Found> {
     let n = moments.len();
     if n < 4 * LONGEST {
         return None;
@@ -947,9 +1225,22 @@ fn find(moments: &[Moment]) -> Option<Found> {
     // The beats are laid by the new sound and by the pulse net's word on
     // where the beats fall, where the song was heard with one: how near
     // a beat it had each moment, moved to where a beat's new sound
-    // stands highest.
-    let said = later(moments.iter().map(|m| m.on_beat).collect(), SOUNDED);
-    let [word, _] = words();
+    // stands highest. (Where a net heard the song whole, its word: see
+    // `Pulse`.)
+    let net = net_words();
+    let (near, first, [word, first_word], floor) = match whole {
+        Some(whole) => {
+            let (near, first) = said_through(whole, moments, net.0);
+            (near, first, net.0, net.2)
+        }
+        None => (
+            moments.iter().map(|m| m.on_beat).collect(),
+            moments.iter().map(|m| m.first).collect(),
+            words(),
+            true,
+        ),
+    };
+    let said = later(near, SOUNDED);
     let by: Vec<f32> = o.iter().zip(&said).map(|(o, said)| o + word * said).collect();
     let mut pulses = lay(&by, &period);
     // A pulse that is three of something (the music's notes fall a third
@@ -978,9 +1269,19 @@ fn find(moments: &[Moment]) -> Option<Found> {
     for &(a, b, from, to) in &runs {
         let pulse = periods[a..b].iter().sum::<f32>() / (b - a) as f32;
         let signs = signs(&curves, &within(&pulses, from, to));
-        let (times, meter) = level(&signs, pulse);
+        let (mut times, mut meter) = level(&signs, pulse);
+        let said = whole.and_then(|w| said_of_run(w, pulse, from, to));
+        let heeded = said.as_ref().filter(|said| match net.1 {
+            1 | 2 => true,
+            3 | 4 => plain_level(&signs, pulse).is_none() && said.surer() >= NET_SURER,
+            _ => false,
+        });
+        if let Some((by, beats)) = heeded.and_then(level_said) {
+            times = by;
+            meter = beats.filter(|_| matches!(net.1, 2 | 4)).unwrap_or(meter);
+        }
         #[cfg(test)]
-        told.push((pulse, signs, times, meter));
+        told.push((pulse, signs, times, meter, said));
         moved |= times != 1.0;
         for (p, m) in period[from..to].iter_mut().zip(&mut meters[from..to]) {
             *p *= times;
@@ -1004,6 +1305,19 @@ fn find(moments: &[Moment]) -> Option<Found> {
         }
     }
     let laid = all;
+    #[cfg(test)]
+    let kept = vec![
+        by.clone(),
+        period.clone(),
+        curves.low.clone(),
+        curves.turn.clone(),
+        later(first.clone(), SOUNDED),
+        meters.iter().map(|&m| m as f32).collect(),
+        o.clone(),
+        (0..n)
+            .map(|k| ((k as f64 + SETTLE) / RATE - LATE as f64) as f32)
+            .collect(),
+    ];
     // The bars, run by run.
     let mut bars_of = Vec::with_capacity(laid.len());
     let mut from = 0;
@@ -1012,7 +1326,12 @@ fn find(moments: &[Moment]) -> Option<Found> {
         let to = (from..laid.len())
             .find(|&i| meters[laid[i]] != meter)
             .unwrap_or(laid.len());
-        for (meter, first) in bars(moments, &curves, &laid[from..to], meter) {
+        let said = FirstSaid {
+            near: &first,
+            word: first_word,
+            floor,
+        };
+        for (meter, first) in bars(moments, &curves, &said, &laid[from..to], meter) {
             // (As a place among all the song's beats.)
             bars_of.push((meter, ((from + first as usize) % meter as usize) as u8));
         }
@@ -1029,7 +1348,20 @@ fn find(moments: &[Moment]) -> Option<Found> {
         middles: (0..stretches.len()).map(middle).collect(),
         #[cfg(test)]
         told,
+        #[cfg(test)]
+        kept,
     })
+}
+
+/// The curves a song's beats and bars are found by, moment by moment, for
+/// trying other ways of finding them: what the beats are laid by, the
+/// beat's period, the low end's new sound, how much the notes change, the
+/// pulse net's word on bars' first beats (moved as its word on the beats
+/// is), the beats to the bar, the new sound against what is usual about
+/// it, and the time each moment stands for in the song, in seconds.
+#[cfg(test)]
+pub fn kept(moments: &[Moment], whole: Option<&Words>) -> Vec<Vec<f32>> {
+    find(moments, whole).map(|found| found.kept).unwrap_or_default()
 }
 
 /// What says how plainly the music has each beat that was laid (see
@@ -1075,8 +1407,14 @@ fn plainness(found: &Found) -> Vec<[f32; 5]> {
 }
 
 /// Find how a song goes, from what was heard of it moment by moment.
+#[cfg(test)]
 pub fn map(moments: &[Moment]) -> Map {
-    let Some(found) = find(moments) else {
+    map_with(moments, None)
+}
+
+/// The same, where a net heard the song whole (`Pulse`) and said `whole`.
+pub fn map_with(moments: &[Moment], whole: Option<&Words>) -> Map {
+    let Some(found) = find(moments, whole) else {
         return Map::default();
     };
     let (laid, o) = (&found.laid, &found.o);
@@ -1121,16 +1459,26 @@ pub fn map(moments: &[Moment]) -> Map {
 
 /// What a song's level was chosen by, run by run: for a table.
 #[cfg(test)]
-pub fn explain(moments: &[Moment]) -> String {
-    let Some(found) = find(moments) else {
+pub fn explain(moments: &[Moment], whole: Option<&Words>) -> String {
+    let Some(found) = find(moments, whole) else {
         return String::new();
     };
     found
         .told
         .iter()
-        .map(|(pulse, s, times, meter)| {
+        .map(|(pulse, s, times, meter, said)| {
+            let net = said.map_or(String::new(), |said| {
+                let held = said.held.map(|h| h.map_or("-".to_string(), |h| format!("{h:.2}")));
+                format!(
+                    " net x2 {} x1 {} x.5 {} beats to the bar {}",
+                    held[0],
+                    held[1],
+                    held[2],
+                    said.beats_to_bar.map_or("-".to_string(), |r| format!("{r:.2}"))
+                )
+            });
             format!(
-                "[pulse {:.1} turns {:+.2?} threes {:+.2?} inside {:+.2} -> x{} in {}]",
+                "[pulse {:.1} turns {:+.2?} threes {:+.2?} inside {:+.2}{net} -> x{} in {}]",
                 6000.0 / pulse,
                 s.turns,
                 s.threes,
@@ -1147,7 +1495,7 @@ pub fn explain(moments: &[Moment]) -> String {
 /// with when the beat falls: for a table.
 #[cfg(test)]
 pub fn firsts(moments: &[Moment]) -> Vec<(f64, f32, f32)> {
-    let Some(found) = find(moments) else {
+    let Some(found) = find(moments, None) else {
         return Vec::new();
     };
     let (heavy, turn) = firstness(moments, &Curves::new(moments), &found.laid);
@@ -1161,7 +1509,7 @@ pub fn firsts(moments: &[Moment]) -> Vec<(f64, f32, f32)> {
 /// falls: for a table.
 #[cfg(test)]
 pub fn plain(moments: &[Moment]) -> Vec<(f64, [f32; 5])> {
-    let Some(found) = find(moments) else {
+    let Some(found) = find(moments, None) else {
         return Vec::new();
     };
     let at = found.laid.iter().map(|&t| t as f64 / RATE);

@@ -13,12 +13,14 @@
 - Music a Mac has copied or zipped no longer lists every song twice.
 - Playing a music file no longer crashes buttercandy when the song moves on to another part.
 - Press `E` to see what buttercandy hears: the song and its part, the tempo and the beat, the key and the chord, and who is singing or playing.
-- The beat is followed better in real music, fast music such as drum and bass at its real tempo, and it is found again sooner after a pause or a change of song.
-- A music file's beats and bars are worked out from the whole song.
+- The beat is followed better in real music, fast music such as drum and bass at its real tempo, and it is found sooner when a song begins, and again after a pause or a change of song.
+- The first beat of each bar is found right more often, and sooner when a song begins.
+- A music file's beats, bars and parts are worked out from the whole song.
 - The chord shown is right far more often, and changes less often.
 - Changes from one part of a song to the next are found far more often, and a part that comes back is known again.
+- The kind of part playing (a verse, a chorus...) is named right more often.
 - In music from system audio or a microphone, a new song is noticed far more often, even when one runs straight into the next, and a pause is no longer taken for one.
-- Snares are heard far better in real music.
+- Snares and hi-hats are heard far better in real music, even under a whole band.
 - In Marcus's Duel, the fighters bow to each other when a new song begins.
 
 ## 1.0.4

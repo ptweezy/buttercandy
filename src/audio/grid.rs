@@ -20,6 +20,17 @@
 //! The clock is shown as far on as the new sound is late (`LATE`), so the
 //! grid's beat falls when the music's sounds, and not when it is heard.
 //!
+//! A song just begun is too little to find the beat in: the grid looks for
+//! it once it has two seconds of the song, and has hold of it some seconds
+//! after that. Until it has hold, the count shown is the pulse net's
+//! (`LEADS`), which has heard a great many songs begin and needs less: a
+//! second count, put where the net has the beat at every word it says,
+//! that runs at the tempo the net names. The grid's own clock goes on all
+//! the while as it would alone, and from when it has hold the count shown
+//! is its own, from whichever of its beats is nearest where the net's
+//! count was. So again after a silence (but a pause that whoever plays the
+//! music has told of), from which the net hears afresh as the grid does.
+//!
 //! Music repeats at half and at twice its beat as well, and which of them
 //! is the beat the preference for usual tempos only guesses. Where the
 //! kick and the snare plainly take turns, the beat is the level they take
@@ -226,7 +237,7 @@ pub struct Told {
 
 #[cfg(test)]
 impl Told {
-    pub const NUMBERS: usize = 38 + super::form::Said::NUMBERS;
+    pub const NUMBERS: usize = 40 + super::form::Said::NUMBERS;
 
     /// As numbers (nothing is -1), and from them.
     pub fn numbers(&self) -> [f32; Self::NUMBERS] {
@@ -245,11 +256,19 @@ impl Told {
         out[30] = self.pitch;
         out[31] = self.first;
         let said = &self.said;
-        out[32..37].copy_from_slice(&[said.tempo, said.tempo_sure, said.beat, said.beat_sure, said.bar]);
-        out[37] = self.said_for;
+        out[32..39].copy_from_slice(&[
+            said.tempo,
+            said.tempo_sure,
+            said.beat,
+            said.beat_sure,
+            said.bar,
+            said.bar_place,
+            said.bar_sure,
+        ]);
+        out[39] = self.said_for;
         match &self.form {
-            Some(said) => out[38..].copy_from_slice(&said.numbers()),
-            None => out[38] = -1.0,
+            Some(said) => out[40..].copy_from_slice(&said.numbers()),
+            None => out[40] = -1.0,
         }
         out
     }
@@ -289,9 +308,11 @@ impl Told {
                 beat: n[34],
                 beat_sure: n[35],
                 bar: n[36],
+                bar_place: n[37],
+                bar_sure: n[38],
             },
-            said_for: n[37],
-            form: (n[38] >= 0.0).then(|| super::form::Said::from(&n[38..])),
+            said_for: n[39],
+            form: (n[40] >= 0.0).then(|| super::form::Said::from(&n[40..])),
         }
     }
 }
@@ -351,13 +372,40 @@ const WORD_SPREAD: f32 = 0.15;
 /// where they miss them (times how sure the net is). Music plays off the
 /// beat as hard as on it, and the net has heard which is which.
 const BEAT_WORD: f32 = 3.0;
+/// Until the grid has hold of the music (its own `sure` at `HELD`), the
+/// beat shown is the pulse net's: a count set to where the net has the
+/// beat at every word it says, however unsure it is (`LEADS`: measured, a
+/// count that ran on at the net's tempo while it was unsure counted fewer
+/// of a song's first beats), and that runs at the tempo the net names. A
+/// song just begun is too little for the grid to find the beat in, and the
+/// net, which has heard a great many, finds it sooner. The grid's own
+/// clock goes on all the while as it would alone, and is shown from when
+/// it has hold. (Before the net has said anything, the count stands
+/// still.) Measured on real recordings, of the beats in a song's first ten
+/// seconds this counts 70 in a hundred where the grid alone counted 61
+/// (ballroom dances), and 74 where it counted 64 (pop songs), and nothing
+/// after them changes. Handing over later (`HELD`) added a point at most
+/// to those, and showed fast dances at half their speed, and the bars
+/// begun on the wrong beat, for longer.
+const LEADS: f32 = 0.0;
+const HELD: f32 = 0.3;
+/// How sure of the bar the net must be for its word to set the bars
+/// (`lead_bars`): measured on the marked recordings' first ten seconds,
+/// the installed net has the bar right at 64 to 83 in a hundred of the
+/// beats it is this sure of, against 40 to 49 of the rest.
+const BAR_SURE: f32 = 0.5;
+/// How near the grid's tempo the net's must be (in octaves) for its word
+/// on the bar to count for the grid's own beats (as for its word on the
+/// first beat: `PULSE_AGREES` in analysis.rs).
+const BAR_AGREES: f64 = 0.14;
 
 /// The pulse net's word on the beat (pulse.bin): how many beats a minute
 /// it takes the music at (0 for no word) and how sure it is of that,
 /// 0..1; how far through the beat it has the music, 0..1 (0 on the beat,
 /// as the music sounds and not as it is heard), and how sure of that;
-/// and how near the first beat of a bar it has the music, 0..1 (1 on it,
-/// 0 a beat to either side).
+/// how near the first beat of a bar it has the music, 0..1 (1 on it,
+/// 0 a beat to either side); and how far through the bar, 0..1 (0 on its
+/// first beat, as the music sounds), and how sure of that.
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub struct Said {
     pub tempo: f32,
@@ -365,9 +413,50 @@ pub struct Said {
     pub beat: f32,
     pub beat_sure: f32,
     pub bar: f32,
+    pub bar_place: f32,
+    pub bar_sure: f32,
 }
 
 impl Said {
+    /// The pulse net's answers to a look (`teach/teach_pulse.py`): the
+    /// first two are a point on a circle, once round for a beat, and the
+    /// further out the point the surer the net; the next two the same for
+    /// the bar (the first of them also how near its first beat the music
+    /// is); and from the fifth on, how likely each of forty tempos is,
+    /// sixteen to a doubling from 40 beats a minute up. How fast: the
+    /// likeliest tempo and the ones beside it, weighed by how likely each
+    /// is, and how much of all that is likely they hold.
+    pub fn of(out: &[f32]) -> Self {
+        let tempos = &out[4..];
+        let likeliest = Self::likeliest(out);
+        let most = tempos[likeliest];
+        let all: f32 = tempos.iter().map(|x| (x - most).exp()).sum();
+        let beside = likeliest.saturating_sub(1)..(likeliest + 2).min(tempos.len());
+        let (mut held, mut step) = (0.0, 0.0);
+        for i in beside {
+            let likely = (tempos[i] - most).exp() / all;
+            held += likely;
+            step += likely * i as f32;
+        }
+        Self {
+            tempo: 40.0 * 2f32.powf(step / held / 16.0),
+            tempo_sure: held,
+            beat: (out[1].atan2(out[0]) / std::f32::consts::TAU).rem_euclid(1.0),
+            beat_sure: out[0].hypot(out[1]).min(1.0),
+            bar: out[2].clamp(0.0, 1.0),
+            bar_place: (out[3].atan2(out[2]) / std::f32::consts::TAU).rem_euclid(1.0),
+            bar_sure: out[2].hypot(out[3]).min(1.0),
+        }
+    }
+
+    /// Which of the forty tempos the net holds likeliest (see `of`).
+    pub fn likeliest(out: &[f32]) -> usize {
+        let tempos = &out[4..];
+        (0..tempos.len())
+            .max_by(|&a, &b| tempos[a].total_cmp(&tempos[b]))
+            .unwrap_or(0)
+    }
+
     /// How near a beat the net has the music, `ago` seconds after it
     /// said so, where a beat takes `period` seconds: 1 on its beat and 0
     /// from a quarter of a beat off it, times how sure it is. (Its word
@@ -486,6 +575,7 @@ pub struct Grid {
     settled: f32,
     against: f32,
     quiet: f32,
+    after_silence: bool,
     /// Scratch: the autocorrelation of the newest samples alone. For how
     /// long they have gone at another tempo than the clock's, in seconds.
     near: Vec<f32>,
@@ -565,6 +655,41 @@ pub struct Grid {
     said_for: f32,
     words: (f32, f32),
     on_beat: [f32; SPAN],
+    /// Whether the grid has hold of the music (see `HELD`); the count the
+    /// net leads (see `LEADS`) and the seconds a beat takes by it (0 until
+    /// the net has said where the beat is), and whether it was shown last;
+    /// and how sure the net and the grid must be, and how unsure the grid
+    /// may grow before the net leads again (0: never), as a test may try
+    /// others.
+    held: bool,
+    led: f64,
+    led_period: f64,
+    led_first: usize,
+    was_led: bool,
+    lead: (f32, f32, bool),
+    /// Whether the net leads again, too, where a song is told with no
+    /// silence before it (see `lead_anew`).
+    lead_song: bool,
+    /// Whether the net's word on the bar sets the bars: of the count it
+    /// leads, and of the grid's own until the grid has claimed bars of
+    /// its own (see `bar_led` and `choose_bars`); and that word, as each
+    /// of the two counts has it. Measured on real recordings, at the
+    /// marked beats of a song's first ten seconds the count shown then
+    /// stands on the beat, at its place in the bar, at 36 in a hundred
+    /// where it stood at 32 without (ballroom dances), and 58 where it
+    /// stood at 52 (pop songs); on those it was not chosen on, 38 against
+    /// 34 and 63 against 55. The bars after that are as they were.
+    lead_bars: bool,
+    /// How sure of the bar the net must be for its word to count, and for
+    /// how many beats running another first beat must be said before it
+    /// takes over (`BAR_SURE` and 2; a test may try others).
+    bar_sure: f32,
+    bar_move: u32,
+    /// How many beats are tallied before the grid claims bars of its own
+    /// (`CLAIM`; a test may try others).
+    claim: u32,
+    led_bars: Steady,
+    clock_bars: Steady,
     /// Beats to the bar (three or four), and for how many beats running
     /// the other has looked likelier.
     meter: usize,
@@ -621,6 +746,54 @@ impl Grid {
         (TEMPO_WORD, BEAT_WORD)
     }
 
+    /// How sure the net must be for the count it leads to follow it (see
+    /// `LEADS`), how sure the grid for it to have hold, and whether the net
+    /// leads again after a silence (a test may try others; a net that must
+    /// be more than wholly sure never leads).
+    fn lead() -> (f32, f32, bool) {
+        #[cfg(test)]
+        {
+            let tried = |name: &str, usual: f32| std::env::var(name).ok().and_then(|s| s.parse().ok()).unwrap_or(usual);
+            (
+                tried("BUTTERCANDY_LEAD_SURE", LEADS),
+                tried("BUTTERCANDY_LEAD_UNTIL", HELD),
+                tried("BUTTERCANDY_LEAD_AGAIN", 1.0) > 0.0,
+            )
+        }
+        #[cfg(not(test))]
+        (LEADS, HELD, true)
+    }
+
+    /// Whether the net leads again where a song is told with no silence
+    /// before it, until the grid has hold of the new one (a test may turn
+    /// it off). Measured on recordings run together, in the first ten
+    /// seconds after each change the count has 1.5 to 4.7 more of the
+    /// beats in a hundred, on both halves, and nothing else changes.
+    fn lead_song() -> bool {
+        #[cfg(test)]
+        {
+            !std::env::var("BUTTERCANDY_LEAD_SONG").is_ok_and(|s| s == "0")
+        }
+        #[cfg(not(test))]
+        true
+    }
+
+    /// Whether the net's word on the bar sets the bars (a test may turn
+    /// it off).
+    fn lead_bars() -> bool {
+        Self::tried::<u8>("BUTTERCANDY_LEAD_BARS").is_none_or(|v| v > 0)
+    }
+
+    /// A value a test is trying in place of a setting (none outside tests).
+    fn tried<T: std::str::FromStr>(_name: &str) -> Option<T> {
+        #[cfg(test)]
+        {
+            std::env::var(_name).ok().and_then(|s| s.parse().ok())
+        }
+        #[cfg(not(test))]
+        None
+    }
+
     /// Advance by `dt` seconds on a hop that was kept.
     pub fn hear(&mut self, hop: &Hop, dt: f32) {
         self.update(&hop.flux, &hop.level, &hop.classes, hop.hits, hop.live, dt);
@@ -662,6 +835,7 @@ impl Grid {
             settled: 0.0,
             against: 0.0,
             quiet: 0.0,
+            after_silence: false,
             near: vec![0.0; FAR + 1],
             other_for: 0.0,
             songs: 0,
@@ -697,6 +871,19 @@ impl Grid {
             said_for: 0.0,
             words: Self::words(),
             on_beat: [0.0; SPAN],
+            held: false,
+            led: 0.0,
+            led_period: 0.0,
+            led_first: 0,
+            was_led: false,
+            lead: Self::lead(),
+            lead_song: Self::lead_song(),
+            lead_bars: Self::lead_bars(),
+            bar_sure: Self::tried("BUTTERCANDY_BAR_SURE").unwrap_or(BAR_SURE),
+            bar_move: Self::tried("BUTTERCANDY_BAR_MOVE").unwrap_or(2),
+            claim: Self::tried("BUTTERCANDY_CLAIM").unwrap_or(CLAIM),
+            led_bars: Steady::default(),
+            clock_bars: Steady::default(),
             meter: 4,
             other: 0,
             first: 0,
@@ -735,6 +922,15 @@ impl Grid {
     /// plus a multiple of `meter()`.
     pub fn first(&self) -> usize {
         self.showing.1
+    }
+
+    /// The bars of the count the grid hears by (`heard()`): which beat of
+    /// it begins one, and the beats to the bar. The count shown may run
+    /// apart from that one (where the net led it, or a song known is
+    /// shown), and `first()` is of the count shown.
+    pub fn own_bars(&self) -> (usize, usize) {
+        let meter = self.meter.max(1);
+        (self.first % meter, meter)
     }
 
     #[cfg(test)]
@@ -812,6 +1008,7 @@ impl Grid {
         }
         self.level = *level;
         // After a silence, what sounds is heard afresh.
+        self.after_silence = false;
         let hush = !live || level.iter().zip(&self.peaks).all(|(level, peak)| *level <= HUSH * peak);
         if hush {
             self.quiet += dt;
@@ -833,6 +1030,13 @@ impl Grid {
                 // little beside what is to come.)
                 self.begin_again(0);
                 self.sure *= 0.5;
+                // (Unless it was a pause whoever plays the music has told
+                // of, the net hears afresh too, and its beat is shown until
+                // the grid has hold again.)
+                self.after_silence = !self.same;
+                if self.lead.2 && !self.same {
+                    self.let_go();
+                }
                 for tally in [&mut self.heavy, &mut self.turns] {
                     for v in tally.iter_mut() {
                         *v *= 0.25;
@@ -874,6 +1078,30 @@ impl Grid {
             self.on_beat();
         }
 
+        // ---- the net's count ------------------------------------------------
+        // Until the grid has hold: at every moment where the net has the
+        // beat, as near as the count can be put there without going back
+        // (its word is of the music as it sounds, and the count is kept as
+        // the clock is, `LATE` behind that); between its words, and while it
+        // is unsure, running at the tempo it named. From when the grid has
+        // hold, the grid's own.
+        let said = self.said;
+        if self.held {
+            (self.led, self.led_period) = (self.clock, self.period);
+        } else if said.tempo > 0.0 && said.beat_sure >= self.lead.0 {
+            self.led_period = said.period().clamp(FASTEST as f64 / RATE, LONGEST as f64 / RATE);
+            let step = dt as f64 / self.led_period;
+            let at = said.beat as f64 + (self.said_for - LATE) as f64 / self.led_period;
+            let off = (at - self.led.fract() + 0.5).rem_euclid(1.0) - 0.5;
+            let was = self.led;
+            self.led += (step + off).max(step * 0.25);
+            if self.lead_bars && self.led.floor() > was.floor() {
+                self.bar_led(said);
+            }
+        } else if self.led_period > 0.0 {
+            self.led += dt as f64 / self.led_period;
+        }
+
         // ---- looking for the beat ---------------------------------------------
         self.since += dt;
         if live && self.since >= EVERY && self.filled >= LEAST {
@@ -892,6 +1120,7 @@ impl Grid {
     /// the last of the music that was listened to, the clock having run on
     /// at the tempo meanwhile.
     pub fn show(&mut self, lead: f32) {
+        let led = !self.held && self.lead.0 <= 1.0;
         let (count, period, first, meter) = match self.known {
             // (Known where the picture's clock stands, not `lead` behind it.)
             Some(k) => {
@@ -900,10 +1129,32 @@ impl Grid {
             }
             None => {
                 self.lock = self.sure;
-                let count = self.clock + (lead + LATE) as f64 / self.period;
-                (count, self.period, self.first, self.meter)
+                // (Until the grid has hold, the net's count; and its bars
+                // from where it began, for which beat begins one the grid
+                // has found of its own count.)
+                let (count, period) = if !led {
+                    (self.clock + (lead + LATE) as f64 / self.period, self.period)
+                } else if self.led_period > 0.0 {
+                    (self.led + (lead + LATE) as f64 / self.led_period, self.led_period)
+                } else {
+                    (self.led, self.period)
+                };
+                (count, period, if led { self.led_first } else { self.first }, self.meter)
             }
         };
+        // (Where it goes over from the net's count to the grid's, it goes
+        // on from where it was: to whichever of the grid's beats is nearest
+        // the one it was at.)
+        if self.known.is_none() && led != self.was_led {
+            self.shift -= (count + self.shift as f64 - self.shown).round() as i64;
+        }
+        // (Taken up at once.)
+        let first = if self.known.is_none() && !led {
+            self.first
+        } else {
+            first
+        };
+        self.was_led = led;
         // The count shown only ever runs forward (but for the small steps
         // back that put it right), and without a leap. Where what is known
         // counts from somewhere else (another song, another place in this
@@ -947,6 +1198,21 @@ impl Grid {
         // (The net speaks of the music as it is now: of the beat that has
         // just begun.)
         self.advised[(self.clock.floor() as i64).rem_euclid(ROUND as i64) as usize] += self.advice;
+        // (And its word on where in the bar this beat falls, where it goes
+        // at the grid's tempo: for the bars until the grid has claimed its
+        // own.)
+        if self.lead_bars {
+            let meter = self.meter.max(1) as i64;
+            let said = self.said;
+            let agrees = said.tempo > 0.0 && (said.period() / self.period).log2().abs() < BAR_AGREES;
+            let place = if agrees {
+                self.place(said, self.period, meter)
+            } else {
+                None
+            };
+            self.clock_bars
+                .hear(self.clock.floor() as i64, place, meter, self.bar_move);
+        }
         // What fell on the beat that has just ended: the most of the low
         // end's new sound within a few samples of where it began; and how
         // much of its notes were not among the notes of the beat before
@@ -982,6 +1248,7 @@ impl Grid {
         self.heavy = [0.0; ROUND];
         self.turns = [0.0; ROUND];
         self.advised = [0.0; ROUND];
+        self.clock_bars = Steady::default();
         self.rival = (self.first, 0);
         self.other = 0;
         self.tallied = 0;
@@ -1106,6 +1373,12 @@ impl Grid {
         self.quiet >= LET_GO && !self.same
     }
 
+    /// Whether the music has just sounded again after a silence of
+    /// `LET_GO` or more that whoever plays it has not said was a pause.
+    pub fn after_a_silence(&self) -> bool {
+        self.after_silence
+    }
+
     /// Another song has begun a moment ago, with no silence before it:
     /// so says the mind (mind.rs), which hears a change of song in the
     /// sound itself. It is counted, unless a song was told in the last
@@ -1118,6 +1391,7 @@ impl Grid {
         }
         self.told_song();
         self.begin_again(SINCE);
+        self.lead_anew();
     }
 
     /// Whether the period `at` is a simple multiple of the clock's.
@@ -1202,6 +1476,7 @@ impl Grid {
                 self.meter = other;
                 self.other = 0;
                 self.rival = (0, 0);
+                self.clock_bars = Steady::default();
                 let f = self.firstness_advised(other);
                 self.first = (0..other).max_by(|&a, &b| f[a].total_cmp(&f[b])).unwrap_or(0);
             }
@@ -1218,9 +1493,13 @@ impl Grid {
         // no claim to it: for the first bars, it is whichever looks most
         // like the first.)
         if !self.claimed {
-            self.first = best;
-            self.rival = (best, 0);
-            self.claimed = self.tallied >= CLAIM;
+            self.first = if self.lead_bars && self.clock_bars.set {
+                self.clock_bars.first % meter
+            } else {
+                best
+            };
+            self.rival = (self.first, 0);
+            self.claimed = self.tallied >= self.claim;
             return;
         }
         if best != self.first && f[best] > f[self.first] + 0.1 {
@@ -1362,6 +1641,7 @@ impl Grid {
                 if self.other_for >= OTHER {
                     if self.by_tempo && self.time - self.told_at >= LASTS && self.another(n) {
                         self.told_song();
+                        self.lead_anew();
                     }
                     self.begin_again(RECENT);
                     return;
@@ -1671,11 +1951,111 @@ impl Grid {
         // that has, a little at a time, so one odd beat does not throw it.
         let gain = if self.sure < 0.3 || jumped { 0.7 } else { 0.25 };
         self.nudge = off * gain;
+        // It has hold from when it is sure enough of the beat.
+        if self.sure >= self.lead.1 {
+            self.held = true;
+        }
+    }
+
+    /// A song told with no silence before it (by the mind, or by its tempo
+    /// and its sound): where the net is to lead there too (`lead_song`),
+    /// the grid lets go of the song before and must be sure of the new
+    /// one before it has hold again.
+    fn lead_anew(&mut self) {
+        if self.lead_song && self.lead.2 {
+            self.sure = 0.0;
+            self.let_go();
+        }
+    }
+
+    /// The grid no longer has hold: the net leads again, from the grid's
+    /// count and bars as they stand.
+    fn let_go(&mut self) {
+        if self.held {
+            self.held = false;
+            self.led_first = self.first;
+        }
+        self.led_bars = Steady::default();
+    }
+
+    /// A beat of the count the net leads has just begun: where the net
+    /// has it in its bar sets the bars, once the net is `BAR_SURE` of that
+    /// and has said so of two beats running; and another place takes over
+    /// only where it has said that of two beats running more.
+    fn bar_led(&mut self, said: Said) {
+        let n = self.led.floor() as i64;
+        let meter = self.meter.max(1) as i64;
+        let place = self.place(said, self.led_period, meter);
+        self.led_bars.hear(n, place, meter, self.bar_move);
+        if self.led_bars.set {
+            self.led_first = self.led_bars.first;
+        }
+    }
+
+    /// Where in a bar of `meter` beats the net has the beat that a count
+    /// running at `period` seconds a beat has just begun: none where it is
+    /// less than `bar_sure` of it.
+    fn place(&self, said: Said, period: f64, meter: i64) -> Option<i64> {
+        if said.bar_sure < self.bar_sure || period <= 0.0 {
+            return None;
+        }
+        // (Its word is of a look's end, and the count is kept `LATE`
+        // behind the music.)
+        let bar = said.bar_place as f64 + (self.said_for - LATE) as f64 / (period * meter as f64);
+        Some(((bar * meter as f64).round() as i64).rem_euclid(meter))
     }
 }
 
 impl Default for Grid {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// The net's word on the bar, beat by beat, as one count has it: its
+/// place for the last beat counted (the beat, the place); the first beat
+/// of a bar it set, and whether it has set one; and another first beat
+/// it has said since, for how many beats running.
+#[derive(Clone, Copy, Default)]
+struct Steady {
+    said: Option<(i64, usize)>,
+    first: usize,
+    set: bool,
+    rival: (usize, u32),
+}
+
+impl Steady {
+    /// Beat `n` of the count has just begun, and the net has it at
+    /// `place` in a bar of `meter` beats (none where it is not sure of
+    /// that). The bars are set once it has said so of two beats running,
+    /// and another first beat takes over only where that has been said
+    /// of two beats running `moves` times more.
+    fn hear(&mut self, n: i64, place: Option<i64>, meter: i64, moves: u32) {
+        let Some(place) = place else {
+            self.said = None;
+            return;
+        };
+        let agreed = self
+            .said
+            .is_some_and(|(m, p)| m + 1 == n && (p as i64 + 1).rem_euclid(meter) == place);
+        self.said = Some((n, place as usize));
+        if !agreed {
+            return;
+        }
+        let first = (n - place).rem_euclid(meter) as usize;
+        if !self.set {
+            (self.first, self.set, self.rival) = (first, true, (first, 0));
+        } else if first != self.first % meter as usize {
+            self.rival = if self.rival.0 == first {
+                (first, self.rival.1 + 1)
+            } else {
+                (first, 1)
+            };
+            if self.rival.1 >= moves {
+                (self.first, self.rival) = (first, (first, 0));
+            }
+        } else {
+            self.rival.1 = 0;
+        }
     }
 }

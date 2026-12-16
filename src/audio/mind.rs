@@ -85,10 +85,16 @@ const RHYTHM_OUT: usize = 24;
 /// for how many chunks running (one chunk's sureness comes and goes
 /// within a song; a change of song stays); not again until it has been
 /// half as sure, and this many seconds have gone. (How sure goes with
-/// the net: `teach/teach_mind.py` says, of the net it writes, how sure it
+/// the net. `teach/teach_mind.py` says, of the net it writes, how sure it
 /// has to be to tell of no more than one song in fifty minutes where none
-/// is, in songs kept back from its teaching.)
-pub const SURE: f32 = 0.98;
+/// is, in streams kept back from its teaching; but this one asked for
+/// 0.88, and there, heard by the app on marked recordings joined as sound
+/// (changes.rs), it told of a song where none is twice as often as the
+/// net before it did at 0.98. At 0.96 it does so as seldom, once in 38
+/// minutes against 36, and tells more of the songs that do begin: of
+/// songs cut into each other 76% against 62%. On the recordings kept back
+/// from choosing it, 60% against 48%, and once in 60 minutes against 48.)
+pub const SURE: f32 = 0.96;
 const HOLD: u32 = 2;
 const APART: f32 = 8.0;
 /// How little power in a look counts as silence.

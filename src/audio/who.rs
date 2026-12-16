@@ -7,7 +7,7 @@
 //!
 //! The app shows one thing of it, whether somebody sings: on recordings
 //! that taught it nothing it tells sung stretches from unsung ones about
-//! nine times in ten. It also answers for each kind of instrument
+//! nineteen times in twenty. It also answers for each kind of instrument
 //! (`mind::WHO`: a kind is heard if any of its instruments is), which is
 //! here for presets to come and is not shown: measured on real songs it
 //! tells the drums and the bass no better than the mind does, and on
@@ -19,6 +19,13 @@ use super::net::Follower;
 /// Which of the net's answers is the voice (they are in the order of the
 /// set the net was taught on: `teach/openmic.py`).
 pub const VOICE: usize = 19;
+/// What is added to the net's answer for the voice before it is taken as
+/// a likelihood. The net is sparing with the voice: on the RWC songs,
+/// which taught it nothing, it is over half sure in 81% of what is sung
+/// and 5% of what is not. Leaning so, 94% and 18% on the half of them the
+/// lean was chosen on, where the net before it was 95% and 19%; and 94%
+/// and 19% on the other half, where that net was 89% and 19%.
+pub const VOICE_LEAN: f32 = 1.75;
 /// Which of them each kind may be: the drums (and cymbals), the bass, a
 /// guitar (or banjo, mandolin, ukulele), keys (a piano, an organ, an
 /// accordion, mallets), strings (a violin, a cello), winds (a flute, a
@@ -48,7 +55,8 @@ pub fn net() -> Option<Follower> {
 }
 
 /// From the net's answers at a look: how likely it is that somebody
-/// sings, and that each kind of instrument plays, 0..1.
+/// sings (leaning as `VOICE_LEAN` says), and that each kind of instrument
+/// plays, 0..1.
 ///
 /// Each answer is taken as how much of that instrument is heard (never
 /// less than none), as the net was taught: that nothing of a kind is
@@ -56,7 +64,8 @@ pub fn net() -> Option<Follower> {
 pub fn heard(answers: &[f32]) -> (f32, [f32; WHO.len()]) {
     let much = |x: f32| if x > 20.0 { x } else { x.exp().ln_1p() };
     let any = |of: &[usize]| 1.0 - (-of.iter().map(|&i| much(answers[i])).sum::<f32>()).exp();
-    (any(&[VOICE]), KINDS.map(any))
+    let voice = 1.0 - (-much(answers[VOICE] + VOICE_LEAN)).exp();
+    (voice, KINDS.map(any))
 }
 
 #[cfg(test)]
@@ -75,9 +84,10 @@ mod tests {
         assert!(kinds[5] > 0.99 && voice < 1e-3);
         assert!(kinds.iter().enumerate().all(|(k, &sure)| k == 5 || sure < 1e-2));
         // Two instruments of a kind, each as likely as not, make the kind
-        // likelier than either; and the voice is as likely as it is said.
+        // likelier than either; and the voice is as likely as it is said,
+        // leaned.
         answers = [-9.0; 20];
-        (answers[8], answers[1], answers[VOICE]) = (0.0, 0.0, 0.0);
+        (answers[8], answers[1], answers[VOICE]) = (0.0, 0.0, -VOICE_LEAN);
         let (voice, kinds) = heard(&answers);
         assert!((voice - 0.5).abs() < 1e-6 && (kinds[2] - 0.75).abs() < 1e-3);
     }

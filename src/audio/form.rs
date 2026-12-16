@@ -40,7 +40,7 @@
 //! its sound: how loud each band is against the others and which notes of
 //! the scale sound, each held against the song on the whole. Of a song
 //! heard through before it plays (survey.rs), the parts are told again
-//! from all of it at its end, its stretches gathered into parts at once.
+//! from all of it at its end, by a net that hears it whole (parts.rs).
 //!
 //! None of this is sure. On the hundred songs of the RWC Music Database
 //! (Popular Music), whose sections the AIST Annotation marks, none of them
@@ -115,16 +115,23 @@ const ALIKE_SAID: f32 = 0.5;
 const STILL: f32 = 0.9;
 /// How many looks of a part must have been heard for that to be known.
 const STILL_KNOWN: f32 = 40.0;
-/// Once the whole of a song is known (a file heard through), its parts
-/// are told again from all of it: the stretches between its changes are
-/// gathered, the two likest groups at a time (each group by what its
-/// stretches sounded like on the whole), while those are this alike.
-/// Two stretches side by side are never one part: there was a change
-/// between them.
-const GROUPED: f32 = 0.7;
 /// How fast what is shown of the net's guesses follows them: the share
 /// of the way it goes at each look.
 const EASE: f32 = 0.2;
+/// The kind of part shown is the one the net holds likeliest at the
+/// latest look, once it has been that for so many looks running (a
+/// quarter of a second, so that it does not flicker). (The net weighs
+/// the seconds before each look itself: summed over the part so far, or
+/// over a few seconds, its word was right less often, as a part missed
+/// runs two together and an old word lags.)
+const KIND_HOLD: usize = 5;
+/// Between a verse and a chorus, the verse is held likelier than the net
+/// holds it by so much (in logs) before one is named, as a song heard
+/// whole leans (`LEAN` in parts.rs). On the RWC songs, of the time the
+/// marks name an intro, a verse, a chorus or an ending, the kind shown as
+/// the music plays is then right 69% of the time, where without it 66%
+/// (on the songs it was not chosen on, 67% against 66%).
+const KIND_LEAN: f32 = 0.75;
 
 /// The form net's word at a look.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -268,8 +275,9 @@ pub struct Form {
     /// seconds (as far as it goes: for whoever puts it in words).
     pub song_for: f32,
     pub part_for: f32,
-    /// Which kind of part this is, as the form net has it (one of `KIND`;
-    /// 0 where it is not known, or there is no net), and how sure, 0..1.
+    /// Which kind of part this is, as the form net has it lately (one of
+    /// `KIND`; 0 where it is not known, or there is no net), and how sure
+    /// it is of that just now, 0..1.
     pub kind: usize,
     pub kind_sure: f32,
     /// How likely the song is to go over to another part within the next
@@ -320,10 +328,9 @@ pub struct Form {
     alike: f32,
     /// Of each of the last `SPAN` looks, the newest at `at`: what the
     /// looks since have had of a change of part there, summed; and what
-    /// the net said of that look itself.
+    /// the music sounded like then.
     turned: [f32; SPAN],
     shown: [[f32; SHAPE]; SPAN],
-    kinds: [[f32; KINDS]; SPAN],
     at: usize,
     /// The sound since the net last had its say: each band's energy and
     /// each note of the scale, summed over so many hops.
@@ -341,18 +348,16 @@ pub struct Form {
     /// What the `heard` looks after them had of the moments around the
     /// one weighed now (which is in the middle).
     crest: [f32; 2 * WAIT + 1],
-    /// What each part's looks were like, summed, and how many; and how
-    /// likely each kind has been held through this part, summed.
+    /// What each part's looks were like, summed, and how many.
     shapes: Vec<([f32; SHAPE], f32)>,
-    /// What each stretch of the song between its changes was like,
-    /// summed, and how many looks it is: the one playing last.
-    stretches: Vec<([f32; SHAPE], f32)>,
-    grouped: f32,
-    neighbors: bool,
-    kind_sum: [f32; KINDS],
+    /// The kind the net held likeliest at the latest look, and at how
+    /// many looks running.
+    led: (usize, usize),
     own: f32,
     bands: f32,
     still: f32,
+    /// How far a verse is held likelier than a chorus (`KIND_LEAN`).
+    lean: f32,
 }
 
 impl Default for Form {
@@ -407,7 +412,6 @@ impl Form {
             shown: [[0.0; SHAPE]; SPAN],
             sound: ([0.0; 5], [0.0; 12], 0.0),
             whole: ([0.0; SHAPE], 0.0),
-            kinds: [[0.0; KINDS]; SPAN],
             at: 0,
             looks: 0,
             looks_since: 0,
@@ -415,13 +419,11 @@ impl Form {
             beat_looks: [0; KEPT],
             crest: [0.0; 2 * WAIT + 1],
             shapes: vec![([0.0; SHAPE], 0.0)],
-            stretches: vec![([0.0; SHAPE], 0.0)],
-            grouped: set("BUTTERCANDY_FORM_GROUPED", GROUPED),
-            neighbors: set("BUTTERCANDY_FORM_NEIGHBORS", 0.0) > 0.0,
-            kind_sum: [0.0; KINDS],
+            led: (0, 0),
             own: set("BUTTERCANDY_FORM_OWN", OWN),
             bands: set("BUTTERCANDY_FORM_BANDS", BANDS),
             still: set("BUTTERCANDY_FORM_STILL", STILL),
+            lean: set("BUTTERCANDY_FORM_LEAN", KIND_LEAN),
         }
     }
 
@@ -477,23 +479,13 @@ impl Form {
             *w += s;
         }
         self.whole.1 += 1.0;
-        if let Some((sum, looks)) = self.stretches.last_mut() {
-            for (s, l) in sum.iter_mut().zip(&self.shown[self.at]) {
-                *s += l;
-            }
-            *looks += 1.0;
-        }
-        self.kinds[self.at] = said.kind;
         for back in 0..SPAN {
             self.turned[(self.at + SPAN - back) % SPAN] += said.ago[back / STEP];
         }
         self.looks += 1;
         self.looks_since += 1;
         self.coming += EASE * (said.soon[..3].iter().sum::<f32>() - self.coming);
-        for (sum, kind) in self.kind_sum.iter_mut().zip(&said.kind) {
-            *sum += kind;
-        }
-        self.name();
+        self.name(&said.kind);
 
         // The moment `heard` looks old: what the looks since had of it,
         // on average. The one in the middle of those weighed lately is a
@@ -557,71 +549,6 @@ impl Form {
         both / (new * old).sqrt().max(1e-9)
     }
 
-    /// The song's parts told again from all of it, for a song heard
-    /// through: which part each stretch between its changes is (the
-    /// song's first stretch first, counted from 0 in the order the parts
-    /// come). None where the form net has not had its say.
-    pub fn grouped(&self) -> Option<Vec<usize>> {
-        // (A test may try the parts as they were told as the song played.)
-        if !self.advised || self.grouped > 1.0 {
-            return None;
-        }
-        // Each group: the stretches in it, and their sums.
-        let mut groups: Vec<(Vec<usize>, [f32; SHAPE], f32)> = self
-            .stretches
-            .iter()
-            .enumerate()
-            .map(|(i, s)| (vec![i], s.0, s.1))
-            .collect();
-        while groups.len() > 1 {
-            let mut best = (f32::MIN, 0, 0);
-            for i in 0..groups.len() {
-                for j in i + 1..groups.len() {
-                    let side_by_side = groups[i]
-                        .0
-                        .iter()
-                        .any(|a| groups[j].0.iter().any(|b| a.abs_diff(*b) == 1));
-                    if side_by_side && !self.neighbors {
-                        continue;
-                    }
-                    let alike = self.alike_as((&groups[i].1, groups[i].2), (&groups[j].1, groups[j].2));
-                    if alike > best.0 {
-                        best = (alike, i, j);
-                    }
-                }
-            }
-            let (alike, i, j) = best;
-            if alike < self.grouped {
-                break;
-            }
-            let (them, sum, looks) = groups.remove(j);
-            groups[i].0.extend(them);
-            for (s, l) in groups[i].1.iter_mut().zip(&sum) {
-                *s += l;
-            }
-            groups[i].2 += looks;
-        }
-        let mut of = vec![0; self.stretches.len()];
-        for (g, (them, _, _)) in groups.iter().enumerate() {
-            for &i in them {
-                of[i] = g;
-            }
-        }
-        // (Counted in the order they come.)
-        let mut order = Vec::new();
-        Some(
-            of.iter()
-                .map(|g| match order.iter().position(|o| o == g) {
-                    Some(k) => k,
-                    None => {
-                        order.push(*g);
-                        order.len() - 1
-                    }
-                })
-                .collect(),
-        )
-    }
-
     /// Whether the music of the last `ago` looks is the part playing,
     /// gone on as it was.
     fn goes_on(&self, ago: usize) -> bool {
@@ -638,24 +565,6 @@ impl Form {
     fn another(&mut self, ago: usize) {
         let ago = ago.clamp(1, SPAN - 1);
         let shape = self.lately(ago);
-        // (The looks since the change are the next stretch's.)
-        if let Some((sum, looks)) = self.stretches.last_mut() {
-            for (s, l) in sum.iter_mut().zip(&shape) {
-                *s -= l;
-            }
-            *looks = (*looks - ago as f32).max(0.0);
-        }
-        self.stretches.push((shape, ago as f32));
-        self.kind_sum = [0.0; KINDS];
-        for back in 0..ago {
-            for (sum, kind) in self
-                .kind_sum
-                .iter_mut()
-                .zip(&self.kinds[(self.at + SPAN - back) % SPAN])
-            {
-                *sum += kind;
-            }
-        }
         let nearest = (0..self.shapes.len())
             .filter(|&i| i != self.part && self.shapes[i].1 > 0.0)
             .map(|i| (i, self.like(&shape, ago as f32, i)))
@@ -681,7 +590,6 @@ impl Form {
             *s += l;
         }
         *looks += ago as f32;
-        self.name();
         self.changes += 1.0;
         self.age = 0.0;
         self.told_late = ago as f32 / A_SECOND;
@@ -716,15 +624,21 @@ impl Form {
         shape
     }
 
-    /// The kind of part this is: the likeliest through the part so far
-    /// (none, if that is likeliest), and how much of all that is likely
-    /// it holds.
-    fn name(&mut self) {
-        let all: f32 = self.kind_sum.iter().sum();
-        let kind = (0..KINDS)
-            .max_by(|&a, &b| self.kind_sum[a].total_cmp(&self.kind_sum[b]))
-            .unwrap_or(0);
-        (self.kind, self.kind_sure) = (kind, if all > 0.0 { self.kind_sum[kind] / all } else { 0.0 });
+    /// The kind of part this is, from how likely the net holds each at
+    /// this look (`likely`): the likeliest, once it has been that for
+    /// `KIND_HOLD` looks running (at once, where none was shown), and how
+    /// likely the net holds the one shown.
+    fn name(&mut self, likely: &[f32; KINDS]) {
+        let mut best = (0..KINDS).max_by(|&a, &b| likely[a].total_cmp(&likely[b])).unwrap_or(0);
+        // (Between a verse and a chorus, the verse held likelier by `lean`.)
+        if best == 2 || best == 3 {
+            best = if likely[3] >= likely[2] * self.lean.exp() { 3 } else { 2 };
+        }
+        self.led = (best, if self.led.0 == best { self.led.1 + 1 } else { 1 });
+        if self.kind == 0 || self.led.1 >= KIND_HOLD {
+            self.kind = best;
+        }
+        self.kind_sure = likely[self.kind];
     }
 
     /// Hear `dt` seconds more: how loud each band is and how much new
@@ -805,10 +719,9 @@ impl Form {
         (self.looks, self.looks_since, self.summed) = (0, 0, 0);
         self.shapes.clear();
         self.shapes.push(([0.0; SHAPE], 0.0));
-        self.stretches = vec![([0.0; SHAPE], 0.0)];
         self.sound = ([0.0; 5], [0.0; 12], 0.0);
         self.whole = ([0.0; SHAPE], 0.0);
-        self.kind_sum = [0.0; KINDS];
+        self.led = (0, 0);
     }
 
     /// A kick. It is the beat coming back if the last two bars had one
@@ -1114,8 +1027,6 @@ mod tests {
         }
         assert_eq!(parts, [0, 1, 0, 1, 2]);
         assert_eq!(form.changes, 4.0);
-        // Told again from the whole song, as a file heard through is.
-        assert_eq!(form.grouped(), Some(vec![0, 1, 0, 1, 2]));
         // Another song: its parts are counted from the first again, and
         // nothing said of the last one is held against it.
         form.begin_song();

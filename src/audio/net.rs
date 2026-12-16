@@ -8,9 +8,15 @@
 //! back over, and a look costs each filter three small sums, however far
 //! back it reaches.
 //!
+//! A net may instead hear as far after each look as before it, to be run
+//! over music heard ahead of its playing: each filter is centered on its
+//! middle look rather than its newest. It is run the same way, one look at
+//! a time, and its answers come as many looks late as it hears ahead.
+//!
 //! Several of the analyzer's nets are of this one make, each with its own
 //! weights and its own answers: the fingerprint (run by mind.rs), the
-//! pulse and the harmony (run by analysis.rs), and who is heard (who.rs).
+//! pulse, the harmony and the form (run by analysis.rs), who is heard
+//! (who.rs), and the parts of a song heard whole (parts.rs).
 //! They are taught by the scripts in `teach/` (`net.py` is this file's
 //! twin: what is changed here must be changed there), and each is held
 //! against what the scripts' net answered whenever its weights are
@@ -24,6 +30,11 @@ const MAGIC: &[u8] = b"bcnet001";
 /// by their scale. (Measured, it answers as well as the net written
 /// whole, at a quarter the size.)
 const SMALL: &[u8] = b"bcnet002";
+/// A net that hears what comes after a look as well as what came before
+/// it, written whole and small: each filter is centered on its middle
+/// look and passes that one on, and so its answers come late (`delay`).
+const CENTERED: &[u8] = b"bcnet003";
+const CENTERED_SMALL: &[u8] = b"bcnet004";
 
 /// What the net is shown of a look: the bands, the notes and the new
 /// sound, each against how loud the music is just now, and two numbers of
@@ -53,6 +64,9 @@ struct Filter {
     ins: usize,
     k: usize,
     apart: usize,
+    /// How many looks before its newest it is centered on, and passes on:
+    /// none, but in a net that hears both ways.
+    back: usize,
     /// What it was last shown, as far back as it reaches: a ring of
     /// inputs, with the next to be written at `at`.
     past: Vec<f32>,
@@ -62,7 +76,7 @@ struct Filter {
 impl Filter {
     /// From the weights as they are written: for each output, for each
     /// input, one weight for each of its looks.
-    fn new(weights: &[f32], bias: Vec<f32>, shape: [usize; 3], apart: usize) -> Self {
+    fn new(weights: &[f32], bias: Vec<f32>, shape: [usize; 3], apart: usize, centered: bool) -> Self {
         let [outs, ins, k] = shape;
         let mut by_look = vec![0.0; weights.len()];
         for o in 0..outs {
@@ -79,6 +93,7 @@ impl Filter {
             ins,
             k,
             apart,
+            back: if centered { (k - 1) / 2 * apart } else { 0 },
             past: vec![0.0; reach * ins],
             at: 0,
         }
@@ -86,11 +101,12 @@ impl Filter {
 
     /// What it makes of `input` and what it was shown before, to `out`:
     /// nothing under 0, and where it gives as many numbers as it is
-    /// given, the input passed on beside them.
+    /// given, the input it is centered on passed on beside them.
     fn hear(&mut self, input: &[f32], out: &mut Vec<f32>) {
         let (ins, outs) = (self.ins, self.bias.len());
         let reach = self.past.len() / ins;
         self.past[self.at * ins..(self.at + 1) * ins].copy_from_slice(input);
+        let passed = (self.at + reach - self.back) % reach;
         out.clear();
         out.extend_from_slice(&self.bias);
         for j in 0..self.k {
@@ -112,7 +128,7 @@ impl Filter {
             *v = v.max(0.0);
         }
         if ins == outs {
-            for (v, x) in out.iter_mut().zip(input) {
+            for (v, x) in out.iter_mut().zip(&self.past[passed * ins..(passed + 1) * ins]) {
                 *v += x;
             }
         }
@@ -182,8 +198,11 @@ impl Follower {
     /// numbers, then each row's shape and its numbers (each filter's
     /// weights and its bias, then the answers').
     pub fn read(bytes: &[u8]) -> Option<Self> {
-        let small = bytes.starts_with(SMALL);
-        let mut at = bytes.strip_prefix(if small { SMALL } else { MAGIC })?;
+        let (magic, mut at) = bytes.split_at_checked(MAGIC.len())?;
+        let (small, centered) = [MAGIC, SMALL, CENTERED, CENTERED_SMALL]
+            .iter()
+            .position(|m| *m == magic)
+            .map(|i| (i % 2 == 1, i >= 2))?;
         let count = word(&mut at)?;
         let apart: Vec<usize> = (0..count).map(|_| word(&mut at)).collect::<Option<_>>()?;
         if word(&mut at)? != 2 * count + 2 {
@@ -209,7 +228,7 @@ impl Follower {
                 return None;
             }
             wide = shape[0];
-            filters.push(Filter::new(&weights, bias, shape, apart));
+            filters.push(Filter::new(&weights, bias, shape, apart, centered));
         }
         let (shape, weights) = row(&mut at, small)?;
         let (_, bias) = row(&mut at, small)?;
@@ -226,6 +245,12 @@ impl Follower {
             levels: None,
             hand: [Vec::new(), Vec::new()],
         })
+    }
+
+    /// How many looks late its answers come: none, but in a net that hears
+    /// both ways, whose answer at a look is of the look that many before.
+    pub fn delay(&self) -> usize {
+        self.filters.iter().map(|f| f.back).sum()
     }
 
     /// As if nothing had sounded yet.
@@ -392,17 +417,58 @@ mod tests {
     /// answered there.
     #[test]
     fn the_nets_answer_as_they_were_taught() {
-        let nets: [(&str, &[u8], &[u8]); 5] = [
+        let nets: [(&str, &[u8], &[u8]); 7] = [
             ("same", include_bytes!("same.bin"), include_bytes!("same.check")),
             ("pulse", include_bytes!("pulse.bin"), include_bytes!("pulse.check")),
+            ("whole", include_bytes!("whole.bin"), include_bytes!("whole.check")),
             ("chords", include_bytes!("chords.bin"), include_bytes!("chords.check")),
             ("who", include_bytes!("who.bin"), include_bytes!("who.check")),
             ("form", include_bytes!("form.bin"), include_bytes!("form.check")),
+            ("parts", include_bytes!("parts.bin"), include_bytes!("parts.check")),
         ];
         for (name, weights, check) in nets {
             let mut net = Follower::read(weights).unwrap_or_else(|| panic!("{name}.bin is no net"));
             let worst = held(&mut net, check);
             assert!(worst < 2e-3, "{name}: {worst} from the scripts' net");
+        }
+    }
+
+    /// A net that hears both ways is run as any other, and answers late:
+    /// of each look, as many looks on as its filters are centered back.
+    #[test]
+    fn a_net_that_hears_both_ways_answers_late() {
+        // Two filters: the first gives the "is there sound" number of a
+        // look; the second makes nothing of its three looks, two apart,
+        // and so gives only what it passes on.
+        let words = |ws: &[usize]| ws.iter().flat_map(|w| (*w as u32).to_le_bytes()).collect::<Vec<u8>>();
+        let floats = |fs: &[f32]| fs.iter().flat_map(|f| f.to_le_bytes()).collect::<Vec<u8>>();
+        let net = |magic: &[u8]| {
+            let mut bytes = magic.to_vec();
+            bytes.extend(words(&[2, 1, 2, 6, 3, 1, SHOWN, 1]));
+            let mut first = vec![0.0; SHOWN];
+            first[HITS + 1] = 1.0;
+            bytes.extend(floats(&first));
+            bytes.extend(words(&[1, 1]));
+            bytes.extend(floats(&[0.0]));
+            bytes.extend(words(&[3, 1, 1, 3]));
+            bytes.extend(floats(&[0.0; 3]));
+            bytes.extend(words(&[1, 1]));
+            bytes.extend(floats(&[0.0]));
+            bytes.extend(words(&[2, 1, 1]));
+            bytes.extend(floats(&[1.0]));
+            bytes.extend(words(&[1, 1]));
+            bytes.extend(floats(&[0.0]));
+            Follower::read(&bytes).expect("a net")
+        };
+        let (sound, quiet): (Look, Look) = ([0.01; WIDTH], [0.0; WIDTH]);
+        for (magic, delay, want) in [(MAGIC, 0, [1.0, 0.0, 0.0, 0.0]), (CENTERED, 2, [0.0, 0.0, 1.0, 0.0])] {
+            let mut net = net(magic);
+            assert_eq!(net.delay(), delay);
+            let heard: Vec<f32> = [&sound, &quiet, &quiet, &quiet]
+                .iter()
+                .map(|l| net.hear(l)[0])
+                .collect();
+            assert_eq!(heard, want);
         }
     }
 

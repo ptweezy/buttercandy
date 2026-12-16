@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import time
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
@@ -77,9 +78,29 @@ def one_of(taught: list[list[Piece]], rng: np.random.Generator, shares: list[flo
 
 
 def halves(all_of: list[Piece], every: int = 10) -> tuple[list[Piece], list[Piece]]:
-    """The pieces to teach on, and every `every`th kept back to check by."""
+    """The pieces to teach on, and every `every`th kept back to check by.
+    Old 78s often hold one tune played by several bands: each of their
+    tunes is kept back whole or taught on whole, one in `every` of them
+    (chosen by its name, so that a side added later joins its tune)."""
+    tunes = [tune(p.name) for p in all_of]
+    if all_of and all(t is not None for t in tunes):
+        back = [zlib.crc32(t.encode()) % every == every - 1 for t in tunes]
+        return [p for p, b in zip(all_of, back) if not b], [p for p, b in zip(all_of, back) if b]
     kept = all_of[every - 1 :: every]
     return [p for i, p in enumerate(all_of) if (i + 1) % every], kept
+
+
+def tune(name: str) -> str | None:
+    """The tune of an old 78 from the Great 78 Project, by the name it is
+    kept under (`78_<title>_<players>_<number>`, the players sometimes
+    left out), as letters alone and without its articles; None for any
+    other piece."""
+    base = os.path.basename(name)
+    words = base[len("78_") :].split("_")
+    if not base.startswith("78_") or len(words) < 2:
+        return None
+    title = [w for w in words[0].lower().split("-") if w not in ("the", "a", "an")]
+    return "".join(c for c in "".join(title) if c.isalpha()) or None
 
 
 def over(rows: np.ndarray, at: np.ndarray) -> np.ndarray:
@@ -116,18 +137,20 @@ def paced(src: np.ndarray, long: int, pace: float) -> np.ndarray:
 LATE = 1.0
 
 
-def cut(piece: Piece, rng: np.random.Generator, long: int, pace: float = 1.0, up: int = 0, bright: int = 0):
+def cut(piece: Piece, rng: np.random.Generator, long: int, pace: float = 1.0, up: int = 0, bright: int = 0, at: int | None = None):
     """`long` looks from somewhere in the piece, played `pace` times as
     fast, `up` notes higher and `bright` bands brighter, and what is known
     of each of them (of the look nearest in time). A piece too short is
-    followed by silence, of which nothing is known (noughts).
+    followed by silence, of which nothing is known (noughts). From `at`,
+    if it is given.
 
     What is known of a look is known of the moment it ends, and what it
     shows sounded a little before. Played faster, the music is further on
     by the time the analyzer shows it: so what is known is taken that
     much later (or earlier, played slower)."""
     need = int(np.ceil(long * pace)) + 2
-    at = int(rng.integers(0, max(1, len(piece.looks) - need)))
+    if at is None:
+        at = int(rng.integers(0, max(1, len(piece.looks) - need)))
     t = np.arange(long) * pace
     src = piece.looks[at : at + need]
     short = need - len(src)
@@ -152,6 +175,32 @@ def cut(piece: Piece, rng: np.random.Generator, long: int, pace: float = 1.0, up
     near = np.minimum(ends + at, len(piece.looks) - 1)
     there = (ends + at < len(piece.looks))[:, None]
     return looks, {kind: np.where(there, known[near], 0) for kind, known in piece.known.items()}
+
+
+def begun(
+    piece: Piece,
+    rng: np.random.Generator,
+    long: int,
+    pace: float = 1.0,
+    hush: int = 0,
+    bright: int = 0,
+    before: Piece | None = None,
+    ending: int = 0,
+):
+    """As `cut`, but from the piece's very beginning, after `hush` looks of
+    silence of which nothing is known, and before that the last `ending`
+    looks of another piece: as a song is heard when it begins. (A net in
+    the app is never cleared, so between songs it hears the silence, and
+    what came before; at a stretch's first look it has heard nothing.)"""
+    def joined(rows: np.ndarray, kind: str | None) -> np.ndarray:
+        parts = []
+        if before is not None and ending > 0:
+            parts.append(before.looks[-ending:] if kind is None else before.known[kind][-ending:])
+        parts += [np.zeros((hush,) + rows.shape[1:], rows.dtype), rows]
+        return np.concatenate(parts)
+
+    begins = Piece(piece.name, joined(piece.looks, None), {kind: joined(known, kind) for kind, known in piece.known.items()})
+    return cut(begins, rng, long, pace, bright=bright, at=0)
 
 
 def teach(

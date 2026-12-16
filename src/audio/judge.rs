@@ -35,6 +35,9 @@ pub struct Frame {
     pub part: usize,
     pub drops: f32,
     pub build: f32,
+    /// The kind of part shown (form.rs `KIND`), and how sure of it.
+    pub kind: usize,
+    pub kind_sure: f32,
 }
 
 /// What the analyzer made of a song.
@@ -143,6 +146,8 @@ pub fn listen(track: &Track, fps: f32) -> Heard {
             part: a.form.part,
             drops: a.form.drops,
             build: a.form.build,
+            kind: a.form.kind,
+            kind_sure: a.form.kind_sure,
         });
     });
     heard

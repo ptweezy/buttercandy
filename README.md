@@ -86,7 +86,8 @@ or a **microphone**.
   for free. Five more small nets follow the music twenty times a second:
   one keeps a fingerprint of the song, by which the mind tells one song
   from another; one says how fast the beat goes and where it falls, which
-  the grid weighs against what it finds in the sound; one says which
+  the grid weighs against what it finds in the sound, and shows until it
+  has found the beat itself; one says which
   chord is sounding; one says whether somebody is singing; and one says
   where the song went over to another part, that it is about to, and
   which kind of part is playing, which the song's form weighs. These were
@@ -339,7 +340,7 @@ Retina copy), laid out by [packaging/macos/dmg.json](packaging/macos/dmg.json).
 
 | Path | What lives there |
 | --- | --- |
-| `src/audio/` | The engine (`mod.rs`), decoder thread and seeking (`player.rs`, with `id3.rs` for the ID3 tags symphonia will not read), polyphase resampler, FFT, analysis (`analysis.rs`, with the drum net in `drums.rs`, the beat and the bars in `grid.rs`, the song's form in `form.rs`, the kind of beat in `feel.rs`, the net that weighs up the song in `mind.rs`, and the nets that follow the song's fingerprint, its beat, its chords, its parts and who is heard in `net.rs` and `who.rs`, all from the looks of `looks.rs`; `ear.rs` gathers what is believed for the readout), the scorer that hears files and the demo ahead (`ahead.rs`), the survey that hears a whole file as it is loaded (`survey.rs`) and finds its beats and bars in the whole of it (`whole.rs`), demo synth and the lock-free buffers. Also what the analyzer is measured with: a test band (`band.rs`) and its judge (`judge.rs`), the made-up kits the drum net is taught on (`kit.rs`, `train.rs`), the scoring against marked recordings (`real.rs`, and `changes.rs` for one song following another), and what writes out the music as the nets are taught it (`teach.rs`). |
+| `src/audio/` | The engine (`mod.rs`), decoder thread and seeking (`player.rs`, with `id3.rs` for the ID3 tags symphonia will not read), polyphase resampler, FFT, analysis (`analysis.rs`, with the drum net in `drums.rs`, the beat and the bars in `grid.rs`, the song's form in `form.rs`, the kind of beat in `feel.rs`, the net that weighs up the song in `mind.rs`, and the nets that follow the song's fingerprint, its beat, its chords, its parts and who is heard in `net.rs` and `who.rs`, all from the looks of `looks.rs`; `ear.rs` gathers what is believed for the readout), the scorer that hears files and the demo ahead (`ahead.rs`), the survey that hears a whole file as it is loaded (`survey.rs`) and finds its beats and bars (`whole.rs`) and its parts (`parts.rs`) in the whole of it, demo synth and the lock-free buffers. Also what the analyzer is measured with: a test band (`band.rs`) and its judge (`judge.rs`), the made-up kits the drum net is taught on (`kit.rs`, `train.rs`), the scoring against marked recordings (`real.rs`, and `changes.rs` for one song following another), and what writes out the music as the nets are taught it (`teach.rs`). |
 | `teach/` | The scripts that teach the nets, with PyTorch; not needed to build or run buttercandy. See [teach/README.md](teach/README.md). |
 | `src/gfx/` | wgpu setup, the visualizer pipeline (`renderer.rs`), the preset table and each preset's story (`about.rs`), preset drivers and all WGSL (`shaders/`). |
 | `src/ui/` | The UI toolkit (`mod.rs`), text shaping and glyph atlas, icon and logo rasterizers, its renderer, and the interface itself (`view.rs`). |
@@ -351,15 +352,17 @@ The audio callbacks never lock, block or allocate: samples cross threads
 through atomics-backed ring buffers (`src/audio/ring.rs`).
 
 When a file is loaded, a second analyzer on a thread of its own hears it
-from end to end, some thirty times faster than it plays
+from end to end, some twenty times faster than it plays
 (`src/audio/survey.rs`), and writes down its beats, its bars, where it goes
 from one part to another and where the beat comes back. The beats and the
-bars are found in the whole of what has been heard (`src/audio/whole.rs`):
-first twenty seconds in, again each time twice as much has been heard, and
-for good at the file's end; and at the end the song's parts are told
-again from the whole of it, each stretch between two changes by what it
-sounded like, so that a part that comes round again is known as itself.
-The picture reads that against where in the
+bars are found in the whole of what has been heard (`src/audio/whole.rs`),
+by a net that hears each moment with the nineteen seconds either side of
+it: first twenty seconds in, again each time twice as much has been heard,
+and for good at the file's end. At the end the song's parts are told again
+from the whole of it, by another such net (`src/audio/parts.rs`): where the song goes
+over from one part to the next and which kind of part each is (a verse,
+a chorus...), and by what each stretch sounded like, which are one part
+come round again. The picture reads that against where in the
 file the sound it has just heard lies, so it has the song's time from the
 first second and after every seek, and knows what is coming. The demo,
 system audio and the microphone have no survey and are heard only as they

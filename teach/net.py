@@ -31,6 +31,10 @@ MAGIC = b"bcnet001"
 # Measured on the pulse net, that changes none of its scores, and the file
 # is a quarter the size.
 SMALL = b"bcnet002"
+# A net that hears what comes after a look as well as what came before it
+# (`centered`), written whole and small.
+CENTERED = b"bcnet003"
+CENTERED_SMALL = b"bcnet004"
 
 # What the net is shown of a look: the bands, the notes and the new sound,
 # each against how loud the music is just now, and two numbers of how loud
@@ -73,12 +77,27 @@ def shown(looks: torch.Tensor, semis: bool = False, early: bool = False) -> torc
 
 class Follower(nn.Module):
     """`outs` answers a look. `plain` is the net as the app has it, read
-    back from its weights: with nothing left to even out."""
+    back from its weights: with nothing left to even out.
 
-    def __init__(self, outs: int, wide: int = 64, reach=REACH, plain: bool = False, semis: bool = False, early: bool = False):
+    A `centered` net hears as far after a look as before it: each filter
+    is centered on its middle look, not its newest, and passes that one
+    on. It is run as any other, one look at a time, but its answers come
+    `delay` looks late: what it answers at a look is of the look that
+    many before it."""
+
+    def __init__(
+        self,
+        outs: int,
+        wide: int = 64,
+        reach=REACH,
+        plain: bool = False,
+        semis: bool = False,
+        early: bool = False,
+        centered: bool = False,
+    ):
         super().__init__()
         self.reach = tuple(reach)
-        self.semis, self.early = semis, early
+        self.semis, self.early, self.centered = semis, early, centered
         sizes = [SHOWN + NOTES * semis + HALVES * early] + [wide] * len(self.reach)
         self.filters = nn.ModuleList(
             Evened(nn.Conv1d(a, b, k, dilation=d), plain) for (k, d), a, b in zip(self.reach, sizes, sizes[1:])
@@ -95,9 +114,22 @@ class Follower(nn.Module):
         for (k, d), layer in zip(self.reach, self.filters):
             y = torch.relu(layer(nn.functional.pad(x, ((k - 1) * d, 0))))
             # (Where a filter's output is as wide as its input, the input
-            # is passed on beside it.)
-            x = self.forget(y) + x if y.shape[1] == x.shape[1] else self.forget(y)
+            # is passed on beside it: the look it is centered on.)
+            if y.shape[1] == x.shape[1]:
+                back = self.back(k, d)
+                x = self.forget(y) + (nn.functional.pad(x, (back, 0))[..., : x.shape[-1]] if back else x)
+            else:
+                x = self.forget(y)
         return self.answer(x.transpose(1, 2))
+
+    def back(self, k: int, d: int) -> int:
+        """How many looks before its newest a filter is centered on."""
+        return (k - 1) // 2 * d if self.centered else 0
+
+    @property
+    def delay(self) -> int:
+        """How many looks late its answers come."""
+        return sum(self.back(k, d) for k, d in self.reach)
 
     def rows(self) -> list[torch.Tensor]:
         """The weights, in the order they are written in."""
@@ -113,7 +145,8 @@ class Follower(nn.Module):
         a row of weights is one scale for each of its outputs and then
         its numbers in eight bits each, to be multiplied by their scale
         (a row of biases is written as ever)."""
-        out = (SMALL if small else MAGIC) + struct.pack("<I", len(self.reach))
+        magic = ((MAGIC, SMALL), (CENTERED, CENTERED_SMALL))[self.centered][small]
+        out = magic + struct.pack("<I", len(self.reach))
         out += struct.pack(f"<{len(self.reach)}I", *(d for _, d in self.reach))
         rows = self.rows()
         out += struct.pack("<I", len(rows))
@@ -133,8 +166,9 @@ class Follower(nn.Module):
         """The net whose weights were written to `path`."""
         with open(path, "rb") as f:
             data = f.read()
-        assert data[:8] in (MAGIC, SMALL), f"{path}: not such a net"
-        small = data[:8] == SMALL
+        assert data[:8] in (MAGIC, SMALL, CENTERED, CENTERED_SMALL), f"{path}: not such a net"
+        small = data[:8] in (SMALL, CENTERED_SMALL)
+        centered = data[:8] in (CENTERED, CENTERED_SMALL)
         (filters,) = struct.unpack_from("<I", data, 8)
         apart = struct.unpack_from(f"<{filters}I", data, 12)
         at = 12 + 4 * filters
@@ -164,6 +198,7 @@ class Follower(nn.Module):
             plain=True,
             semis=more >= NOTES,
             early=more in (HALVES, NOTES + HALVES),
+            centered=centered,
         )
         with torch.no_grad():
             for mine, row in zip(net.rows(), rows):

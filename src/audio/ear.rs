@@ -27,7 +27,7 @@ pub const NEXT: [&str; 2] = ["Lift", "New part"];
 pub const SHOWN: [usize; 4] = [0, 1, 4, 6];
 
 /// How sure the form must be of the kind of part to name it.
-const KIND_SURE: f32 = 0.6;
+pub const KIND_SURE: f32 = 0.6;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Ear {
@@ -118,8 +118,10 @@ impl Ear {
 
     /// The part by its letter: A for the first heard, B for the next.
     /// And the kind of part it is, where the form is fairly sure of it
-    /// (measured on songs the form net was never taught on, it is then
-    /// right about three times in four, and sure that much half the time).
+    /// (measured on songs the form nets were never taught on, it is then
+    /// right about three times in four as the music plays, and sure that
+    /// much two times in three; of a file heard through ahead, four times
+    /// in five, and sure that much three times in four).
     pub fn part_name(&self) -> String {
         let letter = (b'A' + (self.part % 26) as u8) as char;
         match super::form::KIND.get(self.kind) {

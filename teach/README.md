@@ -10,14 +10,18 @@ buttercandy.
 | The mind: another song has begun, this one is ending, how far through it is, what it is about to do, who is playing | `src/audio/mind.rs` | `teach_mind.py` | `src/audio/mind.bin` |
 | The drum net: a kick, a snare or a hi-hat was struck | `src/audio/drums.rs` | `teach_drums.py` (`teach_the_drums` in `src/audio/train.rs` teaches it on the made-up kits alone, with no Python) | `src/audio/drums.bin` |
 | The fingerprint: a handful of numbers that are alike anywhere in one song and unlike in another; the mind weighs them | `src/audio/net.rs` (run by `mind.rs`) | `teach_same.py` | `src/audio/same.bin` |
-| The pulse: where in the beat and the bar the music is, and how fast it goes; the grid weighs its word on how fast the beat goes, where the beats fall and which of them begins the bar | `src/audio/net.rs` (run by `analysis.rs`) | `teach_pulse.py` | `src/audio/pulse.bin` |
+| The pulse: where in the beat and the bar the music is, and how fast it goes; the grid weighs its word on how fast the beat goes, where the beats fall and which of them begins the bar, and shows the net's own beat until it has hold of the music | `src/audio/net.rs` (run by `analysis.rs`) | `teach_pulse.py` | `src/audio/pulse.bin` |
+| The pulse heard whole: where the beats and the bars fall and how fast the beat goes, from the nineteen seconds either side of each moment; a file's beats and bars are laid by its word, which counts for four times the other pulse net's, and at the tempo it names | `src/audio/net.rs` (run by `whole.rs`) | `teach_pulse.py --centered` | `src/audio/whole.bin` |
 | The harmony: the notes sounding, the bass note, the chord and the key; the chords weigh its word | `src/audio/net.rs` (run by `analysis.rs`) | `teach_chords.py` | `src/audio/chords.bin` |
 | Who is heard: whether somebody sings, and which of twenty instruments play; the ear readout shows the singing | `src/audio/who.rs` | `teach_who.py` | `src/audio/who.bin` |
 | The form: where the song went over to another part, that it is about to, and which kind of part is playing (a verse, a chorus...); the song's form weighs its word | `src/audio/net.rs` (run by `analysis.rs`) | `teach_form.py` | `src/audio/form.bin` |
+| The parts of a song heard whole: where it goes over to another part, and which kind of part each moment is in, from the nineteen seconds either side of it; a file's parts are told by it once it has been heard through | `src/audio/net.rs` (run by `parts.rs`) | `teach_parts.py` | `src/audio/parts.bin` |
 
-The last five are one make of net, a follower (`net.py`, `src/audio/net.rs`):
+The last seven are one make of net, a follower (`net.py`, `src/audio/net.rs`):
 a stack of filters along time that answers at every look, from that look
-and the seconds before it.
+and the seconds before it. The pulse heard whole and the parts net hear
+as far after each look as before it (`centered`): they are run on music
+heard ahead of its playing, and answer as many looks late.
 
 ## How the mind is taught
 
@@ -52,6 +56,25 @@ and the seconds before it.
    random, and the net is taught on these beside the songs laid end to end
    as looks.
 
+   The songs of the Free Music Archive (see "Recordings marked by other
+   nets") are taught on as well, laid out by artist as the collection is
+   by album (`fma_artists.py`), and joined into streams the same way. The
+   net takes one folder of streams, so the two sets' are linked into one.
+
+   ```bash
+   python teach/fma_artists.py ~/buttercandy-teach
+   python teach/joined.py --looks ~/buttercandy-teach/looks/fma-artists --taught --out ~/buttercandy-teach/taught-fma.txt
+   ```
+
+   ```bash
+   BUTTERCANDY_FROM=~/buttercandy-teach/links/fma-artists BUTTERCANDY_LIST=~/buttercandy-teach/taught-fma.txt BUTTERCANDY_TO=~/buttercandy-teach/looks/mixed-fma BUTTERCANDY_STREAMS=1500 cargo test --release --locked write_mixed_looks -- --ignored --nocapture
+   ```
+
+   ```bash
+   cd ~/buttercandy-teach/looks && mkdir -p mixed-all
+   for s in mixed:m mixed-fma:f; do for at in ${s%:*}/*.at; do n=${at#*/}; ln -sf "$PWD/$at" mixed-all/${s#*:}$n; ln -sf "$PWD/${at%.at}.looks" mixed-all/${s#*:}${n%.at}.looks; done; done
+   ```
+
    ```bash
    python teach/joined.py --looks ~/buttercandy-teach/looks/music --taught --out ~/buttercandy-teach/taught.txt
    ```
@@ -63,11 +86,13 @@ and the seconds before it.
 3. **The script teaches on the looks** and writes the weights. As it goes
    it is checked on the kept-back songs joined as sound, and the net that
    tells those best is the one written. With it the script says how sure
-   the app has to ask that net to be ("as the app would ask"): that number
-   goes into `SURE` in `src/audio/mind.rs`.
+   the app has to ask that net to be ("as the app would ask"). That is a
+   first guess for `SURE` in `src/audio/mind.rs`: set it where the net,
+   heard by the app (step 5), tells of no more songs where none is than
+   the net before it did.
 
    ```bash
-   python teach/teach_mind.py --looks ~/buttercandy-teach/looks/music ~/buttercandy-teach/looks/slakh --joined ~/buttercandy-teach/looks/joined --mixed ~/buttercandy-teach/looks/mixed --out src/audio/mind.bin
+   python teach/teach_mind.py --looks ~/buttercandy-teach/looks/music ~/buttercandy-teach/looks/slakh ~/buttercandy-teach/looks/fma-artists --joined ~/buttercandy-teach/looks/joined --mixed ~/buttercandy-teach/looks/mixed-all --same src/audio/same.bin --steps 6000 --out src/audio/mind.bin
    ```
 
 4. **The app's net is held against the script's net.** `mind.rs` and
@@ -75,7 +100,7 @@ and the seconds before it.
    weights change; a unit test fails if the two no longer answer alike.
 
    ```bash
-   python teach/check_mind.py --mind src/audio/mind.bin --looks ~/buttercandy-teach/looks/band/pop.looks --out src/audio/mind.check
+   python teach/check_mind.py --mind src/audio/mind.bin --same src/audio/same.bin --looks ~/buttercandy-teach/looks/band/pop.looks --out src/audio/mind.check
    ```
 
    (`write_band_looks`, beside `write_looks`, writes the made-up songs that
@@ -95,7 +120,7 @@ each. `the_nets_answer_as_they_were_taught` in `src/audio/net.rs` holds the
 app's net to it.
 
 ```bash
-python teach/teach_same.py --looks ~/buttercandy-teach/looks/music ~/buttercandy-teach/looks/slakh --steps 12000 --wide 96 --out src/audio/same.bin
+python teach/teach_same.py --looks ~/buttercandy-teach/looks/music ~/buttercandy-teach/looks/slakh ~/buttercandy-teach/looks/fma-artists --steps 16000 --out src/audio/same.bin
 python teach/truth.py ~/buttercandy-teach/slakh/slakh2100_flac_redux ~/buttercandy-teach/looks/slakh
 python teach/teach_pulse.py --looks ~/buttercandy-teach/looks/music ~/buttercandy-teach/looks/slakh --shares 2 1 --out src/audio/pulse.bin
 python teach/teach_chords.py --looks ~/buttercandy-teach/looks/music ~/buttercandy-teach/looks/slakh --shares 2 1 --out src/audio/chords.bin
@@ -134,8 +159,9 @@ nets. See "Recordings marked by other nets" below.
   python teach/teach_who.py --openmic ~/buttercandy-teach/openmic/openmic-2018 --clips ~/buttercandy-teach/looks/openmic --looks ~/buttercandy-teach/looks/slakh --songs ~/buttercandy-teach/looks/music --out ~/buttercandy-teach/nets/who.bin
   ```
 
-- **The form** is taught on real songs alone, whose parts another net
-  marked (see "Recordings marked by other nets" below). It answers four
+- **The form** is taught on real songs alone (the private collection,
+  and songs of the Free Music Archive), whose parts another net marked
+  (see "Recordings marked by other nets" below). It answers four
   things at every look: how long ago the song last went over to another
   part, in half seconds up to eight; how soon it will again; which of
   seven kinds of part is playing; and a few numbers that are pulled
@@ -146,7 +172,21 @@ nets. See "Recordings marked by other nets" below.
   app hears a song begin).
 
   ```bash
-  python teach/teach_form.py --looks ~/buttercandy-teach/looks/music --wide 128 --further --deep --semis --steps 10000 --check 500 --average 0.999 --out ~/buttercandy-teach/nets/form.bin
+  python teach/teach_form.py --looks ~/buttercandy-teach/looks/music ~/buttercandy-teach/looks/fma --wide 128 --further --deep --semis --steps 12000 --check 500 --average 0.999 --out ~/buttercandy-teach/nets/form.bin
+  ```
+
+- **The parts** are taught on the same marks as the form, by a net that
+  hears a song whole: each filter is centered on its middle look, so the
+  net hears nineteen seconds either side of each. It is asked whether the
+  song goes over to another part at each look, as a bump that falls away
+  a second or so either side of the change (so that a net a look or two
+  out is not told it is wrong); which kind of part the look is in; and
+  the same pulled numbers as the form. Every song has silence laid
+  before and after it, which is what a beginning and an end sound like.
+
+  ```bash
+  python teach/teach_parts.py --looks ~/buttercandy-teach/looks/music ~/buttercandy-teach/looks/fma --wide 128 --further --deep --semis --steps 16000 --check 500 --average 0.999 --out ~/buttercandy-teach/nets/parts.bin
+  python teach/small.py ~/buttercandy-teach/nets/parts.bin src/audio/parts.bin
   ```
 
   With `--average`, what is checked and kept is the net's weights
@@ -167,9 +207,10 @@ one graphics card (each keeps the best of itself as it goes, by the songs
 kept back):
 
 ```bash
-python teach/teach_pulse.py --looks ~/buttercandy-teach/looks/music ~/buttercandy-teach/looks/slakh --shares 2 1 --steps 150000 --wide 256 --deep --semis --early --paces 0.6 1.7 --threes 4 --check 5000 --rate 1.5e-3 --out ~/buttercandy-teach/nets/pulse.bin
-python teach/teach_chords.py --looks ~/buttercandy-teach/looks/music ~/buttercandy-teach/looks/slakh --shares 2 1 --steps 100000 --wide 256 --deep --semis --check 5000 --rate 1.5e-3 --out ~/buttercandy-teach/nets/chords.bin
-python teach/teach_who.py --openmic ~/buttercandy-teach/openmic/openmic-2018 --clips ~/buttercandy-teach/looks/openmic --looks ~/buttercandy-teach/looks/slakh --songs ~/buttercandy-teach/looks/music --steps 120000 --wide 192 --deep --semis --check 3000 --rate 1.5e-3 --out ~/buttercandy-teach/nets/who.bin
+python teach/teach_pulse.py --looks ~/buttercandy-teach/looks/music ~/buttercandy-teach/looks/slakh ~/buttercandy-teach/looks/e-gmd ~/buttercandy-teach/looks/fma ~/buttercandy-teach/looks/78s/dance --shares 2 1 0.5 3 1 --steps 60000 --wide 256 --deep --semis --early --paces 0.6 1.7 --threes 4 --check 5000 --rate 1.5e-3 --out ~/buttercandy-teach/nets/pulse.bin
+python teach/teach_pulse.py --looks ~/buttercandy-teach/looks/music ~/buttercandy-teach/looks/slakh ~/buttercandy-teach/looks/e-gmd ~/buttercandy-teach/looks/fma ~/buttercandy-teach/looks/78s/dance ~/buttercandy-teach/looks/aam --shares 2 1 0.5 3 1 1 --centered --further --deep --steps 40000 --wide 320 --semis --early --paces 0.6 1.7 --threes 4 --check 2500 --rate 1.5e-3 --out ~/buttercandy-teach/nets/whole.bin
+python teach/teach_chords.py --looks ~/buttercandy-teach/looks/music ~/buttercandy-teach/looks/slakh ~/buttercandy-teach/looks/fma --shares 2 1 3 --steps 70000 --wide 256 --deep --semis --check 5000 --rate 1.5e-3 --out ~/buttercandy-teach/nets/chords.bin
+python teach/teach_who.py --openmic ~/buttercandy-teach/openmic/openmic-2018 --clips ~/buttercandy-teach/looks/openmic --looks ~/buttercandy-teach/looks/slakh --songs ~/buttercandy-teach/looks/music ~/buttercandy-teach/looks/fma --steps 60000 --wide 192 --deep --semis --check 3000 --rate 1.5e-3 --out ~/buttercandy-teach/nets/who.bin
 ```
 
 ## Recordings marked by other nets
@@ -213,6 +254,26 @@ and only what they said of the songs is used.
    python teach/marks.py --looks ~/buttercandy-teach/looks/music --beats ~/buttercandy-teach/marks/beats --chords ~/buttercandy-teach/marks/chords --stems ~/buttercandy-teach/marks/stems --parts ~/buttercandy-teach/marks/parts
    ```
 
+The songs of the Free Music Archive named in `THIRD-PARTY.md` (each one
+listed in `fma-songs.tsv`) are written out, marked and given their marks
+the same way, from `~/buttercandy-teach/fma/audio` into `sound/fma`,
+`marks/*/fma` and `looks/fma`, and taught on beside the private
+collection. So are the old records of dance music named there, from
+`~/buttercandy-teach/78s/audio` into `sound/78s/dance`, `marks/*/78s` and
+`looks/78s/dance`, for the pulse.
+
+AAM's pieces (named there too) need no marking net: their makers wrote
+down every beat, with its place in the bar and its chord, and the key of
+each part. Their mixes are written out as looks, from
+`~/buttercandy-teach/aam/mixes` into `looks/aam` (`write_looks`, as
+above), and `aam.py` writes the beats and bars, and each look's chord
+and key, beside them from those notes; the pulse that hears a file whole
+is taught on them.
+
+```bash
+python teach/aam.py ~/buttercandy-teach/aam/annotations ~/buttercandy-teach/looks/aam
+```
+
 ## How the drum net is taught
 
 1. **The made-up kits are written out with their marks.** The project
@@ -235,13 +296,37 @@ and only what they said of the songs is used.
    BUTTERCANDY_FROM=~/buttercandy-teach/slakh/slakh2100_flac_redux BUTTERCANDY_TO=~/buttercandy-teach/frames/slakh BUTTERCANDY_ONLY=mix.flac cargo test --release --locked write_drum_frames -- --ignored --nocapture
    ```
 
-3. **The script teaches on all three** and writes the weights. After each
-   round it is checked on the pieces kept back of each kind, and the best
-   round's net is the one written.
+   StemGMD is the same drumming as E-GMD's, played through ten acoustic
+   kits and kept as stems. `stemgmd_pull.py` reads its archive once, as it
+   comes down, sums each take's stems into one mixture and keeps the MIDI
+   beside them. `stemgmd_band.py` lays every sixth of the mixtures under the
+   rest of a Slakh2100 piece of the same split, the drums 2 to 12 dB under
+   the rest. StemGMD's test takes teach nothing.
 
    ```bash
-   python teach/teach_drums.py --made-up ~/buttercandy-teach/frames/kit --egmd ~/buttercandy-teach/e-gmd/e-gmd-v1.0.0 ~/buttercandy-teach/frames/e-gmd --slakh ~/buttercandy-teach/slakh/slakh2100_flac_redux ~/buttercandy-teach/frames/slakh --out src/audio/drums.bin
+   python teach/stemgmd_pull.py --to ~/buttercandy-teach/stemgmd
+   python teach/stemgmd_band.py --stemgmd ~/buttercandy-teach/stemgmd --slakh ~/buttercandy-teach/slakh/slakh2100_flac_redux --to ~/buttercandy-teach/stemgmd-band
+   BUTTERCANDY_FROM=~/buttercandy-teach/stemgmd/mix BUTTERCANDY_TO=~/buttercandy-teach/frames/stemgmd cargo test --release --locked write_drum_frames -- --ignored --nocapture
+   BUTTERCANDY_FROM=~/buttercandy-teach/stemgmd-band/mix BUTTERCANDY_TO=~/buttercandy-teach/frames/stemgmd-band cargo test --release --locked write_drum_frames -- --ignored --nocapture
    ```
+
+3. **The script teaches on all of them** and writes the weights: the
+   made-up pieces counted twice, every third StemGMD mixture alone, and the
+   ones under a band. After each round it is checked on the pieces kept
+   back of each kind, and the best round's net is the one written, judged
+   as the app takes the net (`--choose app`: a snare as sure as 0.4, a
+   hi-hat as 0.5).
+
+   ```bash
+   python teach/teach_drums.py --made-up ~/buttercandy-teach/frames/kit --made-up-times 2 --egmd ~/buttercandy-teach/e-gmd/e-gmd-v1.0.0 ~/buttercandy-teach/frames/e-gmd --slakh ~/buttercandy-teach/slakh/slakh2100_flac_redux ~/buttercandy-teach/frames/slakh --stemgmd ~/buttercandy-teach/stemgmd ~/buttercandy-teach/frames/stemgmd --stemgmd-every 3 --stemgmd-band ~/buttercandy-teach/stemgmd ~/buttercandy-teach/frames/stemgmd-band --choose app --seed 3 --out src/audio/drums.bin
+   ```
+
+   The net in `drums.bin` is the third of three taught this way, one for
+   each seed. On the recordings of step 4 the three are within about a
+   point of each other. The other two each broke one unit test that leans
+   on the drums: one heard a plucked bass as a kick, the other heard hats
+   that are not high onsets. So the tests had a hand in which net was
+   kept.
 
 4. **Measure on recordings that taught nothing.** `real_drums` scores the
    net on kits recorded and marked by hand, alone and under a whole band;
@@ -314,6 +399,12 @@ Nothing is marked by hand.
   over a stream, does not say which net tells songs best. Each net is
   asked how sure it has to be to tell of no more than one song in fifty
   minutes where none is, and judged by the changes it tells at that.
+- **Choose how sure in the app.** Taught with the songs of the Free Music
+  Archive, the mind asked to be 0.88 sure; heard by the app at that, it
+  told of a song where none is twice as often as the net before it. What
+  the script checks on is looks; the app hears sound. Set the sureness
+  where the app, on marked recordings, tells as few songs where none is
+  as before: at 0.96 this net then told more of every kind of change.
 - **More songs would not help yet.** The net tells no more of the changes
   between songs it was taught on than between songs kept back from it. It
   is short of something to go by, not of songs.
@@ -321,6 +412,11 @@ Nothing is marked by hand.
   which the analyzer takes as 221 and Python's `round` as 220. With the
   marks half a sample a hop adrift, the drum net learned nothing from the
   whole of Slakh.
+- **Drums alone do not teach drums under a band.** StemGMD's mixtures, as
+  they are, taught the drum net kits played alone better, hi-hats most,
+  and drums under a whole band no better. Other takes of it laid under
+  the rest of a Slakh piece did, for every seed taught. A net twice as wide
+  learned nothing more.
 - **A hat struck with a snare.** In kits as they are played a hi-hat mostly
   falls with the snare and cannot be heard under it, so a net taught on
   them tells a hat with a lone snare more readily. Not asking for the hat
@@ -345,17 +441,26 @@ Nothing is marked by hand.
   tells singing well, taught where in real songs a voice is heard. Its
   kinds of instrument, taught mostly from clips marked as a whole, tell
   the drums and the bass no better than the mind does.
+- **A net may grow sparing with what it tells.** Taught on more songs
+  taken apart, the who net told singing from none better, but was over
+  half sure of it in less of what is sung (81% against 95%). A lean added
+  to its answer for the voice (`VOICE_LEAN` in `src/audio/who.rs`),
+  chosen on half the RWC songs to show as little singing where nobody
+  sings as before, showed more of the singing on the other half.
 - **Eight bits a weight is enough.** Rounding a net's weights to 255
   levels, each filter output by its own scale, changed none of its scores.
 - **A stretch played faster does not teach fast music.** Taught on
   stretches played up to 1.7 times as fast, the pulse net still named the
   fastest dances at half their speed, and more often the longer it was
   taught. It needs music that is fast as it was played.
-- **Ask a net where, not how fast.** Where the pulse net has the beats
-  and the first of each bar helps the tracker that hears a file whole.
-  Counting at the level nearest the tempo the net names made it worse,
-  and the beats to a bar its answers imply are right less often than the
-  grid's own count.
+- **Ask a net that hears only the past where, not how fast.** Where the
+  pulse net has the beats and the first of each bar helps the tracker
+  that hears a file whole. Counting at the level nearest the tempo it
+  names made that tracker worse, and the beats to a bar its answers imply
+  are right less often than the grid's own count. A net that hears as far
+  after each moment as before it names the tempo right more often than
+  the song's own signs do: counting at its level, and its word weighed
+  four times as much, laid more beats and bars right.
 - **Average the weights when the songs are few.** Taught on some eight
   hundred songs, the form net was best on the songs kept back after a few
   thousand steps, then learned the songs by heart: taught three times as
@@ -369,6 +474,35 @@ Nothing is marked by hand.
   of the scale sound, each held against the song on the whole. And once
   a whole song is known, gathering its stretches into parts all at once
   tells far more of them rightly than taking them one by one as they come.
+- **Lay the silence the net was taught with.** The parts net was taught
+  with twenty seconds of silence before every song. Heard without it, as
+  the app first did, it named the kind of part rightly three or four
+  points less often.
+- **The whole song did not tell the kind of part better.** Most of the
+  parts net's wrong kinds are verses taken for choruses, above all the
+  verse that leads up to one. Giving every stretch of one part the same
+  kind, or leaning toward the kinds a song has most of, made it worse;
+  how loud a stretch is against the whole song tells a chorus from a
+  verse, but added little to what the net says already.
+- **Lean to a verse.** What did help: wherever the parts net is torn
+  between a verse and a chorus, holding the verse a little likelier than
+  it says (`LEAN` in `parts.rs`). The kind was then right three or four
+  points more often, on both halves of the RWC songs.
+- **Other people's songs help the form a little.** Taught on 3,850 songs
+  of the Free Music Archive besides the private collection, the parts net
+  told the changes of part and the kind of part about a point more often
+  on the RWC songs, and the form net named the kind of part three points
+  more often as the music plays.
+- **Drums played fast do not teach fast music.** Taught on E-GMD's
+  drummers as well, with every performance of 150 beats a minute or more
+  played through ten kits (`egmd_pulse.py`), the pulse net still named
+  the fastest dances at half their speed.
+- **Song starts did not teach the beat sooner.** With a quarter of its
+  stretches begun where a piece does (`--starts`: after nothing, after a
+  silence, or after the end of another piece), the pulse net counted
+  hardly more of the beats in a song's first ten seconds, and named two
+  of the band's songs at a wrong tempo, where the same recipe without
+  them did not.
 
 ## What teaches, and what only measures
 
@@ -382,4 +516,4 @@ Nothing is marked by hand.
 ## What you need
 
 Python 3.11 or newer with `torch` and `numpy`; a GPU makes it minutes
-rather than hours.
+rather than hours. `stemgmd_band.py` also needs `soundfile` and `scipy`.

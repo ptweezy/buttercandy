@@ -25,6 +25,7 @@ mod kit;
 pub mod looks;
 pub mod mind;
 pub mod net;
+pub mod parts;
 pub mod player;
 #[cfg(test)]
 mod real;

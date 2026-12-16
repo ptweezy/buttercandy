@@ -161,6 +161,10 @@ def main() -> None:
             songs += 1
             path = os.path.join(dir, file)
             song = os.path.relpath(path, root)[: -len(".looks")]
+            # (A copy of a song decoded for the other nets is named for it,
+            # with its own ending after: the marks of `<song>.wav` or
+            # `<song>.flac` are those of `<song>`.)
+            names = [song] + [song[: -len(end)] for end in (".wav", ".flac") if song.endswith(end)]
             with open(path, "rb") as f:
                 looks = int(np.frombuffer(f.read(16)[12:16], "<u4")[0])
             for kind, folder, ending in (
@@ -169,8 +173,9 @@ def main() -> None:
                 ("parts", args.stems, ".stems.npy"),
                 ("form", args.parts, ".parts"),
             ):
-                marks = os.path.join(os.path.expanduser(folder), song + ending) if folder else ""
-                if not marks or not os.path.exists(marks):
+                found = [os.path.join(os.path.expanduser(folder), name + ending) for name in names] if folder else []
+                marks = next((m for m in found if os.path.exists(m)), "")
+                if not marks:
                     continue
                 if kind == "pulse":
                     known = pulse_of(beats_of(marks), looks, LONGEST)

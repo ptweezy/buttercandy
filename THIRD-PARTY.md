@@ -251,11 +251,20 @@ the music it was taught on is.
   quality of drum transcription with the Expanded Groove MIDI Dataset",
   arXiv:2004.00188 (2020), used under the Creative Commons Attribution 4.0
   International License (<https://creativecommons.org/licenses/by/4.0/>);
-  and on Slakh2100 (below), for drums as they are heard under a whole
-  band.
+  on **StemGMD**: A. I. Mezza, R. Giampiccolo, A. Bernardini and
+  A. Sarti, "StemGMD: A Large-Scale Audio Dataset of Isolated Drum Stems
+  for Deep Drums Demixing", Zenodo (2023), doi:10.5281/zenodo.7860223,
+  used under that license: the drumming of the Groove MIDI Dataset
+  (J. Gillick, A. Roberts, J. Engel, D. Eck and D. Bamman, "Learning to
+  groove with inverse sequence transformations", International Conference
+  on Machine Learning (ICML) (2019), also under that license) played
+  through ten acoustic kits, heard here alone and under the rest of
+  Slakh2100's pieces; and on Slakh2100 (below), for drums as they are
+  heard under a whole band.
 - **The mind** (`src/audio/mind.bin`) was taught on the owner's own
-  collection of music, played one song after another in every way a song
-  follows a song, and on **Slakh2100**: E. Manilow, G. Wichern,
+  collection of music and on songs of the Free Music Archive (below),
+  played one song after another in every way a song follows a song, and
+  on **Slakh2100**: E. Manilow, G. Wichern,
   P. Seetharaman and J. Le Roux, "Cutting music source separation some
   Slakh: a dataset to study the impact of training data quality and
   quantity", IEEE Workshop on Applications of Signal Processing to Audio
@@ -268,24 +277,31 @@ the music it was taught on is.
   license, and says of every piece which instruments play when: that is
   where the mind learned who is playing.
 - **The fingerprint** (`src/audio/same.bin`), which the mind tells one
-  song from another by, was taught on the same two: the owner's own
-  collection and Slakh2100.
-- **The pulse** (`src/audio/pulse.bin`) and **the harmony**
-  (`src/audio/chords.bin`) were taught on Slakh2100, where each piece's
-  beats and bars, the notes that sound, its chords and its key are read
-  from the piece's MIDI, which Slakh2100 keeps beside the sound; and on
-  the owner's own collection, as two other nets marked it. Its beats and
-  bars were marked by **Beat This!**: F. Foscarin, J. Schlüter and
+  song from another by, was taught on the same: the owner's own
+  collection, songs of the Free Music Archive and Slakh2100.
+- **The pulse** (`src/audio/pulse.bin`, and `src/audio/whole.bin`, which
+  hears a file whole) and **the harmony** (`src/audio/chords.bin`) were
+  taught on Slakh2100, where each piece's beats and bars, the notes that
+  sound, its chords and its key are read from the piece's MIDI, which
+  Slakh2100 keeps beside the sound; and on the owner's own collection and
+  songs of the Free Music Archive (below), as two other nets marked them.
+  The pulse was also taught on E-GMD's drumming (above), whose beats and
+  bars are read from the MIDI it was played as, and on old records of
+  dance music (below), whose beats and bars were marked as the owner's
+  were; and the pulse that hears a file whole on AAM's pieces as well
+  (below), whose beats and bars are as their makers wrote them down. The
+  beats and the bars were marked by
+  **Beat This!**: F. Foscarin, J. Schlüter and
   G. Widmer, "Beat this! Accurate beat tracking without DBN
   postprocessing", Proceedings of the 25th International Society for Music
   Information Retrieval Conference (ISMIR), San Francisco (2024), whose
-  code and weights are under the MIT License. Its chords were marked by
+  code and weights are under the MIT License. The chords were marked by
   **BTC**: J. Park, K. Choi, S. Jeon, D. Kim and J. Park, "A
   bi-directional transformer for musical chord recognition", Proceedings
   of the 20th International Society for Music Information Retrieval
   Conference (ISMIR), Delft (2019), 620-627, whose code is under the MIT
-  License. Only what those nets said of the owner's songs was used:
-  neither they nor anything of theirs is in buttercandy.
+  License. Only what those nets said of those songs was used: neither
+  they nor anything of theirs is in buttercandy.
 - **The who net** (`src/audio/who.bin`), which tells whether somebody
   sings and which kinds of instrument play, was taught on three things.
   On **OpenMIC-2018**: E. J. Humphrey, S. Durand and B. McFee,
@@ -300,20 +316,47 @@ the music it was taught on is.
   (`openmic-2018-metadata.csv`) names every clip's artist, title and
   license. Clips of every license were taught on, and the half of the set
   its makers keep for testing was only measured on. On Slakh2100 (above),
-  for the kinds of instrument. And on the owner's own collection, taken
-  apart into its singing, its drums, its bass and the rest by **Demucs**
+  for the kinds of instrument. And on the owner's own collection and
+  songs of the Free Music Archive (below), each song taken apart into its
+  singing, its drums, its bass and the rest by **Demucs**
   (cited below, its code and weights under the MIT License): where each
   of those is heard in a song is what the net was taught, and nothing
   that Demucs made is in buttercandy.
-- **The form net** (`src/audio/form.bin`), which tells where a song goes
-  over to another part and which kind of part it is, was taught on the
-  owner's own collection as **All-In-One** marked its parts: T. Kim and
-  J. Nam, "All-in-one metrical and functional structure analysis with
+- **The form nets** (`src/audio/form.bin`, and `src/audio/parts.bin`,
+  which hears a file whole), which tell where a song goes over to another
+  part and which kind of part it is, were taught on the owner's own
+  collection and on songs of the Free Music Archive (below), as
+  **All-In-One** marked their parts: T. Kim and J. Nam,
+  "All-in-one metrical and functional structure analysis with
   neighborhood attentions on demixed audio", IEEE Workshop on Applications
   of Signal Processing to Audio and Acoustics (WASPAA), New Paltz (2023),
   whose code is under the MIT License (it takes each song apart with
-  Demucs first, cited below). Only what it said of the owner's songs was
-  used: neither it nor anything of its is in buttercandy.
+  Demucs first, cited below). Only what it said of those songs was used:
+  neither it nor anything of its is in buttercandy.
+- **Songs of the Free Music Archive**, chosen with **FMA**: M. Defferrard,
+  K. Benzi, P. Vandergheynst and X. Bresson, "FMA: a dataset for music
+  analysis", Proceedings of the 18th International Society for Music
+  Information Retrieval Conference (ISMIR), Suzhou (2017),
+  arXiv:1612.01840, whose list of the archive's songs is under the
+  Creative Commons Attribution 4.0 International License. What the nets
+  were taught on is drawn from 7,910 songs, each under the license its
+  artist chose: Creative Commons Attribution (CC BY) or
+  Attribution-ShareAlike (CC BY-SA), in versions 2.0 to 4.0; the Free Art
+  License; or none, given to the public domain. `teach/fma-songs.tsv`
+  (<https://github.com/ptweezy/buttercandy/blob/main/teach/fma-songs.tsv>)
+  names each one's artist, title and album, its license, and its page on
+  the archive where it has one.
+- **Old records of dance music**: sides of 78 rpm records from 1924 and
+  before, in the public domain in the United States, as the Internet
+  Archive's Great 78 Project transferred them with George Blood, L.P.
+  (<https://archive.org/details/georgeblood>).
+- **AAM**, the Artificial Audio Multitracks Dataset: F. Ostermann and
+  I. Vatolkin, "AAM: Artificial Audio Multitracks Dataset", version
+  1.1.0, Zenodo (2022), doi:10.5281/zenodo.5794629, used under the
+  Creative Commons Attribution 4.0 International License
+  (<https://creativecommons.org/licenses/by/4.0/>): 3,000 pieces that a
+  program wrote and played, of which the mixes were heard, with the beats
+  and bars their makers wrote down beside them.
 
 ## Recordings the analyzer is measured against
 

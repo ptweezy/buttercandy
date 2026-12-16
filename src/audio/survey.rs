@@ -1,6 +1,6 @@
 //! Hearing a whole file before it is played. When a file is loaded, a
 //! second analyzer (the surveyor, on a thread of its own) hears it from
-//! end to end as fast as it can, some thirty times faster than it plays,
+//! end to end as fast as it can, some twenty times faster than it plays,
 //! and writes down where every beat falls, which beats begin bars, where
 //! the song goes from one part to another, and where the beat comes back
 //! (`Song`). The render thread reads that against where in the file the
@@ -33,6 +33,8 @@
 use super::analysis::{AGE_CAP, Analysis, PACE};
 use super::form::Form;
 use super::grid::{self, Grid, Hop, WAITS};
+use super::looks::Look;
+use super::parts::Parts;
 use super::ring::Tap;
 use super::whole::{self, Heard, Map};
 
@@ -90,6 +92,9 @@ pub struct Known {
     /// How long until the next change of part, in seconds (`AGE_CAP` if
     /// there is none, or none known yet).
     pub next_in: f32,
+    /// Which kind of part it is (one of `form::KIND`), and how sure that
+    /// is, 0..1: where the song's parts were told from all of it.
+    pub kind: Option<(usize, f32)>,
     /// How many times the beat had come back, how long ago the last time
     /// was, and how long until the next.
     pub drops: f32,
@@ -117,6 +122,10 @@ pub struct Song {
     /// where the beat comes back.
     parts: Vec<(f64, usize)>,
     drops: Vec<f64>,
+    /// Once they are told from the whole song (parts.rs): where each
+    /// stretch between its changes of part begins, which kind of part it
+    /// is, and how sure that is.
+    kinds: Vec<(f64, usize, f32)>,
     /// How many times the parts were told again from the whole song.
     grouped: u32,
     /// How many times the beats were written anew from the first.
@@ -182,13 +191,23 @@ impl Song {
         if self.grouped != other.grouped {
             self.grouped = other.grouped;
             self.parts.clear();
+            self.kinds.clear();
         }
         self.parts.extend_from_slice(&other.parts[self.parts.len()..]);
+        self.kinds.extend_from_slice(&other.kinds[self.kinds.len()..]);
         self.drops.extend_from_slice(&other.drops[self.drops.len()..]);
         if self.mapped != other.mapped {
             self.mapped = other.mapped;
             self.whole = other.whole.clone();
         }
+    }
+
+    /// Which kind of part the moment `seconds` into the file is in (one of
+    /// `form::KIND`), and how sure that is: where the song's parts were
+    /// told from all of it.
+    pub fn kind_at(&self, seconds: f64) -> Option<(usize, f32)> {
+        let at = self.kinds.partition_point(|k| k.0 <= seconds);
+        at.checked_sub(1).map(|k| (self.kinds[k].1, self.kinds[k].2))
     }
 
     /// What is known of the moment `seconds` into the file: `None` where
@@ -223,6 +242,7 @@ impl Song {
             changes: part as f32,
             age: part.checked_sub(1).map_or(AGE_CAP, |p| since(self.parts[p].0)),
             next_in: self.parts.get(part).map_or(AGE_CAP, |p| until(p.0)),
+            kind: self.kind_at(seconds),
             drops: drop as f32,
             drop_age: drop.checked_sub(1).map_or(AGE_CAP, |d| since(self.drops[d])),
             drop_in: self.drops.get(drop).map_or(AGE_CAP, |d| until(*d)),
@@ -273,6 +293,12 @@ pub struct Scribe {
     /// seconds.
     whole: Heard,
     map_at: f64,
+    /// What tells the song's parts from all of it (where there is a net
+    /// to): every look of it.
+    parts: Option<Parts>,
+    /// The pulse net that hears the song whole: every look of it, for its
+    /// word on the level the beat is counted at, the beats and the bars.
+    pulse: Option<whole::Pulse>,
 }
 
 /// The beats of a song's beginning as a grid counts them that is told
@@ -313,6 +339,7 @@ impl Surveyor {
         let step = (STEP * rate as f64).round().max(1.0) as u64;
         let mut analysis = Analysis::new();
         analysis.hops = Some(Vec::new());
+        analysis.looks = Some(Vec::new());
         analysis.form = Form::ahead();
         Self {
             analysis,
@@ -341,6 +368,9 @@ impl Surveyor {
                 if let Some(hops) = &mut self.analysis.hops {
                     hops.drain(..).for_each(|hop| self.scribe.keep(hop));
                 }
+                if let Some(looks) = &mut self.analysis.looks {
+                    looks.drain(..).for_each(|look| self.scribe.keep_look(&look));
+                }
                 self.scribe
                     .look(seconds, &self.analysis.grid, &self.analysis.form, song);
                 self.next += self.step;
@@ -352,7 +382,7 @@ impl Surveyor {
     /// The file has been heard to its end: write what is found in the
     /// whole of it into `song`.
     pub fn finish(&mut self, song: &mut Song) {
-        self.scribe.finish(song, &self.analysis.form);
+        self.scribe.finish(song);
         song.done = true;
     }
 }
@@ -369,6 +399,8 @@ impl Scribe {
             drops: 0.0,
             whole: Heard::new(),
             map_at: MAP_FROM,
+            parts: Parts::new(),
+            pulse: whole::Pulse::new(),
         }
     }
 
@@ -380,24 +412,40 @@ impl Scribe {
         }
     }
 
+    /// The song's next look (looks.rs).
+    pub fn keep_look(&mut self, look: &Look) {
+        if let Some(parts) = &mut self.parts {
+            parts.hear(look);
+        }
+        if let Some(pulse) = &mut self.pulse {
+            pulse.hear(look);
+        }
+    }
+
     /// The song has been heard to its end: find its beats in the whole
-    /// of it, and tell its parts again from all of it (where the form
-    /// told each change it wrote down, and no more).
-    pub fn finish(&mut self, song: &mut Song, form: &Form) {
+    /// of it, and tell its parts again from all of it.
+    pub fn finish(&mut self, song: &mut Song) {
         self.whole.done();
+        if let Some(pulse) = &mut self.pulse {
+            pulse.finish();
+        }
         self.map_at = f64::MAX;
         self.map(song);
-        if let Some(parts) = form.grouped().filter(|p| p.len() == song.parts.len() + 1) {
-            for (part, which) in song.parts.iter_mut().zip(&parts[1..]) {
-                part.1 = *which;
-            }
+        let stretches = self.parts.as_mut().map(Parts::finish).unwrap_or_default();
+        if let Some((first, rest)) = stretches.split_first() {
+            song.parts = rest.iter().map(|s| (s.from, s.part)).collect();
+            song.kinds = [first]
+                .into_iter()
+                .chain(rest)
+                .map(|s| (s.from, s.kind, s.sure))
+                .collect();
             song.grouped += 1;
         }
     }
 
     /// Find the song's beats in all of it heard so far.
     fn map(&mut self, song: &mut Song) {
-        let map = whole::map(self.whole.so_far());
+        let map = whole::map_with(self.whole.so_far(), self.pulse.as_ref().map(whole::Pulse::words));
         // (A song with nothing to lay beats by keeps what it has.)
         if map.beats.len() >= 4 {
             song.whole = map;
@@ -577,10 +625,10 @@ impl Scribe {
 
 /// A beat's bar as the grid has it now: the beats to the bar, and which
 /// beat of the song's begins one, where the song's first beat is the
-/// grid's count `first`.
+/// grid's count `first` (of the count it hears by, not the one shown).
 fn bar(grid: &Grid, first: i64) -> (u8, u8) {
-    let meter = grid.meter() as i64;
-    (meter as u8, (grid.first() as i64 - first).rem_euclid(meter) as u8)
+    let (own, meter) = grid.own_bars();
+    (meter as u8, (own as i64 - first).rem_euclid(meter as i64) as u8)
 }
 
 #[cfg(test)]
@@ -598,6 +646,30 @@ mod tests {
         }
         surveyor.finish(&mut song);
         (track, song)
+    }
+
+    /// How many times faster than it plays each of the band's songs is
+    /// surveyed (`BUTTERCANDY_WHOLE_PULSE=0` times it without the net that
+    /// hears a song whole).
+    #[test]
+    #[ignore = "times the survey; prints a table"]
+    fn survey_speed() {
+        for name in band::SONGS {
+            let track = band::song(name);
+            let start = std::time::Instant::now();
+            let mut surveyor = Surveyor::new(band::RATE);
+            let mut song = Song::new(1);
+            for piece in track.audio.chunks(4096) {
+                surveyor.hear(piece, &mut song);
+            }
+            surveyor.finish(&mut song);
+            let took = start.elapsed().as_secs_f64();
+            println!(
+                "{name:10} {:6.1} s surveyed in {took:5.2} s: {:5.1} times as fast as it plays",
+                track.truth.seconds,
+                track.truth.seconds / took
+            );
+        }
     }
 
     #[test]
@@ -632,6 +704,33 @@ mod tests {
         }
         // Past its end, nothing.
         assert_eq!(song.at(truth.seconds + 5.0), None);
+    }
+
+    /// Where the whole of it is not known yet, a song's bars are the
+    /// grid's as it counted them: its own, as the beats are, though the
+    /// count shown runs apart from that one once the net has led it.
+    #[test]
+    fn a_songs_bars_as_the_grid_counted_them_are_its_own() {
+        for name in ["house", "funk", "pop"] {
+            let (track, song) = surveyed(name);
+            let song = song.counted();
+            let bars: Vec<f64> = track.truth.downbeats.iter().copied().filter(|&t| t >= 20.0).collect();
+            let right = bars
+                .iter()
+                .filter(|&&t| {
+                    song.at(t + 0.01).is_some_and(|k| {
+                        let k = k.time;
+                        let on = k.beats.round();
+                        (k.beats - on).abs() < 0.2 && (on as i64 - k.first as i64).rem_euclid(k.meter as i64) == 0
+                    })
+                })
+                .count();
+            assert!(
+                right * 10 >= bars.len() * 9,
+                "{name}: {right} of {} bars begin on a first beat",
+                bars.len()
+            );
+        }
     }
 
     #[test]
@@ -685,10 +784,13 @@ mod tests {
             );
             assert_eq!(after.drops, before.drops + 1.0);
         }
-        // And a change of part, when it happens: within a beat or two,
-        // where hearing it as it plays tells it a bar late.
+        // And a change of part, near when it happens: within a bar (told
+        // from the whole song by a net taught on real ones, which on them
+        // tells four in five within a second), where hearing it as it
+        // plays tells it a bar or more late.
         let changes: Vec<f64> = track.truth.sections.iter().skip(1).map(|s| s.0).collect();
-        let near = |t: f64| changes.iter().any(|c| (t - c).abs() < 1.2);
+        let bar = 4.0 * 60.0 / 128.0;
+        let near = |t: f64| changes.iter().any(|c| (t - c).abs() < bar);
         let told: Vec<f64> = song.parts.iter().map(|p| p.0).collect();
         assert!(told.len() >= 3, "{told:?}");
         assert!(told.iter().all(|t| near(*t)), "{told:?} are not all of {changes:?}");

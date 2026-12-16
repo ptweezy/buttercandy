@@ -29,8 +29,11 @@
 //! For each: of how many changes a song was told (from a second before
 //! the change to ten after it; for a fade, counted from its middle), how
 //! long after the change (the middle one of those told), and how many
-//! songs were told that were not there, a minute of music. Every other
-//! piece is left out, as in real.rs: `BUTTERCANDY_HELD` set hears those.
+//! songs were told that were not there, a minute of music; and how well
+//! the count shown follows the marked beats of the new song in its first
+//! ten seconds (the F-measure, as in real.rs: from the change, or for a
+//! song alone from its beginning). Every other piece is left out, as in
+//! real.rs: `BUTTERCANDY_HELD` set hears those.
 
 use std::path::PathBuf;
 
@@ -76,6 +79,10 @@ pub(super) struct Heard {
     pub audio: Vec<f32>,
     pub changes: Vec<f64>,
     pub sought: Vec<f64>,
+    /// For each change, where the song after it is heard: a moment `t`
+    /// seconds into that song (as its marks count) is heard at `t` and
+    /// this.
+    pub shift: Vec<f64>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -125,6 +132,7 @@ pub(super) fn heard(how: How, a: &[f32], b: &[f32]) -> Heard {
         audio: Vec::new(),
         changes: Vec::new(),
         sought: Vec::new(),
+        shift: Vec::new(),
     };
     match how {
         How::Alone => out.audio.extend_from_slice(a),
@@ -136,6 +144,7 @@ pub(super) fn heard(how: How, a: &[f32], b: &[f32]) -> Heard {
             out.audio
                 .extend_from_slice(cut(a, a_last.saturating_sub(frames(60.0)), to));
             out.changes.push(seconds(out.audio.len() / 2));
+            out.shift.push(seconds(out.audio.len() / 2) - seconds(b_first));
             out.audio.extend_from_slice(cut(b, b_first, b_first + frames(30.0)));
         }
         How::Faded => {
@@ -155,12 +164,14 @@ pub(super) fn heard(how: How, a: &[f32], b: &[f32]) -> Heard {
                 }
             }
             out.changes.push(seconds(start) + FADE / 2.0);
+            out.shift.push(seconds(start) - seconds(b_first));
         }
         How::Skipped => {
             // (From forty seconds in, or as near that as the song is long.)
             let from = frames(40.0).min((a.len() / 2).saturating_sub(frames(60.0)));
             out.audio.extend_from_slice(cut(a, from, from + frames(60.0)));
             out.changes.push(seconds(out.audio.len() / 2));
+            out.shift.push(seconds(out.audio.len() / 2) - seconds(b_first));
             out.audio.extend_from_slice(cut(b, b_first, b_first + frames(30.0)));
         }
         // (An excerpt is heard whole; of a whole song, a minute from forty
@@ -168,6 +179,7 @@ pub(super) fn heard(how: How, a: &[f32], b: &[f32]) -> Heard {
         How::Cut if seconds(a.len() / 2) < 90.0 => {
             out.audio.extend_from_slice(a);
             out.changes.push(seconds(out.audio.len() / 2));
+            out.shift.push(seconds(out.audio.len() / 2));
             out.audio.extend_from_slice(b);
         }
         How::Cut => {
@@ -175,6 +187,7 @@ pub(super) fn heard(how: How, a: &[f32], b: &[f32]) -> Heard {
             out.audio.extend_from_slice(cut(a, from, from + frames(60.0)));
             out.changes.push(seconds(out.audio.len() / 2));
             let middle = b.len() / 4;
+            out.shift.push(seconds(out.audio.len() / 2) - seconds(middle));
             out.audio.extend_from_slice(cut(b, middle, middle + frames(30.0)));
         }
         How::Paused => {
@@ -351,7 +364,7 @@ pub(super) struct Mixed {
 }
 
 /// When the analyzer tells of a song, hearing `audio` as the app would.
-fn tells(audio: &[f32]) -> Vec<f64> {
+fn tells(audio: &[f32]) -> (Vec<f64>, Vec<f64>) {
     let tap = Tap::new();
     // (As the app hears: the mind tells of songs, and the grid where the
     // tempo and the sound change. `BUTTERCANDY_MIND=0` hears without the
@@ -365,16 +378,38 @@ fn tells(audio: &[f32]) -> Vec<f64> {
         _ => Analysis::new().mindful(),
     };
     let mut songs = a.form.songs;
-    let mut out = Vec::new();
+    let (mut out, mut beats) = (Vec::new(), Vec::new());
+    let mut count = a.grid.beats();
     for (i, chunk) in audio.chunks(2 * RATE as usize / 100).enumerate() {
         tap.push_interleaved(chunk, 2);
         a.update(Some(&tap), 0.01);
+        let t = (i + 1) as f64 * 0.01;
         if a.form.songs > songs {
             songs = a.form.songs;
-            out.push((i + 1) as f64 * 0.01);
+            out.push(t);
         }
+        // (And where the count shown passes a whole number, the crossing
+        // put between the two moments, as real.rs counts its beats.)
+        let now = a.grid.beats();
+        if now.floor() > count.floor() {
+            let f = (now.floor() - count) / (now - count).max(1e-9);
+            beats.push(t - 0.01 + 0.01 * f);
+        }
+        count = now;
     }
-    out
+    (out, beats)
+}
+
+/// The F-measure of the beats counted against the marked ones, from
+/// `from` for ten seconds.
+fn early(marked: &[f64], counted: &[f64], from: f64) -> f64 {
+    let within = |list: &[f64]| -> Vec<f64> {
+        list.iter()
+            .copied()
+            .filter(|&t| t >= from && t < from + WITHIN)
+            .collect()
+    };
+    super::judge::f_measure(&within(marked), &within(counted), 0.07)
 }
 
 /// What came of one hearing: for each change, how long after it a song
@@ -387,10 +422,24 @@ struct Came {
     wrong: usize,
     at_seek: usize,
     minutes: f64,
+    /// How well the count shown follows the new song's first ten seconds
+    /// (see `early`): after the change, or a song heard alone from its
+    /// beginning; none where the same song goes on.
+    beats: Option<f64>,
 }
 
-fn came(heard: &Heard) -> Came {
-    let tells = tells(&heard.audio);
+/// `marks` are the beats marked in the song heard first and in the one
+/// after it.
+fn came(heard: &Heard, marks: [&[f64]; 2]) -> Came {
+    let (tells, counted) = tells(&heard.audio);
+    let beats = match (heard.changes.first(), heard.shift.first()) {
+        (Some(&at), Some(&shift)) => {
+            let after: Vec<f64> = marks[1].iter().map(|t| t + shift).collect();
+            Some(early(&after, &counted, at))
+        }
+        _ if heard.sought.is_empty() => Some(early(marks[0], &counted, 0.0)),
+        _ => None,
+    };
     let first = seconds(sounds(&heard.audio).0);
     let mut told = vec![None; heard.changes.len()];
     let (mut wrong, mut at_seek, mut begun) = (0, 0, false);
@@ -411,17 +460,29 @@ fn came(heard: &Heard) -> Came {
         wrong,
         at_seek,
         minutes: seconds(heard.audio.len() / 2) / 60.0,
+        beats,
     }
 }
 
 /// The recordings of a set that are heard here (every other one, as in
-/// real.rs): each one's name and where it is.
-fn set(name: &str, held: usize) -> Vec<(String, PathBuf)> {
-    let all: Vec<(String, PathBuf)> = match name {
-        "rwc-p" => real::rwc().into_iter().map(|(name, audio, _)| (name, audio)).collect(),
+/// real.rs): each one's name, where it is, and its marked beats.
+fn set(name: &str, held: usize) -> Vec<(String, PathBuf, Vec<f64>)> {
+    // (A beat to a line, its time the first number on it.)
+    let beats = |marks: &PathBuf| -> Vec<f64> {
+        std::fs::read_to_string(marks)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| line.split([';', ',', ' ', '\t']).find(|w| !w.is_empty())?.parse().ok())
+            .collect()
+    };
+    let all: Vec<(String, PathBuf, Vec<f64>)> = match name {
+        "rwc-p" => real::rwc()
+            .into_iter()
+            .map(|(name, audio, marks)| (name, audio, beats(&marks[0])))
+            .collect(),
         _ => real::ballroom()
             .into_iter()
-            .map(|(_, name, audio, _)| (name, audio))
+            .map(|(_, name, audio, marks)| (name, audio, beats(&marks)))
             .collect(),
     };
     all.into_iter()
@@ -436,8 +497,8 @@ fn set(name: &str, held: usize) -> Vec<(String, PathBuf)> {
 fn song_changes() {
     let held = std::env::var("BUTTERCANDY_HELD").is_ok() as usize;
     let only = std::env::var("BUTTERCANDY_SETS").unwrap_or_default();
-    println!("set       heard      streams | another song told   | told where none is  | told at a");
-    println!("                             | of      after       | a minute of music   | seek or pause");
+    println!("set       heard      streams | another song told   | told where none is  | beats F    | told at a");
+    println!("                             | of      after       | a minute of music   | first 10 s | seek or pause");
     let (mut all_wrong, mut all_minutes) = (0usize, 0.0f64);
     for (name, hows) in [
         (
@@ -465,15 +526,16 @@ fn song_changes() {
         let jobs: Vec<(How, usize)> = hows.iter().flat_map(|&how| (0..n).map(move |i| (how, i))).collect();
         let results = each(&jobs, |&(how, i)| {
             let read = |i: usize| {
-                let (name, path) = &pieces[i];
+                let (name, path, _) = &pieces[i];
                 player::decode(path, RATE).unwrap_or_else(|e| panic!("{name}: {e}"))
             };
             let a = read(i);
+            let next = (i + n / 2 + 3) % n;
             let b = match how {
                 How::Alone | How::Sought | How::Paused => Vec::new(),
-                _ => read((i + n / 2 + 3) % n),
+                _ => read(next),
             };
-            came(&heard(how, &a, &b))
+            came(&heard(how, &a, &b), [&pieces[i].2, &pieces[next].2])
         });
         for &how in hows {
             let of: Vec<&Came> = jobs
@@ -488,6 +550,12 @@ fn song_changes() {
             let wrong: usize = of.iter().map(|c| c.wrong).sum();
             let minutes: f64 = of.iter().map(|c| c.minutes).sum();
             let at_seek: usize = of.iter().map(|c| c.at_seek).sum();
+            let early: Vec<f64> = of.iter().filter_map(|c| c.beats).collect();
+            let early = if early.is_empty() {
+                "          ".to_string()
+            } else {
+                format!("{:5.1}     ", 100.0 * early.iter().sum::<f64>() / early.len() as f64)
+            };
             (all_wrong, all_minutes) = (all_wrong + wrong, all_minutes + minutes);
             let told = if changes > 0 {
                 format!(
@@ -504,7 +572,7 @@ fn song_changes() {
                 String::new()
             };
             println!(
-                "{name:9} {:10} {:7} | {told:19} | {:5.3} ({wrong:3} in {minutes:4.0}) | {sought}",
+                "{name:9} {:10} {:7} | {told:19} | {:5.3} ({wrong:3} in {minutes:4.0}) | {early} | {sought}",
                 how.name(),
                 of.len(),
                 wrong as f64 / minutes.max(1e-9),

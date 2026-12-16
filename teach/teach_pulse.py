@@ -17,7 +17,19 @@ near the middle, so how far out its answer lies says how sure it is. How
 fast is one of `TEMPOS` steps, sixteen to a doubling, from `SLOWEST` beats
 a minute up. Each stretch is played faster or slower than it was written
 (`--paces`), so that every tempo is heard, and pieces in three to the bar,
-which are rare, may be taught on more often than the rest (`--threes`).
+which are rare, may be taught on more often than the rest (`--threes`), as
+may fast pieces (`--fasts`): a stretch played faster does not teach fast
+music.
+A share of the stretches may begin where the piece does (`--starts`), as a
+song is heard when it begins: a third with nothing before, a third after up
+to `--hush` seconds of silence, and a third after the end of another piece
+and a few seconds of silence or none. A stretch from anywhere seldom has a
+song's first bars, where there is least to go on, and never a song after
+another, which the net must let go of.
+
+A `--centered` net hears as far after each look as before it (net.py), as
+a music file can be heard, whole, before it plays: its answers come late,
+and each is asked of the look it is centered on.
 """
 
 from __future__ import annotations
@@ -99,8 +111,13 @@ def main() -> None:
     ap.add_argument("--early", action="store_true", help="show the net the new sound of each look's first half too")
     ap.add_argument("--paces", type=float, nargs=2, default=[0.75, 1.33], help="how much slower and faster a stretch may be played")
     ap.add_argument("--threes", type=float, default=1.0, help="how many times as often a piece in three to the bar is taught on")
+    ap.add_argument("--fasts", type=float, default=1.0, help="how many times as often a fast piece (see --fast) is taught on")
+    ap.add_argument("--fast", type=float, default=170.0, help="what --fasts counts as fast: beats a minute, the piece's middling tempo")
+    ap.add_argument("--starts", type=float, default=0.0, help="the share of stretches that begin where the piece does")
+    ap.add_argument("--hush", type=float, default=10.0, help="the most seconds of silence before a piece's beginning")
     ap.add_argument("--further", action="store_true", help="filters reaching twice as far back (25 seconds)")
     ap.add_argument("--deep", action="store_true", help="the stack of filters twice over")
+    ap.add_argument("--centered", action="store_true", help="a net that hears as far after each look as before it, for music heard whole")
     ap.add_argument("--out", required=True)
     ap.add_argument("--check-looks", default="~/buttercandy-teach/looks/band/pop.looks")
     ap.add_argument("--steps", type=int, default=6000)
@@ -119,39 +136,71 @@ def main() -> None:
     reach = nets.REACH + ((3, 128),) if args.further else nets.REACH
     if args.deep:
         reach = reach + nets.REACH
-    net = nets.Follower(OUTS, args.wide, reach, semis=args.semis, early=args.early).to(device)
-    long = int(args.seconds * A_SECOND)
-    # Music in three is rare: its pieces may be taught on more often.
+    net = nets.Follower(OUTS, args.wide, reach, semis=args.semis, early=args.early, centered=args.centered).to(device)
+    # (A centered net's answers come `delay` looks late: a stretch is that
+    # much longer, and each answer is asked of the look it is centered on.)
+    delay = net.delay
+    if delay:
+        print(f"the net hears {delay / A_SECOND:.1f} s either side of a look", flush=True)
+    long = int(args.seconds * A_SECOND) + delay
+    # Music in three is rare, and fast music: their pieces may be taught on
+    # more often.
     often = []
     for root, pieces in zip(args.looks, taught):
         per = [p.known["pulse"][:, 3] for p in pieces]
         threes = np.array([np.isin(n[n > 0], (3, 6)).mean() > 0.5 if (n > 0).any() else False for n in per])
         print(f"{root}: {threes.sum()} of {len(pieces)} pieces are in three", flush=True)
-        often.append(np.where(threes, args.threes, 1.0))
+        weight = np.where(threes, args.threes, 1.0)
+        if args.fasts != 1.0:
+            bpm = [p.known["pulse"][:, 2] for p in pieces]
+            fast = np.array([np.median(b[b > 0]) > args.fast if (b > 0).any() else False for b in bpm])
+            print(f"{root}: {fast.sum()} of {len(pieces)} pieces are faster than {args.fast:.0f} beats a minute", flush=True)
+            weight = weight * np.where(fast, args.fasts, 1.0)
+        often.append(weight)
 
     def lesson() -> torch.Tensor:
         looks, points, tempo, known = [], [], [], []
         for _ in range(args.stretches):
             piece = lessons.one_of(taught, rng, args.shares, often)
             pace = float(np.exp(rng.uniform(*np.log(args.paces)))) if rng.random() < 0.8 else 1.0
-            x, of = lessons.cut(piece, rng, long, pace, bright=int(rng.choice([-1, 0, 0, 1])))
-            p, t, k = wanted(of["pulse"], pace)
+            bright = int(rng.choice([-1, 0, 0, 1]))
+            if rng.random() < args.starts:
+                way = int(rng.integers(3))
+                if way == 0:
+                    x, of = lessons.begun(piece, rng, long, pace, 0, bright)
+                elif way == 1:
+                    x, of = lessons.begun(piece, rng, long, pace, int(rng.uniform(0.0, args.hush) * A_SECOND), bright)
+                else:
+                    other = lessons.one_of(taught, rng, args.shares, often)
+                    ending = int(rng.uniform(2.0, 12.0) * A_SECOND)
+                    hush = int(rng.uniform(0.0, 4.0) * A_SECOND) if rng.random() < 0.75 else 0
+                    x, of = lessons.begun(piece, rng, long, pace, hush, bright, other, ending)
+            else:
+                x, of = lessons.cut(piece, rng, long, pace, bright=bright)
+            p, t, k = wanted(of["pulse"][: long - delay], pace)
             looks.append(x), points.append(p), tempo.append(t), known.append(k)
         to = lambda rows: torch.from_numpy(np.stack(rows)).to(device)
-        return off(net(to(looks)), to(points), to(tempo), to(known))
+        return off(net(to(looks))[:, delay:], to(points), to(tempo), to(known))
 
     def check():
         score, said = None, []
         for root, pieces in zip(args.looks, kept):
             found: dict[str, list[float]] = {}
             for piece in pieces:
-                out = net(torch.from_numpy(piece.looks[: 240 * A_SECOND].copy()).to(device)[None])[0].cpu().numpy()
-                for key, value in judged(out, piece.known["pulse"][: 240 * A_SECOND]).items():
+                looks = piece.looks[: 240 * A_SECOND + delay]
+                out = net(torch.from_numpy(looks.copy()).to(device)[None])[0].cpu().numpy()[delay:]
+                pulse = piece.known["pulse"][: len(out)]
+                for key, value in judged(out, pulse).items():
                     found.setdefault(key, []).append(value)
+                # (And of its first ten seconds alone.)
+                first = 10 * A_SECOND
+                if (start := judged(out[:first], pulse[:first])).get("beat near") is not None:
+                    found.setdefault("start", []).append(start["beat near"])
             m = {key: float(np.mean(values)) for key, values in found.items()}
             said.append(
                 f"{os.path.basename(root.rstrip('/'))}: the beat within 0.15 of one {100 * m['beat near']:.0f}%, the bar within an eighth "
-                f"{100 * m.get('bar near', 0):.0f}%, tempo right {100 * m['tempo']:.0f}% (or half or twice: {100 * m['tempo, any']:.0f}%)"
+                f"{100 * m.get('bar near', 0):.0f}%, tempo right {100 * m['tempo']:.0f}% (or half or twice: {100 * m['tempo, any']:.0f}%), "
+                f"the beat in the first ten seconds {100 * m.get('start', 0):.0f}%"
             )
             if score is None:
                 score = m["beat near"] + m.get("bar near", 0) + m["tempo"]

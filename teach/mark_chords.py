@@ -25,6 +25,40 @@ import sys
 from pathlib import Path
 
 
+def padded_features(path, config, librosa, np):
+    """BTC's features of a song its own code cannot take: one shorter than
+    the ten seconds it hears at a time, or whose last piece is too short
+    to hear. It is heard as BTC hears any song, with silence after it
+    (at least a second of last piece); the rows past its end tell nothing."""
+    sound, rate = librosa.load(str(path), sr=config.mp3["song_hz"], mono=True)
+    piece = int(config.mp3["song_hz"] * config.mp3["inst_len"])
+    want = len(sound)
+    if want <= piece:
+        want = piece + rate
+    elif (want - 1) % piece + 1 < rate:
+        want += rate - ((want - 1) % piece + 1)
+    sound = np.pad(sound, (0, want - len(sound)))
+    parts, at = [], 0
+    while len(sound) > at + piece:
+        parts.append(sound[at : at + piece])
+        at += piece
+    parts.append(sound[at:])
+    feature = np.concatenate(
+        [
+            librosa.cqt(
+                part,
+                sr=rate,
+                n_bins=config.feature["n_bins"],
+                bins_per_octave=config.feature["bins_per_octave"],
+                hop_length=config.feature["hop_length"],
+            )
+            for part in parts
+        ],
+        axis=1,
+    )
+    return np.log(np.abs(feature) + 1e-6)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--btc", required=True, help="a checkout of BTC-ISMIR19")
@@ -43,6 +77,7 @@ def main() -> None:
     # and reads its settings in a way PyYAML no longer allows. The same
     # settings are read here, safely.)
     np.float = float
+    import librosa
     from btc_model import BTC_model, HParams
     from utils.mir_eval_modules import audio_file_to_features
 
@@ -60,7 +95,10 @@ def main() -> None:
         to = out / path.relative_to(source).with_suffix(".npy")
         if to.exists():
             continue
-        feature, _, _ = audio_file_to_features(str(path), config)
+        try:
+            feature, _, _ = audio_file_to_features(str(path), config)
+        except (librosa.util.exceptions.ParameterError, UnboundLocalError):
+            feature = padded_features(path, config, librosa, np)
         feature = (feature.T - mean) / std
         frames = feature.shape[0]
         feature = np.pad(feature, ((0, (-frames) % steps), (0, 0)))

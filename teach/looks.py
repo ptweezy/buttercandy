@@ -10,6 +10,7 @@ with noughts in their place: good for the nets that are not shown them.)
 
 from __future__ import annotations
 
+import mmap
 import os
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -45,7 +46,10 @@ MIDDLES = 700.0 * (10.0 ** ((_mel(30.0) + (_mel(15000.0) - _mel(30.0)) * np.aran
 
 
 def read(path: str) -> np.ndarray:
-    """A song's looks, [looks, WIDTH]."""
+    """A song's looks, [looks, WIDTH]. They are mapped from the file, not
+    copied out of it: a teacher holds thousands of songs at once, and two
+    teachers often run side by side. Mapped, the system keeps one copy of
+    each for all of them, and lets it go when memory runs short."""
     with open(path, "rb") as f:
         head = f.read(24)
         if head[:8] != MAGIC:
@@ -53,7 +57,15 @@ def read(path: str) -> np.ndarray:
         width, count = (int(n) for n in np.frombuffer(head[8:16], "<u4"))
         if width not in (WIDTH, ONCE):
             raise ValueError(f"{path}: {width} numbers to a look, {WIDTH} expected")
-        looks = np.frombuffer(f.read(), "<f4")[: count * width].reshape(count, width)
+        if width == ONCE or count == 0:
+            looks = np.frombuffer(f.read(), "<f4")[: count * width].reshape(count, width)
+        else:
+            try:
+                # (Without keeping a file open for each: there are thousands.)
+                mapped = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ, trackfd=False)
+            except TypeError:  # (Python before 3.13)
+                mapped = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
+            looks = np.frombuffer(mapped, "<f4", count=count * width, offset=24).reshape(count, width)
     if width == ONCE:
         looks = np.concatenate([looks, np.zeros((count, WIDTH - ONCE), np.float32)], 1)
     return looks

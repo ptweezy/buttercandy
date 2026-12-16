@@ -9,14 +9,21 @@ the app's own analyzer makes of sound whose every hit is known:
 - E-GMD: people playing an electronic kit, rendered through 43 kits, with
   the MIDI of what they played;
 - Slakh2100: whole pieces of music with the MIDI of every part, so the drums
-  are heard as they mostly are in the world, under everything else.
+  are heard as they mostly are in the world, under everything else;
+- and, if asked (`--stemgmd`), StemGMD: the same drumming as E-GMD through
+  ten acoustic kits, each take's nine stems summed into its mixture; and
+  (`--stemgmd-band`) other takes of it under the rest of a Slakh piece.
 
-  python teach/teach_drums.py --made-up ~/buttercandy-teach/frames/kit \\
+  python teach/teach_drums.py --made-up ~/buttercandy-teach/frames/kit --made-up-times 2 \\
       --egmd ~/buttercandy-teach/e-gmd/e-gmd-v1.0.0 ~/buttercandy-teach/frames/e-gmd \\
       --slakh ~/buttercandy-teach/slakh/slakh2100_flac_redux ~/buttercandy-teach/frames/slakh \\
-      --out src/audio/drums.bin
+      --stemgmd ~/buttercandy-teach/stemgmd ~/buttercandy-teach/frames/stemgmd --stemgmd-every 3 \\
+      --stemgmd-band ~/buttercandy-teach/stemgmd ~/buttercandy-teach/frames/stemgmd-band \\
+      --choose app --seed 3 --out src/audio/drums.bin
 
-(`write_drum_frames` in src/audio/teach.rs writes the .frames files.)
+(`write_drum_frames` in src/audio/teach.rs writes the .frames files;
+stemgmd_pull.py and stemgmd_band.py make StemGMD's two sets. README.md,
+"How the drum net is taught", says how the net in drums.bin was chosen.)
 """
 
 from __future__ import annotations
@@ -168,7 +175,11 @@ def egmd(pieces: Pieces, held: Pieces, data: str, frames_root: str) -> None:
     with open(os.path.join(data, "e-gmd-v1.0.0.csv")) as f:
         rows = list(csv.DictReader(f))
     for row in rows:
+        # (Heard from the .wav E-GMD came as, or from the FLAC it may since
+        # have been made, which holds the same samples.)
         path = os.path.join(frames_root, row["audio_filename"] + ".frames")
+        if not os.path.exists(path):
+            path = os.path.join(frames_root, row["audio_filename"].removesuffix(".wav") + ".flac.frames")
         if not os.path.exists(path):
             continue
         try:
@@ -179,6 +190,38 @@ def egmd(pieces: Pieces, held: Pieces, data: str, frames_root: str) -> None:
         to = pieces if row["split"] == "train" else held if row["split"] == "validation" else None
         if to is not None:
             to.add("e-gmd", frames, marks(notes, len(frames), rate), rate)
+
+
+# StemGMD's hits sound some 4 ms sooner after the MIDI that struck them than
+# E-GMD's do (the steepest rise around lone firm hits, measured on both), so
+# its notes are moved that much to agree.
+STEMGMD_SOONER = 0.004
+
+
+def stemgmd(pieces: Pieces, held: Pieces, data: str, frames_root: str, every: int = 1, kind: str = "stemgmd") -> None:
+    """StemGMD's mixtures (mix/<drummer>/<session>/<kit>/<take>.wav, each the
+    sum of the take's stems through one kit, or the same under a band), with
+    GMD's MIDI and splits, which are E-GMD's too: what is kept back of one is
+    kept back of both."""
+    with open(os.path.join(data, "info.csv")) as f:
+        split = {row["midi_filename"].removesuffix(".mid"): row["split"] for row in csv.DictReader(f)}
+    found = sorted(
+        os.path.join(root, name) for root, _, names in os.walk(frames_root) for name in names if name.endswith(".frames")
+    )
+    for path in found[:: max(every, 1)]:
+        drummer, session, _kit, take = os.path.relpath(path, frames_root).split(os.sep)
+        take = os.path.splitext(take.removesuffix(".frames"))[0]
+        to = {"train": pieces, "validation": held}.get(split.get(f"{drummer}/{session}/{take}", ""))
+        if to is None:
+            continue
+        try:
+            notes = midi.notes(os.path.join(data, "midi", drummer, session, take + ".mid"))
+        except (OSError, ValueError, IndexError):
+            continue
+        for note in notes:
+            note.on -= STEMGMD_SOONER
+        frames, rate = read_frames(path)
+        to.add(kind, frames, marks(notes, len(frames), rate), rate)
 
 
 def slakh_stems(track: str) -> dict[str, dict[str, str]]:
@@ -289,6 +332,15 @@ def main() -> None:
     ap.add_argument("--made-up", help="folder of the made-up pieces' .frames and .marks")
     ap.add_argument("--egmd", nargs=2, metavar=("SET", "FRAMES"), help="E-GMD, and its .frames")
     ap.add_argument("--slakh", nargs=2, metavar=("SET", "FRAMES"), help="Slakh2100, and its .frames")
+    ap.add_argument("--stemgmd", nargs=2, metavar=("SET", "FRAMES"), help="StemGMD's mixtures and MIDI, and their .frames")
+    ap.add_argument("--stemgmd-every", type=int, default=1, help="take every so many of StemGMD's mixtures")
+    ap.add_argument("--stemgmd-band", nargs=2, metavar=("SET", "FRAMES"), help="StemGMD's MIDI, and the .frames of its takes under a band")
+    ap.add_argument(
+        "--choose",
+        choices=("all", "app"),
+        default="all",
+        help="choose the best round on all three drums as sure as 0.5 (all), or on what the app takes of the net: the snare as sure as 0.4 and the hat as 0.5 (app)",
+    )
     ap.add_argument("--slakh-limit", type=int, default=None, help="take only so many Slakh tracks")
     ap.add_argument("--made-up-times", type=int, default=1, help="how many times over the made-up pieces count")
     ap.add_argument("--out", required=True)
@@ -307,6 +359,10 @@ def main() -> None:
         egmd(pieces, held, *map(os.path.expanduser, args.egmd))
     if args.slakh:
         slakh(pieces, held, *map(os.path.expanduser, args.slakh), args.slakh_limit)
+    if args.stemgmd:
+        stemgmd(pieces, held, *map(os.path.expanduser, args.stemgmd), args.stemgmd_every)
+    if args.stemgmd_band:
+        stemgmd(pieces, held, *map(os.path.expanduser, args.stemgmd_band), kind="stemgmd+band")
     for kind in sorted(set(pieces.kind)):
         n = [len(f) for f, k in zip(pieces.frames, pieces.kind) if k == kind]
         k = [len(f) for f, k in zip(held.frames, held.kind) if k == kind]
@@ -314,14 +370,19 @@ def main() -> None:
     frames, m, own = pieces.laid_out({"made up": args.made_up_times})
     yes = [(m[:, c] == YES).sum().item() for c in range(3)]
     print(f"{len(own)} looks; kicks {yes[0]}, snares {yes[1]}, hats {yes[2]}")
-    # (All of it on the GPU where it fits: picking each batch's looks out
-    # of the pieces is most of the work.)
-    if device.type == "cuda" and frames.numel() * 2 < 0.6 * torch.cuda.mem_get_info()[0]:
-        frames, m, own = frames.to(device), m.to(device), own.to(device)
+    # (The pieces on the GPU where they fit, with the order of the looks drawn
+    # anew each round: picking each batch's looks out of the pieces is most
+    # of the work. The order is drawn on the CPU, where drawing it takes none
+    # of the room the pieces need: 2026-12-13, 90 million looks, StemGMD under
+    # a band among them, ran the GPU out of memory as it drew their order.)
+    assert len(frames) < 2**31
+    own = own.to(torch.int32)
+    if device.type == "cuda" and frames.numel() * 2 + m.numel() + own.numel() * 8 + 1.5e9 < torch.cuda.mem_get_info()[0]:
+        frames, m = frames.to(device), m.to(device)
 
     # What each input usually reads and how far it strays, so the net is shown
     # them all on one scale.
-    sample = shown(frames, own[torch.randint(len(own), (200_000,), device=own.device)])
+    sample = shown(frames, own[torch.randint(len(own), (200_000,))].to(frames.device))
     mean, dev = sample.mean(0).to(device), sample.std(0).clamp(min=1e-2).to(device)
 
     sizes = [INPUTS] + [int(n) for n in args.net.split(",")] + [3]
@@ -336,7 +397,8 @@ def main() -> None:
     step = 0
     for round in range(args.rounds):
         net.train()
-        order = own[torch.randperm(len(own), device=own.device)]
+        order = at = None  # (the last round's order goes before the next is drawn)
+        order = own[torch.randperm(len(own), dtype=own.dtype)].to(frames.device)
         lately = []
         for k in range(len(own) // args.batch):
             at = order[k * args.batch : (k + 1) * args.batch]
@@ -354,12 +416,13 @@ def main() -> None:
         scores = check(net, held, mean, dev, device)
         print(f"round {round + 1}  {time.time() - began:.0f} s  wrong by {np.mean(lately):.4f} a look")
         total = []
+        chosen = [(0.4, 1), (0.5, 2)] if args.choose == "app" else [(0.5, 0), (0.5, 1), (0.5, 2)]
         for kind in sorted({k[0] for k in scores}):
             row = [f"  {kind:8}"]
             for c, drum in enumerate(DRUMS):
                 r, p, f = scores[(kind, 0.5, c)]
                 row.append(f"{drum} {r:3.0f}/{p:3.0f} F {f:4.1f}")
-                total.append(f)
+            total += [scores[(kind, s, c)][2] for s, c in chosen]
             best_sure = max((0.4, 0.5, 0.6), key=lambda s: sum(scores[(kind, s, c)][2] for c in range(3)))
             row.append(f"(best when {best_sure} sure: " + " ".join(f"{scores[(kind, best_sure, c)][2]:.1f}" for c in range(3)) + ")")
             print("  ".join(row))
