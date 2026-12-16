@@ -57,6 +57,10 @@ pub const PACE: f64 = 0.005;
 /// silence: 68 dB under full scale, about where the picture's spectrum
 /// begins to show anything.
 const QUIET: f32 = 3.87e-4;
+/// After a silence, how long the music may have sounded before the grid is
+/// told that there is any, in seconds: until `idle` has fallen from 1 to one
+/// half (ln 2 / 6 of a second), and the hops on either side of that.
+const HELD_BACK: f32 = 0.13;
 const F_MIN: f32 = 30.0;
 const F_MAX: f32 = 16_000.0;
 const DB_FLOOR: f32 = -70.0;
@@ -1253,6 +1257,13 @@ pub struct Analysis {
     pub(super) heard_for: f32,
     pub(super) clock: f32,
     pub(super) silent_for: f32,
+    /// When what sounds now began to: the first sound after the last
+    /// silence of a second or more, as `time` has it.
+    sounds_from: f64,
+    /// For the tests: every song the parts were told of (when, and how long
+    /// ago it was said to have begun).
+    #[cfg(test)]
+    songs_told: Vec<(f64, f32)>,
     pub(super) stale_for: f32,
     pub(super) last_written: u64,
     pub(super) hist_acc: f32,
@@ -1442,6 +1453,9 @@ impl Analysis {
             heard_for: 0.0,
             clock: 0.0,
             silent_for: 10.0,
+            sounds_from: 0.0,
+            #[cfg(test)]
+            songs_told: Vec::new(),
             stale_for: 10.0,
             last_written: 0,
             hist_acc: 0.0,
@@ -1701,19 +1715,49 @@ impl Analysis {
     }
 
     /// Another song has begun: each part begins again with it, after the
-    /// form and the feel. (However it was told: by the mind, by the grid's
-    /// own rules, or at the first sound after a silence too long to hear
-    /// through, `FORGOTTEN` in grid.rs. The mind's own forgetting in such a
-    /// silence, `FORGET`, begins no song: where whoever plays the music has
-    /// said the same song goes on, none has begun. A part that hears with
-    /// the mind sees it in `hushed`.)
-    fn begin_song_parts(&mut self) {
-        self.begin_song_hearing();
-        self.begin_song_level();
-        self.begin_song_arc();
-        self.begin_song_phrase();
-        self.begin_song_pull();
-        self.begin_song_roles();
+    /// form and the feel.
+    ///
+    /// It is told late, and the parts have heard its first sounds by then,
+    /// as they heard the song before: what they heard in the last `ago`
+    /// seconds is the new song's, and is theirs to keep. (What came to a
+    /// part at `time - ago` or later. A part with a net, which cannot let go of
+    /// the one song and keep the other, may begin it again and have it hear the
+    /// looks of that time anew.) How late it is depends on how the song
+    /// was told (`song_ago`):
+    ///
+    /// - by the silence before it, or on the word of whoever plays the
+    ///   music: about a tenth of a second after its first sound;
+    /// - by the mind, a second or two in: at the hop after the one the mind
+    ///   says so in, whose look and notes the parts heard as before. The
+    ///   grid takes the last second and a half for the new song's;
+    /// - by the grid, where the music goes on at another tempo with another
+    ///   sound: the last four seconds are the new song's.
+    ///
+    /// (The mind's own forgetting in a long silence, `FORGET`, begins no
+    /// song: where whoever plays the music has said that the same one goes
+    /// on, none has begun. A part that hears with the mind sees it in
+    /// `hushed`.)
+    fn begin_song_parts(&mut self, ago: f32) {
+        #[cfg(test)]
+        self.songs_told.push((self.time, ago));
+        self.begin_song_hearing(ago);
+        self.begin_song_level(ago);
+        self.begin_song_arc(ago);
+        self.begin_song_phrase(ago);
+        self.begin_song_pull(ago);
+        self.begin_song_roles(ago);
+    }
+
+    /// How long ago the song just told began, in seconds, as the grid
+    /// reckons it: as much of what it heard as it goes on by, which it
+    /// takes to be the new song's. And where that is all there has been
+    /// since a silence, since the first sound after it, which came a moment
+    /// before the grid was told that there was any.
+    fn song_ago(&self) -> f32 {
+        let kept = self.grid.goes_by();
+        // (From the beginning of the hop that first sound came in.)
+        let sounded = (self.time - self.sounds_from) as f32 + self.pace;
+        if sounded < kept + HELD_BACK { sounded } else { kept }
     }
 
     /// Hear the next `hop` of the music: the window of it that ends at
@@ -1748,6 +1792,9 @@ impl Analysis {
         if loudest < QUIET {
             self.silent_for += dt;
         } else {
+            if self.silent_for > 1.0 {
+                self.sounds_from = self.time;
+            }
             self.silent_for = 0.0;
         }
         let idle_target = if self.silent_for > 1.0 { 1.0 } else { 0.0 };
@@ -2300,10 +2347,11 @@ impl Analysis {
         if let (Some(look), Some(looks)) = (look, &mut self.looks) {
             looks.push(look);
         }
-        // (Each part begins again with another song too, before it hears
-        // anything of it.)
+        // (Each part begins again with another song too, whose first sounds
+        // it has heard by now; before this hop's look, which is the new
+        // song's.)
         if begun {
-            self.begin_song_parts();
+            self.begin_song_parts(self.song_ago());
         }
         // The nets' word on each look, and each part's.
         if let Some(look) = &look {
@@ -3927,6 +3975,63 @@ pub(crate) mod tests {
         assert!(!a.grid.expects());
         feed(&tap, &mut a, 1.0, |t| song(t, 100.0, 220.0, 0.0));
         assert_eq!(a.form.songs, 4.0);
+    }
+
+    /// The parts are told of a song a moment after it began, having heard
+    /// its first sounds already, and how long ago that was: so that they
+    /// keep those, and none of the song before.
+    #[test]
+    fn the_parts_are_told_how_long_ago_a_song_began() {
+        let tap = Tap::new();
+        let mut a = Analysis::new();
+        a.grid.leave_songs_to_the_mind(true);
+        // Plays `seconds` of a song, and says when it began to sound, when
+        // the parts were told of it and how long ago it was said to have
+        // begun (each by the analyzer's clock).
+        let play = |a: &mut Analysis, seconds: f32, f: &dyn Fn(f32) -> f32| {
+            let (from, told) = (a.time, a.songs_told.len());
+            feed(&tap, a, seconds, f);
+            assert_eq!(a.songs_told.len(), told + 1, "told once");
+            let (at, ago) = a.songs_told[told];
+            (from, at, ago as f64)
+        };
+        let one = |t: f32| song(t + 0.2, 100.0, 220.0, 0.0);
+        let other = |t: f32| song(t + 0.2, 141.0, 311.0, 1.0);
+        let with_its_first_sound = |from: f64, at: f64, ago: f64| {
+            let late = at - ago - from;
+            assert!(late.abs() < 0.015, "began {late} s after its first sound");
+        };
+        // After a silence that the picture came to rest in: a tenth of a
+        // second late, and it began with its first sound.
+        feed(&tap, &mut a, 3.0, |_| 0.0);
+        let (from, at, ago) = play(&mut a, 14.0, &one);
+        assert!((0.1..0.14).contains(&(at - from)), "told {} s in", at - from);
+        with_its_first_sound(from, at, ago);
+        // A song put on over another: told with its first sound, and
+        // nothing of the other is the new one's.
+        a.expect_song();
+        let (from, at, ago) = play(&mut a, 14.0, &one);
+        assert!(at - from < 0.02, "told {} s in", at - from);
+        with_its_first_sound(from, at, ago);
+        // One that the mind tells of: as much is the new song's as the
+        // grid keeps.
+        a.grid.another_song();
+        let (from, at, ago) = play(&mut a, 2.0, &one);
+        assert!(at - from < 0.02);
+        assert!((ago - 1.5).abs() < 0.02, "began {ago} s ago");
+        feed(&tap, &mut a, 12.0, one);
+        // And where a silence came less than that before, no further back
+        // than the first sound since.
+        feed(&tap, &mut a, 3.0, |_| 0.0);
+        let from = a.time;
+        feed(&tap, &mut a, 0.8, one);
+        a.grid.another_song();
+        let (_, at, ago) = play(&mut a, 20.0, &one);
+        with_its_first_sound(from, at, ago);
+        // One told by its tempo and its sound: the last few seconds.
+        let (from, at, ago) = play(&mut a, 10.0, &other);
+        assert!(at - from > 3.0, "told {} s in", at - from);
+        assert!((ago - 4.0).abs() < 0.02, "began {ago} s ago");
     }
 
     #[test]

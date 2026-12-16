@@ -12,8 +12,9 @@ impl Analysis {
     /// A look at the music, where the analyzer has a mind (after it).
     pub(super) fn hear_roles(&mut self, _look: &Look) {}
 
-    /// Another song has begun.
-    pub(super) fn begin_song_roles(&mut self) {}
+    /// Another song began `ago` seconds back: what was heard since is the
+    /// new song's, to keep (see `begin_song_parts` in analysis.rs).
+    pub(super) fn begin_song_roles(&mut self, _ago: f32) {}
 
     /// A note of the tune is confirmed: its pitch (Hz, 0 where it could not
     /// be told; `note_pitch`) and when, in seconds of music heard.

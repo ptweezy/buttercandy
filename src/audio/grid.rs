@@ -1324,6 +1324,14 @@ impl Grid {
         self.songs
     }
 
+    /// How much of the newest of what it has heard the grid goes by, in
+    /// seconds: ten at most, and once it has begun again, what it kept then
+    /// and what it has heard since. (When a song has just been told, that
+    /// is what it takes to be the new song's.)
+    pub fn goes_by(&self) -> f32 {
+        self.filled as f32 / RATE as f32
+    }
+
     /// Whoever plays the music says that what sounds next is another song
     /// (a file has been loaded): it is one from its first sound, silence
     /// before it or none.

@@ -15,8 +15,9 @@ impl Analysis {
     /// A look at the music, after the other nets'.
     pub(super) fn hear_arc(&mut self, _look: &Look) {}
 
-    /// Another song has begun.
-    pub(super) fn begin_song_arc(&mut self) {}
+    /// Another song began `ago` seconds back: what was heard since is the
+    /// new song's, to keep (see `begin_song_parts` in analysis.rs).
+    pub(super) fn begin_song_arc(&mut self, _ago: f32) {}
 
     /// A frame of the picture, `dt` seconds long, with what is `known` of
     /// a file heard through before.
