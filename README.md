@@ -310,6 +310,29 @@ saves the picture behind the macOS disk image's window (`--scale 2` for the
 Retina copy), laid out by [packaging/macos/dmg.json](packaging/macos/dmg.json).
 `buttercandy --help` lists everything.
 
+A shot hears the music as the app plays its demo track, with the hits known a
+moment ahead, except that no song is said to begin unless `--ui ear` draws the
+readout; `--hear demo` hears it exactly as the app plays the demo. `--hear
+file` hears it as the app plays a file, which it hears through beside the
+music, some twenty times faster than it plays (`--survey-speed`, or `done`
+for a file heard through before it plays): the beat is known once that finds
+it, and the kinds of part once it has heard the whole file. `--hear live`
+hears it as the app hears system audio, knowing nothing ahead, telling a new
+song by ear, and given nothing at all while the music is silent; `--hear mic`
+as it hears a microphone, which keeps giving sound through a silence. Every
+frame is given its music at once, never in the larger pieces a sound device
+can give. `--warm` lets the presets that have a driver hear the skipped music
+too; Marcus's Duel and Refrain hear all of it in the app, so shots of them
+want it at any `--skip`. It warms the drivers only, not the picture's clock or
+what a preset's picture keeps from one frame to the next. `--trace ear.tsv`
+writes down what the ear believed every `--trace-every 0.05` seconds of the
+music, skipped or not: the readout's values, what it sensed beyond the beat,
+the notes and the form, and the driver's own numbers. `--unknowing` senses
+nothing beyond the beat, the notes and the form, to show what a preset draws
+without it, and `--sense ear.tsv` takes that from a trace written before
+instead, row by row as the music's time comes to each, or from a table made up
+like one: a column `t`, in seconds, and one for each value it gives.
+
 ## How it works
 
 ```text
