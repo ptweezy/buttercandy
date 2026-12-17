@@ -420,18 +420,21 @@ impl Word {
 /// The kick has another witness: its own detector, which listens to the
 /// bottom of the sound alone. It takes many a bass note for a kick, so what
 /// it tells counts as a part of a word: a kick that is all bottom and no
-/// click needs little more, and one the net hears nothing of is none.
+/// click needs little more, and one the net hears nothing of is none. But
+/// where it has lately told nearly all the kicks that the net was sure of
+/// ([`Witness`]), it hears them better than the net does, and is left to it.
 #[derive(Clone, Copy)]
 struct Tally {
     rule: Rule,
     said: [[f32; 3]; LOOKS],
     at: usize,
-    /// For how many looks more the detector's last kick counts.
-    thump: usize,
+    witness: Witness,
     /// The most the looks have lately come to, drum by drum.
     most: [f32; 3],
-    /// How many hits a second, of all the drums, it has lately told of.
+    /// How many hits a second, of all the drums, it has lately told of; and
+    /// how much of that while has been heard yet (0..1).
     pace: f32,
+    heard: f32,
 }
 
 /// How many looks count together.
@@ -440,8 +443,8 @@ const LOOKS: usize = 8;
 /// How long what it said counts, in seconds: as the most, and for the pace.
 const LATELY: [f32; 2] = [6.0, 4.0];
 
-/// For how many looks the detector's word on a kick counts.
-const THUMP: usize = 4;
+/// At the start, the pace is that of this long at the least, in seconds.
+const FIRST: f32 = 1.0;
 
 /// What the looks have to come to, drum by drum (a hit the net has no doubt
 /// of comes to 1 and more).
@@ -459,23 +462,28 @@ struct Rule {
     /// And how hard a kick has to be beside the last, so soon after it (in
     /// seconds): what is ducked under a kick swells back behind it.
     soon: (f32, f32),
+    /// How many of the net's sure kicks the detector must lately have told
+    /// to be left to itself, if it ever is.
+    trusts: Option<f32>,
 }
 
-/// Today's net is sure of what it hears in a clean sound. The one for rooms
-/// is to go by fainter words.
+/// Today's net is sure of what it hears in a clean sound. Through a room it
+/// and the one for rooms have to go by fainter words.
 const CLEAN: Rule = Rule {
     enough: [0.21, 0.1, 0.1],
     of_most: [0.7, 0.4, 0.2],
-    alone: [0.0, 1.2, 3.5],
+    alone: [0.0, 2.2, 8.0],
     thump: 0.2,
     soon: (0.0, 0.0),
+    trusts: None,
 };
 const ROOMS: Rule = Rule {
-    enough: [0.1, 0.1, 0.1],
-    of_most: [0.4, 0.3, 0.2],
-    alone: [0.3, 1.2, 1.2],
-    thump: 0.4,
+    enough: [0.11, 0.17, 0.12],
+    of_most: [0.4, 0.4, 0.2],
+    alone: [0.3, 0.6, 1.2],
+    thump: 0.2,
     soon: (0.2, 0.8),
+    trusts: Some(0.75),
 };
 
 /// How many times as much a look with a hit counts in the net's lessons as
@@ -483,15 +491,81 @@ const ROOMS: Rule = Rule {
 /// much.
 const DEAR: f32 = 4.0;
 
+/// What the kick's own detector tells, looked at beside what the net does.
+#[derive(Clone, Copy)]
+struct Witness {
+    /// How many looks ago it last told of a kick, and the net was last sure
+    /// of one (none yet: nothing).
+    told: Option<usize>,
+    sure: Option<usize>,
+    /// Of the kicks the net was sure of, how many it told as well, and how
+    /// many there were: the last counts for one, and each before it for a
+    /// tenth less. (To begin with there was one that it did not tell.)
+    both: f32,
+    all: f32,
+}
+
+impl Default for Witness {
+    fn default() -> Self {
+        Self {
+            told: None,
+            sure: None,
+            both: 0.0,
+            all: 1.0,
+        }
+    }
+}
+
+impl Witness {
+    /// For how many looks its word on a kick counts.
+    const COUNTS: usize = 4;
+    /// How sure the net has to be for its own word to be the measure: so
+    /// much, and this share of the most of late. And how many looks apart
+    /// two such kicks are.
+    const SURELY: (f32, f32) = (0.4, 0.7);
+    const APART: usize = 16;
+    /// How many looks the two may be from each other.
+    const WITHIN: usize = 12;
+
+    /// A look more: whether it has just told of a kick, and what the net's
+    /// looks come to there, beside the most of late.
+    fn hear(&mut self, told: bool, sum: f32, most: f32) {
+        let next = |ago: Option<usize>| ago.map(|looks| looks + 1);
+        self.told = if told { Some(0) } else { next(self.told) };
+        self.sure = next(self.sure);
+        let (surely, of_most) = Self::SURELY;
+        if sum >= surely.max(of_most * most.min(1.0)) && self.sure.is_none_or(|ago| ago >= Self::APART) {
+            self.sure = Some(0);
+        }
+        if self.sure == Some(Self::WITHIN) {
+            let both = self.told.is_some_and(|ago| ago <= 2 * Self::WITHIN);
+            self.both = self.both * 0.9 + f32::from(both);
+            self.all = self.all * 0.9 + 1.0;
+        }
+    }
+
+    /// Whether it has just told of a kick.
+    fn counts(&self) -> bool {
+        self.told.is_some_and(|ago| ago < Self::COUNTS)
+    }
+
+    /// Whether it has lately told so large a share of those the net was
+    /// sure of.
+    fn tells(&self, share: f32) -> bool {
+        self.both >= share * self.all
+    }
+}
+
 impl Tally {
     fn by(rule: Rule) -> Self {
         Self {
             rule,
             said: [[0.0; 3]; LOOKS],
             at: 0,
-            thump: 0,
+            witness: Witness::default(),
             most: [0.0; 3],
             pace: 0.0,
+            heard: 0.0,
         }
     }
 
@@ -502,18 +576,31 @@ impl Tally {
         let said = likely.map(|p| p / (p + DEAR * (1.0 - p)));
         self.said[self.at % LOOKS] = said;
         self.at += 1;
-        let [most, pace] = LATELY.map(|long| (-dt / long).exp());
-        self.pace = self.pace * pace + said.iter().sum::<f32>() / LATELY[1];
-        self.thump = if thump { THUMP } else { self.thump.saturating_sub(1) };
+        let sums: [f32; 3] = std::array::from_fn(|c| self.said.iter().map(|said| said[c]).sum());
+        let [most, stays] = LATELY.map(|long| (-dt / long).exp());
+        for (most_of, sum) in self.most.iter_mut().zip(sums) {
+            *most_of = (*most_of * most).max(sum);
+        }
+        self.pace = self.pace * stays + said.iter().sum::<f32>() / LATELY[1];
+        self.heard = self.heard * stays + 1.0 - stays;
+        let pace = self.pace / self.heard.max(FIRST / LATELY[1]);
+        self.witness.hear(thump, sums[0], self.most[0]);
         let rule = &self.rule;
-        let witness = [if self.thump > 0 { rule.thump } else { 0.0 }, 0.0, 0.0];
-        std::array::from_fn(|c| {
-            let sum: f32 = self.said.iter().map(|said| said[c]).sum();
-            self.most[c] = (self.most[c] * most).max(sum);
+        let counts = [if self.witness.counts() { rule.thump } else { 0.0 }, 0.0, 0.0];
+        let mut near = std::array::from_fn(|c| {
             let share = rule.of_most[c] * self.most[c].min(1.0);
-            let alone = rule.alone[c] / (self.pace * self.pace).max(1e-9);
-            (sum + witness[c]) / rule.enough[c].max(share).max(alone).min(1.0)
-        })
+            let alone = rule.alone[c] / (pace * pace).max(1e-9);
+            (sums[c] + counts[c]) / rule.enough[c].max(share).max(alone).min(1.0)
+        });
+        if self.trusts() {
+            near[0] = if thump { 1.0 } else { near[0].min(0.99) };
+        }
+        near
+    }
+
+    /// Whether the kicks are left to their own detector just now.
+    fn trusts(&self) -> bool {
+        self.rule.trusts.is_some_and(|share| self.witness.tells(share))
     }
 }
 
@@ -679,8 +766,13 @@ impl Drums {
         let (recent, looks) = (&self.recent, self.looks);
         let ago = |lag: usize| (lag < looks).then(|| &recent[(looks - 1 - lag) % FRAMES]);
         gather(ago, &mut self.input);
-        let net = self.for_rooms.as_ref().filter(|_| self.by_microphone);
-        self.likely = net.unwrap_or(&self.net).run(&self.input, &mut self.work);
+        self.likely = self.net.run(&self.input, &mut self.work);
+        // (Through a microphone both are asked: the one for rooms hears more
+        // there, and today's takes less for a drum that is none.)
+        if let Some(net) = self.for_rooms.as_ref().filter(|_| self.by_microphone) {
+            let there = net.run(&self.input, &mut self.work);
+            self.likely = std::array::from_fn(|c| 0.5 * (self.likely[c] + there[c]));
+        }
         self.near = match self.word {
             Word::ByLook => std::array::from_fn(|c| self.likely[c] / heed.sure[c]),
             Word::Gathered => {
@@ -689,8 +781,8 @@ impl Drums {
             }
         };
         let (soon, beside) = match self.word {
-            Word::Gathered => self.tally.rule.soon,
-            Word::ByLook => (0.0, 0.0),
+            Word::Gathered if !self.tally.trusts() => self.tally.rule.soon,
+            _ => (0.0, 0.0),
         };
         std::array::from_fn(|c| {
             self.since[c] += dt;
@@ -736,32 +828,43 @@ mod tests {
         assert!((out[1] - (2.0f32 + 4.0).sqrt()).abs() < 1e-5, "{out:?}");
     }
 
+    /// What a look counts for (a hit is taught as four looks without).
+    #[test]
+    fn a_look_counts_for_as_much_as_it_was_taught_to() {
+        let mut tally = Tally::by(CLEAN);
+        tally.hear(&[0.8, 0.0, 1.0], false, 0.005);
+        assert!((tally.said[0][0] - 0.5).abs() < 1e-6);
+        assert_eq!((tally.said[0][1], tally.said[0][2]), (0.0, 1.0));
+    }
+
+    /// Plays a tally hits a fifth of a second apart: the net says so much at
+    /// each of four looks, of all three drums, and the kick's detector may
+    /// tell of one at the third. Returns how many of each drum were told.
+    fn told(tally: &mut Tally, hits: usize, said: f32, thump: bool) -> [usize; 3] {
+        let mut told = [0; 3];
+        for _ in 0..hits {
+            let mut near = [0.0f32; 3];
+            for i in 0..40 {
+                let now = tally.hear(&[if i < 4 { said } else { 0.0 }; 3], thump && i == 2, 0.005);
+                (0..3).for_each(|c| near[c] = near[c].max(now[c]));
+            }
+            (0..3).for_each(|c| told[c] += usize::from(near[c] >= 1.0));
+        }
+        told
+    }
+
     /// A word spread thin over several looks is taken for a hit among others
     /// of its kind, but neither alone nor beside surer ones.
     #[test]
     fn what_is_said_over_a_few_looks_counts_together() {
-        let dt = 0.005;
-        // What a look counts for (a hit is taught as four looks without).
-        let one = |p: f32| p / (p + DEAR * (1.0 - p));
-        assert!((one(0.8) - 0.5).abs() < 1e-6);
-        // As much at each of four looks, every 40 of them, of all three
-        // drums, and perhaps a word of the kick's detector at the third; and
-        // how many of those hits each was told.
-        let told = |tally: &mut Tally, hits: usize, said: f32, thump: bool| -> [usize; 3] {
-            let mut told = [0; 3];
-            for _ in 0..hits {
-                let mut near = [0.0f32; 3];
-                for i in 0..40 {
-                    let now = tally.hear(&[if i < 4 { said } else { 0.0 }; 3], thump && i == 2, dt);
-                    (0..3).for_each(|c| near[c] = near[c].max(now[c]));
-                }
-                (0..3).for_each(|c| told[c] += usize::from(near[c] >= 1.0));
-            }
-            told
+        let rule = Rule {
+            enough: [0.1; 3],
+            of_most: [0.4; 3],
+            alone: [0.5; 3],
+            ..ROOMS
         };
-        let mut tally = Tally::by(ROOMS);
+        let mut tally = Tally::by(rule);
         assert_eq!(told(&mut tally, 1, 0.25, false), [0; 3], "one alone");
-        assert_eq!(told(&mut tally, 1, 0.0, true), [0; 3], "a thump alone");
         told(&mut tally, 50, 0.25, false);
         assert_eq!(told(&mut tally, 10, 0.25, false), [10; 3], "one of many");
         assert_eq!(told(&mut tally, 10, 0.05, true), [10, 0, 0], "a thump among faint ones");
@@ -779,8 +882,29 @@ mod tests {
         assert_eq!(told(&mut tally, 5, 0.1, true), [5, 0, 0], "both");
     }
 
-    /// What a microphone hears goes to the net for rooms, where there is
-    /// one, and everything else to today's.
+    /// Through a room the kicks are left to their own detector once it has
+    /// told those the net was sure of, and taken from it when it fails.
+    #[test]
+    fn the_kicks_detector_is_trusted_for_as_long_as_it_hears_them() {
+        let mut tally = Tally::by(ROOMS);
+        assert_eq!(told(&mut tally, 2, 0.9, false), [2; 3]);
+        assert!(!tally.trusts(), "it has told of none");
+        told(&mut tally, 20, 0.9, true);
+        assert!(tally.trusts(), "it has told of every one");
+        // Now its word is the one that counts, for the kick alone.
+        assert_eq!(told(&mut tally, 1, 0.0, true), [1, 0, 0]);
+        assert_eq!(told(&mut tally, 1, 0.9, false), [0, 1, 1]);
+        told(&mut tally, 5, 0.9, false);
+        assert!(!tally.trusts(), "it has missed six");
+        assert_eq!(told(&mut tally, 5, 0.9, false), [5; 3]);
+        // In a clean sound it is never left to it.
+        let mut tally = Tally::by(CLEAN);
+        told(&mut tally, 20, 0.9, true);
+        assert!(!tally.trusts());
+    }
+
+    /// What a microphone hears goes to the net for rooms as well, where
+    /// there is one, and everything else to today's alone.
     #[test]
     fn a_microphone_is_heard_by_the_net_for_rooms() {
         // A net that says the same whatever it is shown.
@@ -798,20 +922,20 @@ mod tests {
             least: [0.0; 3],
             thump: false,
         };
-        let mut drums = Drums::with(says(-3.0), 48_000);
+        let mut drums = Drums::with(says(-2.0), 48_000);
         let mut heard = |mic: bool, rooms: bool| {
             drums.for_rooms = rooms.then(|| says(3.0));
             drums.by_microphone(!mic);
             drums.by_microphone(mic);
             let (newest, long) = (vec![0.0; drums.window()], vec![0.0; 2049]);
             drums.hear(&newest, &long, 48_000.0 / 4096.0, 0.005, &heed);
-            (drums.likely[0] > 0.5, drums.word)
+            (drums.likely[0], drums.word)
         };
-        let today = Word::wanted();
-        assert_eq!(heard(false, false), (false, today));
-        assert_eq!(heard(true, false), (false, today), "there is none for rooms");
-        assert_eq!(heard(true, true), (true, Word::Gathered));
-        assert_eq!(heard(false, true), (false, today), "no microphone");
+        let (today, one) = (Word::wanted(), |much: f32| 1.0 / (1.0 + (-much).exp()));
+        assert_eq!(heard(false, false), (one(-2.0), today));
+        assert_eq!(heard(true, false), (one(-2.0), today), "there is none for rooms");
+        assert_eq!(heard(true, true), (0.5 * (one(-2.0) + one(3.0)), Word::Gathered));
+        assert_eq!(heard(false, true), (one(-2.0), today), "no microphone");
     }
 
     #[test]
