@@ -434,14 +434,18 @@ pub enum Word {
 }
 
 impl Word {
-    /// How today's net is heard. (A test may ask for the other way, to
-    /// measure it: `BUTTERCANDY_DRUMS=gathered`.)
-    fn wanted() -> Self {
+    /// How the net is heard where the sound is clean, and by which rule.
+    /// (Look by look; a test may ask for the other way, to measure it:
+    /// `BUTTERCANDY_DRUMS=gathered` for the net in `drums.bin`, and
+    /// `gathered-anew` for one that was taught on music without drums too.)
+    fn wanted() -> (Self, Rule) {
         #[cfg(test)]
-        if std::env::var("BUTTERCANDY_DRUMS").is_ok_and(|way| way == "gathered") {
-            return Self::Gathered;
+        match std::env::var("BUTTERCANDY_DRUMS").as_deref() {
+            Ok("gathered") => return (Self::Gathered, TODAYS),
+            Ok("gathered-anew") => return (Self::Gathered, CLEAN),
+            _ => {}
         }
-        Self::ByLook
+        (Self::ByLook, CLEAN)
     }
 }
 
@@ -500,7 +504,7 @@ struct Rule {
     /// it where it tells of two, and so on, but never more than 1.
     alone: [f32; 3],
     /// What the detector's word on a kick counts for, and on one that is
-    /// [`BARE`].
+    /// [`BARE`] (as much as is ever asked of a kick among others).
     thump: [f32; 2],
     /// And how hard a kick has to be beside the last, so soon after it (in
     /// seconds): what is ducked under a kick swells back behind it.
@@ -510,23 +514,35 @@ struct Rule {
     trusts: Option<f32>,
 }
 
-/// Today's net is sure of what it hears in a clean sound. Through a room it
-/// and the one for rooms have to go by fainter words.
-const CLEAN: Rule = Rule {
+/// What is asked of the net in `drums.bin`. It is sure of the drums of a
+/// clean sound, but takes many a plucked string and many a word for a snare
+/// or a hat: those have to be among others.
+#[cfg_attr(not(test), allow(dead_code))] // only where a test asks for it
+const TODAYS: Rule = Rule {
     enough: [0.21, 0.1, 0.1],
     of_most: [0.7, 0.45, 0.2],
     alone: [0.3, 2.6, 15.0],
-    thump: [0.2, 0.5],
+    ..CLEAN
+};
+/// And of one that was taught on music without drums and on people talking
+/// as well, and hardly ever takes them for drums (teach/README.md).
+const CLEAN: Rule = Rule {
+    enough: [0.21, 0.1, 0.1],
+    of_most: [0.7, 0.4, 0.15],
+    alone: [0.3; 3],
+    thump: [0.2, 0.7],
     soon: (0.0, 0.0),
     trusts: None,
 };
+/// Through a room it is heard together with the net for rooms, and the two
+/// have to go by fainter words.
 const ROOMS: Rule = Rule {
-    enough: [0.11, 0.17, 0.12],
-    of_most: [0.4, 0.4, 0.2],
-    alone: [0.3, 0.6, 1.2],
-    thump: [0.2, 0.5],
+    enough: [0.1, 0.17, 0.1],
+    of_most: [0.4, 0.4, 0.15],
+    alone: [0.3, 0.6, 0.9],
     soon: (0.2, 0.8),
     trusts: Some(0.75),
+    ..CLEAN
 };
 
 /// From this share of the new sound in the very bottom on, a thump has
@@ -747,6 +763,7 @@ impl Drums {
     }
 
     pub fn with(net: Net, rate: u32) -> Self {
+        let (word, rule) = Word::wanted();
         Self {
             ear: Ear::new(rate),
             net: Laid::out(&net),
@@ -757,8 +774,8 @@ impl Drums {
             input: vec![0.0; INPUTS],
             work: [Vec::new(), Vec::new()],
             likely: [0.0; 3],
-            word: Word::wanted(),
-            tally: Tally::by(CLEAN),
+            word,
+            tally: Tally::by(rule),
             near: [0.0; 3],
             since: [f32::MAX; 3],
             hardest: [0.0; 3],
@@ -773,11 +790,12 @@ impl Drums {
             return;
         }
         self.by_microphone = so;
-        (self.word, self.tally) = if so && self.for_rooms.is_some() {
-            (Word::Gathered, Tally::by(ROOMS))
+        let (word, rule) = if so && self.for_rooms.is_some() {
+            (Word::Gathered, ROOMS)
         } else {
-            (Word::wanted(), Tally::by(CLEAN))
+            Word::wanted()
         };
+        (self.word, self.tally) = (word, Tally::by(rule));
     }
 
     /// How many of the newest samples a hop's look takes.
@@ -939,16 +957,23 @@ mod tests {
         assert_eq!(told(&mut tally, 1, 0.25, None), [0; 3], "after a silence");
         // In a clean sound the net and the detector have to agree on a kick
         // that is no bare boom, and there has to be a beat for it.
-        let alone = told(&mut Tally::by(CLEAN), 1, 0.1, THUMP);
+        let rule = Rule {
+            enough: [0.21, 0.2, 0.2],
+            ..CLEAN
+        };
+        let alone = told(&mut Tally::by(rule), 1, 0.1, THUMP);
         assert_eq!(alone, [0; 3], "both, but alone");
-        let mut tally = Tally::by(CLEAN);
+        let mut tally = Tally::by(rule);
         assert_eq!(told(&mut tally, 5, 0.1, None), [0; 3], "a guess");
         assert_eq!(told(&mut tally, 5, 0.0, THUMP), [0; 3], "a bass note");
         assert_eq!(told(&mut tally, 5, 0.0, BOOM), [5, 0, 0], "booms");
         assert_eq!(told(&mut tally, 5, 0.1, THUMP), [5, 0, 0], "both, among them");
         assert_eq!(told(&mut tally, 5, 0.0, THUMP), [0; 3], "a bass note among them");
+        // Beside kicks it is sure of, a faint one is a guess, and a boom a
+        // boom.
         told(&mut tally, 5, 0.9, None);
-        assert_eq!(told(&mut tally, 5, 0.0, BOOM), [0; 3], "a boom beside surer ones");
+        assert_eq!(told(&mut tally, 5, 0.1, THUMP), [0; 3], "both, beside surer ones");
+        assert_eq!(told(&mut tally, 5, 0.0, BOOM), [5, 0, 0], "booms beside surer ones");
     }
 
     /// Through a room the kicks are left to their own detector once it has
@@ -1000,7 +1025,7 @@ mod tests {
             drums.hear(&newest, &long, 48_000.0 / 4096.0, 0.005, &heed);
             (drums.likely[0], drums.word)
         };
-        let (today, one) = (Word::wanted(), |much: f32| 1.0 / (1.0 + (-much).exp()));
+        let (today, one) = (Word::wanted().0, |much: f32| 1.0 / (1.0 + (-much).exp()));
         assert_eq!(heard(false, false), (one(-2.0), today));
         assert_eq!(heard(true, false), (one(-2.0), today), "there is none for rooms");
         assert_eq!(heard(true, true), (0.5 * (one(-2.0) + one(3.0)), Word::Gathered));
