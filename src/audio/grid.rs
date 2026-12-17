@@ -1492,6 +1492,7 @@ impl Grid {
     /// or enough beats have been told apart. Until then the beat that
     /// begins one is whichever looks most like it so far, and may be
     /// another at the next beat.
+    #[cfg_attr(not(test), allow(dead_code))] // (only the tests, so far)
     pub fn bars_known(&self) -> bool {
         if self.known.is_some() {
             true
