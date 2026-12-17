@@ -66,7 +66,7 @@ struct Running {
     /// The preset last shown in each genre, to come back to.
     last_in_genre: Vec<usize>,
     palette: usize,
-    last_cycle: f32,
+    last_cycle: f64,
 
     input: Input,
     dropping: bool,
@@ -1003,7 +1003,7 @@ impl Running {
         // if no beat comes).
         let cycle = self.settings.auto_cycle as f32;
         if cycle > 0.0 {
-            let elapsed = self.stage.time - self.last_cycle;
+            let elapsed = (self.stage.time - self.last_cycle) as f32;
             // (A beat that has only just been told: within this frame, or
             // the burst of sound it arrived in.)
             let on_beat = self.stage.analysis.beat.ages[0] < dt + 0.03;

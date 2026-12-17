@@ -1047,8 +1047,11 @@ pub struct Analysis {
     pub harmony: f32,
     /// How clearly the sound has a tonal center, 0 (noise, silence) to 1.
     pub tonal: f32,
-    /// Time that runs faster when the music is louder.
+    /// Time that runs faster when the music is louder, as the picture is
+    /// given it, and as it is counted: after some hours of music an `f32`
+    /// has no room for so small a step.
     pub phase: f32,
+    phase_count: f64,
     /// How much of the output is the ambient idle animation (0..1).
     pub idle: f32,
     /// User gain applied on top of automatic gain control.
@@ -1311,7 +1314,7 @@ pub struct Analysis {
     pub(super) kick_weight: f32,
     /// How long there has been sound to listen to, in seconds.
     pub(super) heard_for: f32,
-    pub(super) clock: f32,
+    pub(super) clock: f64,
     pub(super) silent_for: f32,
     /// When what sounds now began to: the first sound after the last
     /// silence of a second or more, as `time` has it.
@@ -1431,6 +1434,7 @@ impl Analysis {
             harmony: 0.0,
             tonal: 0.0,
             phase: 0.0,
+            phase_count: 0.0,
             idle: 1.0,
             playing: [0.0; mind::WHO.len()],
             singing: 0.0,
@@ -1710,7 +1714,7 @@ impl Analysis {
     /// (`CATCH_UP`).
     pub fn update(&mut self, tap: Option<&Tap>, dt: f32) {
         let dt = dt.clamp(0.0005, 0.1);
-        self.clock += dt;
+        self.clock += dt as f64;
         self.frame_dt = dt;
 
         // ---- acquire --------------------------------------------------------
@@ -2752,7 +2756,7 @@ impl Analysis {
         self.grid.show(lead);
         let n = self.fft.len();
         let idle = self.idle;
-        let t = self.clock;
+        let t = self.clock as f32;
 
         // ---- spectrum -------------------------------------------------------
         let last = n / 2 - 1;
@@ -2898,7 +2902,8 @@ impl Analysis {
             // much as it is asked to react.
             *out = *calm + (*cur - *calm) * react;
         }
-        self.phase += dt * (0.3 + 1.1 * self.level + 1.4 * self.bass * self.bass);
+        self.phase_count += (dt * (0.3 + 1.1 * self.level + 1.4 * self.bass * self.bass)) as f64;
+        self.phase = self.phase_count as f32;
 
         // ---- spectrogram history --------------------------------------------
         self.hist_acc += dt * HIST_RATE;
@@ -3077,6 +3082,21 @@ pub(crate) mod tests {
     /// weighed in its first few hundredths of a second, which each of
     /// these cuts up differently.
     const RATES: [f32; 3] = [60.0, 144.0, 240.0];
+
+    /// After days of running the clocks the picture goes by still count on
+    /// a frame at a time, at the fastest display there is.
+    #[test]
+    fn the_clocks_run_on_after_days() {
+        let mut a = Analysis::new();
+        let days = 3.0 * 24.0 * 3600.0;
+        (a.clock, a.phase_count) = (days, days);
+        for _ in 0..480 {
+            a.update(None, 1.0 / 480.0);
+        }
+        assert!((a.clock - days - 1.0).abs() < 1e-3, "{}", a.clock - days);
+        let phase = a.phase_count - days;
+        assert!((0.25..0.8).contains(&phase), "{phase}");
+    }
 
     #[test]
     fn a_tone_lights_up_its_band() {

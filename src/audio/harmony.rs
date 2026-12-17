@@ -102,7 +102,7 @@ const RAMP: f32 = 20.0;
 /// How long what a key is found in is kept, moment by moment, and how long
 /// a moment is (seconds): another song is told some time after it began, and
 /// its key is found in all that was heard of it.
-const KEPT: f32 = 20.0;
+const KEPT: f64 = 20.0;
 const MOMENT: f32 = 0.05;
 /// How far the harmony net's teaching softens the chord and the key marked
 /// (teach/teach_chords.py): it is taught to be this much less than certain,
@@ -173,8 +173,8 @@ pub struct Harmony {
     bass_was: (u8, f32),
     /// The last two seconds: when (by `clock`), the chroma, and the bass
     /// note with how much it counted. To find when a change began.
-    clock: f32,
-    past: std::collections::VecDeque<(f32, [f32; 12], Option<u8>, f32)>,
+    clock: f64,
+    past: std::collections::VecDeque<(f64, [f32; 12], Option<u8>, f32)>,
     /// The key followed through all the music (only where it is shown), and
     /// the key heard song by song.
     through: KeyTrack,
@@ -203,7 +203,7 @@ pub struct Harmony {
 /// a tune there was (0..1), and the net's word on each key.
 #[derive(Clone, Default)]
 struct Moment {
-    at: f32,
+    at: f64,
     dt: f32,
     chroma: [f32; 12],
     tuned: f32,
@@ -275,7 +275,7 @@ impl Harmony {
             known: None,
             since_song: 0.0,
             ramp: false,
-            lately: std::collections::VecDeque::with_capacity((KEPT / MOMENT) as usize + 1),
+            lately: std::collections::VecDeque::with_capacity((KEPT / MOMENT as f64) as usize + 1),
             moment: Moment::default(),
         }
     }
@@ -325,10 +325,10 @@ impl Harmony {
         self.by_song.begin_again();
         self.believed_by_song.begin_song(ago);
         (self.since_song, self.ramp) = (0.0, ramp);
-        let from = self.clock - ago;
+        let from = self.clock - ago as f64;
         let lately = std::mem::take(&mut self.lately);
-        for moment in lately.iter().filter(|m| m.at - m.dt >= from) {
-            self.since_song = moment.at - from;
+        for moment in lately.iter().filter(|m| m.at - m.dt as f64 >= from) {
+            self.since_song = (moment.at - from) as f32;
             self.hear_song(moment, KEY_WORD);
         }
         self.lately = lately;
@@ -368,7 +368,7 @@ impl Harmony {
         #[cfg(not(test))]
         let (word, key_word) = (WORD, KEY_WORD);
         self.held += dt;
-        self.clock += dt;
+        self.clock += dt as f64;
         self.changed = None;
 
         // ---- the bass note -------------------------------------------------------
@@ -420,7 +420,7 @@ impl Harmony {
                     }
                     self.before = old;
                     self.chord = new;
-                    self.held = self.clock - began;
+                    self.held = (self.clock - began) as f32;
                     self.changed = Some(self.held);
                     self.rival.1 = 0.0;
                 }

@@ -16,8 +16,10 @@ pub struct Stage {
     pub ui: Ui,
     pub ui_renderer: UiRenderer,
     pub view: View,
-    /// Seconds of animation time elapsed.
-    pub time: f32,
+    /// Seconds of animation time elapsed. (An `f32` would not count on a
+    /// frame at a time for long: at 240 frames a second it goes at twice its
+    /// speed after a day, and after a day and a half it stands still.)
+    pub time: f64,
 }
 
 impl Stage {
@@ -34,15 +36,15 @@ impl Stage {
 
     /// Draw the visualizer, then the interface built this frame, into `target`.
     pub fn render(&mut self, gpu: &Gpu, target: &wgpu::TextureView, size: (u32, u32), dt: f32, with_ui: bool) {
-        self.time += dt;
+        self.time += dt as f64;
+        let time = self.time as f32;
         self.ui.finish();
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        self.renderer
-            .render(gpu, &mut encoder, &mut self.analysis, self.time, dt);
+        self.renderer.render(gpu, &mut encoder, &mut self.analysis, time, dt);
         let quads = if with_ui { self.ui.quads.as_slice() } else { &[] };
         let (input, scale) = (&self.ui.input, self.ui.scale);
         let scene = Scene {
-            time: self.time,
+            time,
             pointer: input.inside.then_some((input.mouse.0 * scale, input.mouse.1 * scale)),
             beat: self.analysis.beat.pulse,
             atlas: &self.ui.atlas.view,
