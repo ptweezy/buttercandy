@@ -276,6 +276,9 @@ moves either slider one step at a time.
   buttercandy opens the default input instead; point that at your output's
   monitor source, e.g. in `pavucontrol` under *Recording*.
 
+On all three, when the system begins to play through another device (you plug
+in headphones, say), buttercandy goes on listening there.
+
 ### Command line
 
 ```text
