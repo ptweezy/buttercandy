@@ -27,20 +27,31 @@ const HEARD: usize = 60;
 /// Plays stereo music at `RATE` to an analyzer as the app would hear it
 /// through the condition `BUTTERCANDY_CAPTURE` names (`draw` draws one for
 /// it, for teaching pieces only), as reactive as the app is set to begin
-/// with, and returns what was noted of every hop.
+/// with, and returns what was noted of every hop, each at the time in the
+/// music at which it ends.
 fn noted(audio: &[f32]) -> Vec<Noted> {
     NOTED.set(Some(Vec::new()));
     let mut a = Analysis::new();
     a.reactivity = 0.5;
-    if let Some(c) = capture::for_teaching(audio) {
-        capture::hand_over(&c, audio, RATE, &mut a, 60.0, |_, _| {});
-    } else {
+    let Some(c) = capture::for_teaching(audio) else {
         let tap = Tap::new();
         for frame in audio.chunks(2 * RATE as usize / 60) {
             tap.push_interleaved(frame, 2);
             a.update(Some(&tap), 1.0 / 60.0);
         }
-    }
+        return NOTED.take().unwrap_or_default();
+    };
+    // (The analyzer counts what it has heard, and a stream that stalls while
+    // the player is silent hands over less than has gone by.)
+    let mut done = 0;
+    capture::hand_over(&c, audio, RATE, &mut a, 60.0, |a, now| {
+        let late = now - a.est.max(a.fed as f64) / a.rate as f64;
+        NOTED.with_borrow_mut(|hops| {
+            let hops = hops.as_mut().expect("they are being noted");
+            hops[done..].iter_mut().for_each(|hop| hop.at += late);
+            done = hops.len();
+        });
+    });
     NOTED.take().unwrap_or_default()
 }
 
