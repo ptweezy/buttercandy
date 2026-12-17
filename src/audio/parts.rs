@@ -159,7 +159,15 @@ impl Parts {
             self.tell(&[0.0; WIDTH]);
         }
         let near: Vec<f32> = self.said.iter().map(|s| s.0).collect();
-        let changes = crests(&near, LEAST, APART, BEGUN);
+        // (A test may ask for another height.)
+        #[cfg(test)]
+        let least: f32 = std::env::var("BUTTERCANDY_PARTS_LEAST")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(LEAST);
+        #[cfg(not(test))]
+        let least = LEAST;
+        let changes = crests(&near, least, APART, BEGUN);
         let parts = grouped(&self.sound, &changes, ALIKE);
         let ends: Vec<usize> = [0].into_iter().chain(changes).chain([self.sound.len()]).collect();
         #[cfg(test)]
