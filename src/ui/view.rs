@@ -2535,6 +2535,7 @@ mod tests {
             "Ending",
             "Same song",
             "Part",
+            "Phrase",
             "Next",
             "Build",
             "Tempo",

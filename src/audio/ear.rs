@@ -344,7 +344,7 @@ impl Ear {
     pub const ROWS_GIVE_WAY: bool = false;
     /// And whether all the rows grow shorter where they would not fit
     /// between the top bar and the dock.
-    pub const ROWS_SHRINK: bool = false;
+    pub const ROWS_SHRINK: bool = true;
 }
 
 impl Ear {
