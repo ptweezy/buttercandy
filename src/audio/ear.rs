@@ -307,7 +307,7 @@ impl Ear {
     /// The ending lamp, beside how far through.
     pub const SHOWN_ENDING: bool = false;
     /// The bar's place in its line of eight.
-    pub const SHOWN_PHRASE: bool = false;
+    pub const SHOWN_PHRASE: bool = true;
     /// A lift foreseen by the song's arc rather than the mind.
     pub const SHOWN_LIFT_NET: bool = false;
     /// Intro, Build, Peak, Breakdown or Outro.
@@ -319,14 +319,14 @@ impl Ear {
     /// The bar's first beat, accented by how sure it is.
     pub const SHOWN_BAR_SURE: bool = false;
     /// A change of key, for ten seconds after it.
-    pub const SHOWN_KEY_CHANGE: bool = false;
+    pub const SHOWN_KEY_CHANGE: bool = true;
     /// The chord dimmed by how much it is to be believed.
-    pub const SHOWN_BELIEF: bool = false;
+    pub const SHOWN_BELIEF: bool = true;
     /// How often the chord changes, beside it.
-    pub const SHOWN_CHORDS_A_BAR: bool = false;
+    pub const SHOWN_CHORDS_A_BAR: bool = true;
     /// In the Pull row, each by itself: how far the harmony is from home,
     /// and a lamp as it comes home.
-    pub const SHOWN_TENSION: bool = false;
+    pub const SHOWN_TENSION: bool = true;
     pub const SHOWN_HOME: bool = false;
     /// What plays the lead, and its last notes.
     pub const SHOWN_LEAD: bool = false;
@@ -344,7 +344,7 @@ impl Ear {
     pub const ROWS_GIVE_WAY: bool = false;
     /// And whether all the rows grow shorter where they would not fit
     /// between the top bar and the dock.
-    pub const ROWS_SHRINK: bool = false;
+    pub const ROWS_SHRINK: bool = true;
 }
 
 impl Ear {
@@ -395,7 +395,9 @@ impl Ear {
     }
 
     /// The Hearing row (hearing.rs).
-    fn of_hearing(&mut self, _a: &Analysis) {}
+    fn of_hearing(&mut self, a: &Analysis) {
+        (self.floor_db, self.over_db) = (a.sense.floor_db, a.sense.over_db);
+    }
 
     /// The count's hold and the bar's first beat (grid.rs).
     fn of_grid(&mut self, a: &Analysis) {
@@ -413,11 +415,19 @@ impl Ear {
     fn of_arc(&mut self, _a: &Analysis) {}
 
     /// The bar's place in its line, and the kind of part (phrase.rs).
-    fn of_phrase(&mut self, _a: &Analysis) {}
+    fn of_phrase(&mut self, a: &Analysis) {
+        (self.phrase, self.phrases) = (a.sense.phrase, a.sense.phrases());
+    }
 
     /// The key's change, the chord's belief and the harmony's pull
     /// (pull.rs, harmony.rs).
-    fn of_pull(&mut self, _a: &Analysis) {}
+    fn of_pull(&mut self, a: &Analysis) {
+        let sense = &a.sense;
+        (self.chord_belief, self.tension) = (sense.chord_belief, sense.tension());
+        self.chords_per_bar = sense.chords_per_bar;
+        (self.key_age, self.key_step) = (sense.key_age(), sense.key_step());
+        self.key_before = sense.key_before().map(|(root, minor)| Chord { root, minor });
+    }
 
     /// The lead and the roles (roles.rs, tune.rs).
     fn of_roles(&mut self, _a: &Analysis) {}

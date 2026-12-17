@@ -50,6 +50,17 @@ pub const WIDTH: usize = EARLY + 5;
 
 pub type Look = [f32; WIDTH];
 
+/// A look as it would be had nothing sounded: of what it holds, only the
+/// analyzer's measures stay, which have come to rest by themselves.
+/// (Looks are made and kept as the sound was heard. Where that was only the
+/// room a microphone stands in (hearing.rs), whoever is to take it for a
+/// silence is given this instead, as the nets are.)
+pub fn silenced(look: &Look) -> Look {
+    let mut silent = [0.0; WIDTH];
+    silent[MEASURES..SEMIS].copy_from_slice(&look[MEASURES..SEMIS]);
+    silent
+}
+
 /// What the analyzer says of one hop.
 pub struct Heard<'a> {
     /// The spectrum (amplitudes), and how many Hz apart its bins are.
@@ -79,6 +90,20 @@ fn hz(mel: f32) -> f32 {
     700.0 * (10f32.powf(mel / 2595.0) - 1.0)
 }
 
+/// Whether a band of which a slow device's spectrum holds less than half is
+/// silent. (A test may say otherwise, `BUTTERCANDY_TOP_BAND=0`: the few bins
+/// there are then stand for all of it.)
+const TOP_BAND_CUT: bool = true;
+
+fn top_band_cut() -> bool {
+    #[cfg(test)]
+    {
+        std::env::var("BUTTERCANDY_TOP_BAND").map_or(TOP_BAND_CUT, |v| v != "0")
+    }
+    #[cfg(not(test))]
+    TOP_BAND_CUT
+}
+
 /// Sums hops into looks.
 pub struct Looker {
     /// Each band: its first bin, and how much each bin from there on
@@ -104,6 +129,7 @@ impl Looker {
         self.laid = (bins, bin_hz);
         let (lo, hi) = (mel(SPAN_HZ.0), mel(SPAN_HZ.1));
         let edge = |i: usize| hz(lo + (hi - lo) * i as f32 / (BANDS + 1) as f32) / bin_hz;
+        let cut = top_band_cut();
         self.bands = (0..BANDS)
             .map(|b| {
                 let (from, peak, to) = (edge(b), edge(b + 1), edge(b + 2));
@@ -127,6 +153,11 @@ impl Looker {
                 // reads the same at any sample rate.)
                 let all: f32 = weights.iter().sum();
                 let fair = 0.5 * (to - from);
+                // (But not for a band the spectrum ends in the first half
+                // of: a few bins would stand for all that is not there.)
+                if cut && to > bins as f32 && all < 0.5 * fair {
+                    return (first, Vec::new());
+                }
                 (first, weights.iter().map(|w| w * fair / all.max(1e-6)).collect())
             })
             .collect();
@@ -266,14 +297,25 @@ mod tests {
             }
             look.expect("a look")
         };
-        let (a, b) = (level(48_000.0), level(44_100.0));
-        for band in 0..BANDS {
-            assert!(
-                (a[band] / b[band]).ln().abs() < 0.15,
-                "band {band}: {} against {}",
-                a[band],
-                b[band]
-            );
+        // (Of a slow device's, those its spectrum holds half of at least;
+        // the rest are silent.)
+        let whole = level(48_000.0);
+        for (rate, heard) in [
+            (44_100.0, BANDS),
+            (32_000.0, BANDS),
+            (24_000.0, 60),
+            (16_000.0, 52),
+            (8_000.0, 39),
+        ] {
+            let look = level(rate);
+            for band in 0..BANDS {
+                let (a, b) = (whole[band], look[band]);
+                if band < heard {
+                    assert!((a / b).ln().abs() < 0.15, "{rate} Hz, band {band}: {a} against {b}");
+                } else {
+                    assert_eq!(b, 0.0, "{rate} Hz, band {band}");
+                }
+            }
         }
     }
 

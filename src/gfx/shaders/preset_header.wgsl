@@ -311,10 +311,10 @@ var<private> uEndSure: f32;
 // What the moment is, each how much, 0..1: a build, a peak, a breakdown,
 // the outro.
 var<private> uMoment: vec4f;
-// Not heard yet: always (0, 0, 0, 10).
 // The bars as lines: which bar of a line of eight, with the fraction of it
-// gone (0 up to 8); how sure the lines of four are, and of eight; seconds
-// to the next line of four.
+// gone (0 up to 8); how sure the lines of four are, and of eight (0 where
+// nothing is known of them); seconds to the next line of four (10 unless
+// that is sure, by 0.6 or more).
 var<private> uPhrase: vec4f;
 // Not heard yet: always 0.
 // The kind of part playing (an intro, a verse, a chorus...: 0 for none
@@ -322,37 +322,35 @@ var<private> uPhrase: vec4f;
 var<private> uKind: f32;
 // Not heard yet: always 0.
 var<private> uKindSure: f32;
-// Not heard yet: always 600.
-// Seconds this part has been playing, from where it began.
+// Seconds this part has been playing, from where it began (600 where that
+// is not known).
 var<private> uPartFor: f32;
-// Not heard yet: always 0.
-// Lines of eight gone by in this part (hash it for a look per line).
+// Lines of eight gone by for sure since the song began (hash it for a look
+// per line).
 var<private> uPhrases: f32;
-// Not heard yet: always 0.
-// The harmony's tension, 0..1: high far from home.
+// The harmony's tension, 0..1: 0 at home and where no chord sounds, high far
+// from home. It eases up in under half a second and down in under a second.
 var<private> uTension: f32;
-// Not heard yet: always 0.
-// How sure it is that the chord changes on the coming beat, 0..1.
+// How likely the chord is to change on the coming beat, 0..1, told as each
+// beat begins. (One beat in four brings a change.)
 var<private> uChordNext: f32;
 // Not heard yet: always 10.
 // Seconds since the harmony came home, and how strongly, 0..1.
 var<private> uHomeAge: f32;
 // Not heard yet: always 0.
 var<private> uHomeStrength: f32;
-// Not heard yet: always 10.
-// Seconds since the key changed.
+// Seconds since the key (uKeyTonic, uKeyMinor) last changed, up to 10: within
+// the song, or with another one.
 var<private> uKeyAge: f32;
-// Not heard yet: always -1.
-// The key before it changed: its tonic (0 is C, up to 11), or -1 for none.
+// The last key known before it changed: its tonic (0 is C, up to 11), or -1
+// for none.
 var<private> uKeyWasTonic: f32;
-// Not heard yet: always 0.
 // 1 if the key before was minor.
 var<private> uKeyWasMinor: f32;
-// Not heard yet: always 0.
-// How far the key stepped, in semitones (-5 to 6).
+// How far the key stepped, in semitones (-5 to 6; 0 with another song).
 var<private> uKeyStep: f32;
-// Not heard yet: always 0.
-// How surprising the last change of chord was, 0..1.
+// How surprising the last change of chord was, 0..1. It stays until the
+// next, and is 0 for a song's first chord.
 var<private> uSurprise: f32;
 // Not heard yet: always 0.
 // How sure it is that something plays a lead, a pad, chords between the

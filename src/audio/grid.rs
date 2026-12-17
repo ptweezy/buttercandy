@@ -822,8 +822,11 @@ pub struct Grid {
     clock: f64,
     nudge: f64,
     /// The count as the picture is shown it: a moment on from the last of
-    /// the music that was listened to (see `show`).
+    /// the music that was listened to (see `show`). And how far the picture
+    /// is ahead of the sound being heard, in seconds, where it was not
+    /// heard as it came (`Analysis::update` says).
     shown: f64,
+    pub ahead: f32,
     /// How far off the beats the clock has been found lately, in beats: a
     /// clock that has hold of the music is found where it should be, look
     /// after look.
@@ -1124,6 +1127,7 @@ impl Grid {
             clock: 0.0,
             nudge: 0.0,
             shown: 0.0,
+            ahead: 0.0,
             wander: 0.25,
             elsewhere: 0.0,
             heavy: [0.0; ROUND],
@@ -1194,6 +1198,11 @@ impl Grid {
     pub fn own_bars(&self) -> (usize, usize) {
         let meter = self.meter.max(1);
         (self.first % meter, meter)
+    }
+
+    /// And how long a beat of that count is, in seconds.
+    pub fn own_period(&self) -> f32 {
+        self.period as f32
     }
 
     #[cfg(test)]
@@ -1409,7 +1418,7 @@ impl Grid {
         }
 
         self.same_after_all();
-        self.show(0.0);
+        self.show(self.ahead);
     }
 
     /// Tell the picture where in the music it is: `lead` seconds on from
@@ -1736,6 +1745,13 @@ impl Grid {
         self.awaited = true;
     }
 
+    /// It has been quiet for `ago` seconds already, as it turns out: what
+    /// sounded since was only the room that a microphone stands in
+    /// (hearing.rs).
+    pub fn was_quiet(&mut self, ago: f32) {
+        self.quiet = self.quiet.max(ago);
+    }
+
     /// Leave to the mind (mind.rs), which hears a change of song in the
     /// sound itself, whether what follows a silence is another song: a
     /// silence may be a pause. The grid then tells of a song on the word
@@ -1774,6 +1790,12 @@ impl Grid {
     /// would not have what they planned land on a song's first sound.
     pub fn expects(&self) -> bool {
         self.quiet >= LET_GO && !self.same
+    }
+
+    /// Whether nothing has sounded for `LET_GO` seconds, whatever is to sound
+    /// next.
+    pub fn silent(&self) -> bool {
+        self.quiet >= LET_GO
     }
 
     /// Whether the music has just sounded again after a silence of

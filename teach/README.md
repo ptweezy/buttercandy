@@ -274,6 +274,32 @@ is taught on them.
 python teach/aam.py ~/buttercandy-teach/aam/annotations ~/buttercandy-teach/looks/aam
 ```
 
+Where the harmony is going is weighed by two tables rather than a net:
+how likely the chord is to change on the coming beat, and which chord is
+likely to come next in the key. `pull_tables.py` counts them from BTC's
+chords and Beat This!'s beats of the Free Music Archive's songs and the
+private collection's (less those held back) and writes
+`src/audio/pull_tables.rs`; it says at its top how a change is counted. The
+songs that must not teach are named in a list (`--hold-out`), without which
+it does not run.
+
+```bash
+python teach/pull_tables.py --teach ~/buttercandy-teach --hold-out hold-out.tsv
+```
+
+The key is followed by four more: how much of the time each chord sounds in a
+key, in songs as they are, which borrow a chord from outside it now and then,
+and in songs that keep to the scale; which other key the parts of a song lean to
+while it stays in its own; and which it goes to when it does change.
+`key_tables.py` counts them from the same chords, from the parts All-In-One
+marked in the same songs, and from the chords and keys AAM's makers wrote down
+(their songs whose number ends in 0 are kept back, to measure by), and writes
+`src/audio/key_tables.rs`.
+
+```bash
+python teach/key_tables.py --teach ~/buttercandy-teach --hold-out hold-out.tsv
+```
+
 ## How the drum net is taught
 
 1. **The made-up kits are written out with their marks.** The project

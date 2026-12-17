@@ -59,21 +59,23 @@ or a **microphone**.
   push, a snare a crack, hats a sparkle, bass a swell, the tune a glide) and
   its own place in the picture. Learn it in one preset and it holds in all
   of them. A key (`K`) shows what is being heard.
-- **Audio analysis** underneath, which takes the music in five milliseconds
-  at a time whatever the frame rate, so that every display is shown the same
-  hits: log-frequency spectrum with automatic gain, peak hold, band energies
-  and a scrolling spectrogram; spectral-flux onsets, the kick told by rule
-  and the snare and hi-hats by a small net taught on kits as people play
-  them, alone and under a whole band; the tune's notes, heard as new
-  partials arriving even under a
-  held chord, each with its pitch; spectral centroid; chroma (energy per
-  pitch class) and the harmony's place on the circle of fifths; the tempo,
-  the beat where the music has it, and bars of three or of four; the chord
-  and the key; the form of the song (which part of it is playing, whether it
-  is building up, the beat coming back, and when another song begins); and
-  where each pitch sits between the speakers, and how sharply. A music file
-  is heard through as it is loaded, so its beats, its bars and its changes
-  of part are known ahead.
+- **Audio analysis** underneath, which takes the music in five
+  milliseconds at a time whatever the frame rate, so that every display
+  is shown the same hits: log-frequency spectrum with automatic gain,
+  peak hold, band energies and a scrolling spectrogram; spectral-flux
+  onsets, the kick told by rule and the snare and hi-hats by a small net
+  taught on kits as people play them, alone and under a whole band; the
+  tune's notes, heard as new partials arriving even under a held chord,
+  each with its pitch; spectral centroid; chroma (energy per pitch class)
+  and the harmony's place on the circle of fifths; the tempo, the beat
+  where the music has it, and bars of three or of four, and the phrases
+  of four and eight bars they make; the chord and the key, how far from
+  home the chord is, whether it is about to change and how unexpected a
+  change was; the form of the song (which part of it is playing, whether
+  it is building up, the beat coming back, and when another song begins);
+  and where each pitch sits between the speakers, and how sharply. A
+  music file is heard through as it is loaded, so its beats, its bars and
+  its changes of part are known ahead.
 - **It knows where the song is going.** A second small net, the mind,
   listens to the music a second at a time and says what it makes of the
   song: that this one is about to end, how far through it the music is,
@@ -381,7 +383,7 @@ that ask which of them are known (the bits in
 
 | Path | What lives there |
 | --- | --- |
-| `src/audio/` | The engine (`mod.rs`), decoder thread and seeking (`player.rs`, with `id3.rs` for the ID3 tags symphonia will not read), polyphase resampler, FFT, analysis (`analysis.rs`, with the drum net in `drums.rs`, the beat and the bars in `grid.rs`, the song's form in `form.rs`, the kind of beat in `feel.rs`, the net that weighs up the song in `mind.rs`, and the nets that follow the song's fingerprint, its beat, its chords, its parts and who is heard in `net.rs` and `who.rs`, all from the looks of `looks.rs`; `ear.rs` gathers what is believed for the readout), the scorer that hears files and the demo ahead (`ahead.rs`), the survey that hears a whole file as it is loaded (`survey.rs`) and finds its beats and bars (`whole.rs`) and its parts (`parts.rs`) in the whole of it, demo synth and the lock-free buffers. Also what the analyzer is measured with: a test band (`band.rs`) and its judge (`judge.rs`), the made-up kits the drum net is taught on (`kit.rs`, `train.rs`), the scoring against marked recordings (`real.rs`, and `changes.rs` for one song following another), and what writes out the music as the nets are taught it (`teach.rs`). |
+| `src/audio/` | The engine (`mod.rs`), decoder thread and seeking (`player.rs`, with `id3.rs` for the ID3 tags symphonia will not read), polyphase resampler, FFT, analysis (`analysis.rs`, with the drum net in `drums.rs`, the beat and the bars in `grid.rs`, the song's form in `form.rs`, the kind of beat in `feel.rs`, the phrases in `phrase.rs`, the chord, the key and their pull in `harmony.rs`, `key.rs` and `pull.rs`, the net that weighs up the song in `mind.rs`, and the nets that follow the song's fingerprint, its beat, its chords, its parts and who is heard in `net.rs` and `who.rs`, all from the looks of `looks.rs`; `ear.rs` gathers what is believed for the readout), the scorer that hears files and the demo ahead (`ahead.rs`), the survey that hears a whole file as it is loaded (`survey.rs`) and finds its beats and bars (`whole.rs`) and its parts (`parts.rs`) in the whole of it, demo synth and the lock-free buffers. Also what the analyzer is measured with: a test band (`band.rs`) and its judge (`judge.rs`), the made-up kits the drum net is taught on (`kit.rs`, `train.rs`), the scoring against marked recordings (`real.rs`, and `changes.rs` for one song following another), and what writes out the music as the nets are taught it (`teach.rs`). |
 | `teach/` | The scripts that teach the nets, with PyTorch; not needed to build or run buttercandy. See [teach/README.md](teach/README.md). |
 | `src/gfx/` | wgpu setup, the visualizer pipeline (`renderer.rs`), the preset table and each preset's story (`about.rs`), preset drivers and all WGSL (`shaders/`). |
 | `src/ui/` | The UI toolkit (`mod.rs`), text shaping and glyph atlas, icon and logo rasterizers, its renderer, and the interface itself (`view.rs`). |
@@ -440,9 +442,18 @@ the scenery. Also there:
   `uBuild`, how much the music is building up; `uDropAge` and `uDropN`, the
   beat coming back after a break; and, when the music is a file, `uPartIn`
   and `uDropIn`, the seconds until the next change and the next drop;
+- the phrase: `uPhrase`, which bar of a line of eight is playing, how sure
+  the lines of four and of eight are, and the seconds to the next line;
+  `uPhrases`, how many lines of eight have gone by; and `uPartFor`, how long
+  the part has been playing;
 - another song: `uSongN`, how many songs have begun, and `uSongAge`, how
   long ago this one did. A song begins with its file, with the first sound
   after a silence, and where the music plainly becomes other music;
+- the pull of the harmony: `uTension`, how far from home the chord is, high
+  on the dominant and beyond the key; `uChordNext`, how likely the chord is
+  to change on the coming beat; `uSurprise`, how unexpected the last change
+  was; and `uKeyAge`, how long ago the key changed, with the key before it
+  and the step from that;
 - slow, structural signals for the scenery: `uEnergy` (breakdown or full),
   `uCentroid` (brightness), `uHarmony` (where the chord sits);
 - `prev(uv)`, the previous frame, for feedback;

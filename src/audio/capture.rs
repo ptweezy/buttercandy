@@ -2845,7 +2845,7 @@ fn a_weight(hz: f64) -> f64 {
 
 /// The A-weighted level of a sound, from its spectra 4096 samples at a time,
 /// on a scale of its own: only the difference between two means anything.
-fn weighted(x: &[f32], rate: u32) -> f32 {
+pub fn weighted(x: &[f32], rate: u32) -> f32 {
     const N: usize = 4096;
     let fourier = Fourier::new(N);
     let window: Vec<f32> = (0..N).map(|i| 0.5 - 0.5 * (TAU * i as f32 / N as f32).cos()).collect();

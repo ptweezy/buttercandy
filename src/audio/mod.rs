@@ -27,6 +27,8 @@ pub mod hearing;
 mod id3;
 #[cfg(test)]
 pub mod judge;
+mod key;
+mod key_tables;
 #[cfg(test)]
 mod kit;
 pub mod level;
@@ -37,6 +39,7 @@ pub mod parts;
 pub mod phrase;
 pub mod player;
 pub mod pull;
+mod pull_tables;
 #[cfg(test)]
 mod real;
 mod resample;

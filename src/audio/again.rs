@@ -45,10 +45,10 @@ use super::net::Follower;
 
 /// How far back a song may be heard again from, in looks: the looks of the
 /// last twelve seconds (of the songs told in recordings run together, none
-/// had begun longer ago). A second more of them are kept, for those that
-/// come while a net is behind.
+/// had begun longer ago). Two seconds more of them are kept, for those that
+/// come while a net is behind, which is for longer where sound comes late.
 const BACK: usize = 12 * A_SECOND;
-const KEPT: usize = BACK + A_SECOND;
+const KEPT: usize = BACK + 2 * A_SECOND;
 /// How many looks with sound in them a net may have heard before the song,
 /// and still have begun with it.
 const WITH_IT: usize = A_SECOND;
@@ -209,6 +209,12 @@ impl Analysis {
             return;
         }
         self.again.ago += self.pace;
+        // (What sounded while the picture stood still is heard first, much
+        // of it in a frame: with more than that to hear, such a frame would
+        // take too long.)
+        if self.grid.ahead > 0.0 {
+            return;
+        }
         for _ in 0..CATCH_UP {
             let kept = self.again.looks.len();
             if let Some(net) = self.pulse.as_mut().filter(|net| net.behind > 0) {
@@ -584,6 +590,37 @@ mod tests {
         let hops = played.caught_up(0.0);
         let heard = played.looks()[played.looks().len() - BACK - hops / 10..].to_vec();
         assert_eq!(says(&mut played.a).0, alone(&heard).0);
+    }
+
+    /// While the sound of a long frame is caught up with, no look is heard
+    /// again: the two at once would hold up the next frames for long. After
+    /// it the song is heard again as ever, from where it began.
+    #[test]
+    fn late_sound_is_heard_before_a_song_is_heard_again() {
+        // (As much as one frame hears of it, and the most that may wait.)
+        for (long, frames) in [(0.4, 1), (1.5, 4)] {
+            let mut played = Played::new();
+            played.one(0.0, 14.0);
+            played.other(0.0, 12.0);
+            let from = played.looks().len() - BACK;
+            played.a.tell_another_song(60.0);
+            played.other(12.0, 0.05);
+            let (was, looks) = (played.behind(), played.looks().len());
+            assert!(was[0] > BACK / 2 && was[0] < BACK, "behind by {was:?}");
+            let late = (0..(long * 48_000.0) as usize).map(|i| song(12.05 + i as f32 / 48_000.0, 141.0, 311.0, 1.0));
+            played.tap.push_interleaved(&late.collect::<Vec<f32>>(), 1);
+            for left in (0..frames).rev() {
+                played.a.update(Some(&played.tap), 0.005);
+                let new = played.looks().len() - looks;
+                assert_eq!(played.behind(), was.map(|behind| behind + new));
+                assert_eq!(played.a.read_to == played.tap.written(), left == 0);
+            }
+            let hops = played.caught_up(12.05 + long);
+            assert!(hops > 40, "caught up in {hops} hops");
+            played.other(12.05 + long + hops as f32 * 0.005, 1.0);
+            let heard = played.looks()[from..].to_vec();
+            assert_eq!(says(&mut played.a).0, alone(&heard).0);
+        }
     }
 
     #[test]
