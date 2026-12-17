@@ -514,8 +514,8 @@ struct Rule {
 /// and the one for rooms have to go by fainter words.
 const CLEAN: Rule = Rule {
     enough: [0.21, 0.1, 0.1],
-    of_most: [0.7, 0.4, 0.2],
-    alone: [0.0, 2.2, 8.0],
+    of_most: [0.7, 0.45, 0.2],
+    alone: [0.0, 2.6, 15.0],
     thump: [0.2, 0.5],
     soon: (0.0, 0.0),
     trusts: None,
