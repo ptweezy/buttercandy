@@ -311,10 +311,10 @@ var<private> uEndSure: f32;
 // What the moment is, each how much, 0..1: a build, a peak, a breakdown,
 // the outro.
 var<private> uMoment: vec4f;
-// Not heard yet: always (0, 0, 0, 10).
 // The bars as lines: which bar of a line of eight, with the fraction of it
-// gone (0 up to 8); how sure the lines of four are, and of eight; seconds
-// to the next line of four.
+// gone (0 up to 8); how sure the lines of four are, and of eight (0 where
+// nothing is known of them); seconds to the next line of four (10 unless
+// that is sure, by 0.6 or more).
 var<private> uPhrase: vec4f;
 // Not heard yet: always 0.
 // The kind of part playing (an intro, a verse, a chorus...: 0 for none
@@ -322,11 +322,11 @@ var<private> uPhrase: vec4f;
 var<private> uKind: f32;
 // Not heard yet: always 0.
 var<private> uKindSure: f32;
-// Not heard yet: always 600.
-// Seconds this part has been playing, from where it began.
+// Seconds this part has been playing, from where it began (600 where that
+// is not known).
 var<private> uPartFor: f32;
-// Not heard yet: always 0.
-// Lines of eight gone by in this part (hash it for a look per line).
+// Lines of eight gone by for sure since the song began (hash it for a look
+// per line).
 var<private> uPhrases: f32;
 // The harmony's tension, 0..1: 0 at home and where no chord sounds, high far
 // from home. It eases up in under half a second and down in under a second.

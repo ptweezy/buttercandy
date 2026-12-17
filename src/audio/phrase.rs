@@ -36,14 +36,13 @@ use std::collections::VecDeque;
 use super::analysis::Analysis;
 use super::form::{Form, SINCE};
 use super::grid::Grid;
-#[cfg(test)]
 use super::sense::Sense;
 use super::survey::Known;
 
 /// Which of what is heard here has been measured to be worth showing (bits
-/// of `Sense::knows`: the lines, the kind of part, how long the part has
-/// played). None yet.
-const KNOWN: &[u64] = &[];
+/// of `Sense::knows`): the lines, and how long the part has played. Not yet
+/// the kind of part, which is right too seldom where a microphone hears.
+const KNOWN: &[u64] = &[Sense::PHRASE, Sense::PART_FOR];
 
 /// `KNOWN`; or, where a test is to see what they would show
 /// (`BUTTERCANDY_PHRASE=1`), all of them.

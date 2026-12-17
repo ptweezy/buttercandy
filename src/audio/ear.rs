@@ -307,7 +307,7 @@ impl Ear {
     /// The ending lamp, beside how far through.
     pub const SHOWN_ENDING: bool = false;
     /// The bar's place in its line of eight.
-    pub const SHOWN_PHRASE: bool = false;
+    pub const SHOWN_PHRASE: bool = true;
     /// A lift foreseen by the song's arc rather than the mind.
     pub const SHOWN_LIFT_NET: bool = false;
     /// Intro, Build, Peak, Breakdown or Outro.
