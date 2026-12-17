@@ -362,6 +362,105 @@ pub struct Heed {
     pub least: [f32; 3],
 }
 
+/// How the net's word is taken.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(not(test), allow(dead_code))] // (so far the app has the first)
+pub enum Word {
+    /// Look by look: a snare or a hat was struck where a single look makes
+    /// the net sure enough of it. The kicks are told by a detector of their
+    /// own (analysis.rs).
+    ByLook,
+    /// All that it says of a few looks together (see [`Tally`]), and of the
+    /// kicks too.
+    Gathered,
+}
+
+impl Word {
+    /// The app's own way. (A test may ask for the other, to measure it:
+    /// `BUTTERCANDY_DRUMS=gathered`.)
+    pub fn wanted() -> Self {
+        #[cfg(test)]
+        if std::env::var("BUTTERCANDY_DRUMS").is_ok_and(|way| way == "gathered") {
+            return Self::Gathered;
+        }
+        Self::ByLook
+    }
+}
+
+/// What the net says of the last few looks, put together.
+///
+/// Through a loudspeaker, a room and a microphone it still hears that a drum
+/// was struck, but no longer to the look when: it says a little of several
+/// looks, and never as much as it says of a clean sound. So each look counts
+/// for as much of a hit as the net takes it for, and a drum was struck once
+/// those of the last [`LOOKS`] come to enough: a share of the most they have
+/// lately come to, so that where it hears the drums well its faint guesses
+/// go for nothing.
+#[derive(Clone, Copy, Default)]
+struct Tally {
+    said: [[f32; 3]; LOOKS],
+    at: usize,
+    most: [f32; 3],
+}
+
+/// How many looks count together.
+const LOOKS: usize = 8;
+
+/// What they have to come to (a hit the net has no doubt of comes to 1 and
+/// more): at least this much, and this share of the most they have come to
+/// over the last `LATELY` seconds or so. Drum by drum.
+const ENOUGH: [f32; 3] = [0.15, 0.1, 0.1];
+const OF_MOST: [f32; 3] = [0.5, 0.3, 0.1];
+const LATELY: f32 = 6.0;
+
+/// How many times as much a look with a hit counts in the net's lessons as
+/// one without (teach/teach_drums.py): it has learned to say too much by as
+/// much.
+const DEAR: f32 = 4.0;
+
+impl Tally {
+    /// Hear what the net says of a look more. Returns what there is of each
+    /// drum, as a share of what it takes to be a hit.
+    fn hear(&mut self, likely: &[f32; 3], dt: f32) -> [f32; 3] {
+        self.said[self.at % LOOKS] = likely.map(|p| p / (p + DEAR * (1.0 - p)));
+        self.at += 1;
+        std::array::from_fn(|c| {
+            let sum: f32 = self.said.iter().map(|said| said[c]).sum();
+            self.most[c] = (self.most[c] * (-dt / LATELY).exp()).max(sum);
+            sum / ENOUGH[c].max(OF_MOST[c] * self.most[c].min(1.0))
+        })
+    }
+}
+
+/// How much of the new sound lies in the very bottom (30 to 150 Hz), where
+/// a kick has its weight, as it has lately been. A small speaker or a
+/// laptop's microphone leaves next to nothing there, and then what is to
+/// pulse with the low end needs something else to go by.
+#[derive(Clone, Copy, Default)]
+pub struct LowEnd {
+    low: f32,
+    all: f32,
+}
+
+impl LowEnd {
+    /// How long what was heard counts, in seconds; and how small a share of
+    /// the power is next to nothing.
+    const LATELY: f32 = 4.0;
+    const LEFT: f32 = 0.15;
+
+    /// Hear a hop more: how much new sound there is down there, and above.
+    pub fn hear(&mut self, low: f32, above: f32, dt: f32) {
+        let stays = (-dt / Self::LATELY).exp();
+        self.low = self.low * stays + low * low;
+        self.all = self.all * stays + low * low + above * above;
+    }
+
+    /// Whether there is next to nothing left of it.
+    pub fn gone(&self) -> bool {
+        self.low < Self::LEFT * self.all
+    }
+}
+
 /// What there was to tell the drums by at one hop of the music, and what
 /// was told: kept where a measure asks for it (trials/drums.rs), to try
 /// another net, or another way to take its word, on music heard once.
@@ -400,8 +499,12 @@ pub struct Drums {
     looks: usize,
     input: Vec<f32>,
     work: [Vec<f32>; 2],
-    /// How likely each drum is to have been struck its `DELAY` ago.
+    /// How likely each drum is to have been struck its `DELAY` ago; how its
+    /// word is taken; and how near that comes to a hit (1 and more: there).
     pub likely: [f32; 3],
+    pub word: Word,
+    tally: Tally,
+    pub near: [f32; 3],
     since: [f32; 3],
     /// The hardest each has lately been struck.
     hardest: [f32; 3],
@@ -421,6 +524,9 @@ impl Drums {
             input: vec![0.0; INPUTS],
             work: [Vec::new(), Vec::new()],
             likely: [0.0; 3],
+            word: Word::wanted(),
+            tally: Tally::default(),
+            near: [0.0; 3],
             since: [f32::MAX; 3],
             hardest: [0.0; 3],
         }
@@ -468,12 +574,19 @@ impl Drums {
         let ago = |lag: usize| (lag < looks).then(|| &recent[(looks - 1 - lag) % FRAMES]);
         gather(ago, &mut self.input);
         self.likely = self.net.run(&self.input, &mut self.work);
+        self.near = match self.word {
+            Word::ByLook => std::array::from_fn(|c| self.likely[c] / heed.sure[c]),
+            Word::Gathered => {
+                let word = self.tally.hear(&self.likely, dt);
+                std::array::from_fn(|c| word[c] * SURE[c] / heed.sure[c])
+            }
+        };
         std::array::from_fn(|c| {
             self.since[c] += dt;
             self.hardest[c] *= (-dt * 0.25).exp();
             // (Struck when the net first grows sure: it stays sure for a
             // hop or two, and that is still the one hit.)
-            if self.likely[c] < heed.sure[c] || self.since[c] < heed.apart[c] {
+            if self.near[c] < 1.0 || self.since[c] < heed.apart[c] {
                 return None;
             }
             // How hard: how far the drum's own bands have risen (as
@@ -509,6 +622,38 @@ mod tests {
         bands.of(&mags, &mut out);
         assert!((out[0] - (1.0f32 + 1.0 + 2.0).sqrt()).abs() < 1e-5, "{out:?}");
         assert!((out[1] - (2.0f32 + 4.0).sqrt()).abs() < 1e-5, "{out:?}");
+    }
+
+    /// A word spread thin over several looks tells as much as a sure one at
+    /// a single look; but not beside surer ones of late.
+    #[test]
+    fn what_is_said_over_a_few_looks_counts_together() {
+        let dt = 0.005;
+        // The looks at which each drum's word comes to enough.
+        let told = |tally: &mut Tally, looks: usize, said: &dyn Fn(usize) -> f32| -> [usize; 3] {
+            let mut told = [0; 3];
+            for i in 0..looks {
+                let near = tally.hear(&[said(i); 3], dt);
+                (0..3).for_each(|c| told[c] += usize::from(near[c] >= 1.0));
+            }
+            told
+        };
+        // What a look counts for (a hit is taught as four looks without).
+        let one = |p: f32| p / (p + DEAR * (1.0 - p));
+        assert!((one(0.8) - 0.5).abs() < 1e-6);
+        // A tenth at each of six looks counts for little at any of them, and
+        // for enough together: from the fourth look on (for a kick from the
+        // sixth) until too few are left of them.
+        let faint = |i: usize| if i < 6 { 0.1 } else { 0.0 };
+        assert_eq!(told(&mut Tally::default(), 40, &faint), [3, 7, 7]);
+        // The same a second after a hit there was no doubt of: for a kick
+        // or a snare no more than a guess.
+        let mut tally = Tally::default();
+        told(&mut tally, 200, &|i| if i < 3 { 0.95 } else { 0.0 });
+        assert_eq!(told(&mut tally, 40, &faint), [0, 0, 7]);
+        // But half a minute on it is all there is to go by.
+        told(&mut tally, 6000, &|_| 0.0);
+        assert_eq!(told(&mut tally, 40, &faint), [3, 7, 7]);
     }
 
     #[test]
