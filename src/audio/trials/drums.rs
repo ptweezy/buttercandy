@@ -11,6 +11,8 @@
 //! - `write_drum_hearing`: every hop of the drum recordings as the drums'
 //!   ears had it (`Noted`, drums.rs), written to `BUTTERCANDY_TO`; and
 //!   `write_hops`, the same of any folder of recordings.
+//! - `the_cost_of_a_microphone`: how long hearing takes where it listens to
+//!   one, and where it does not.
 
 use std::path::{Path, PathBuf};
 
@@ -19,7 +21,7 @@ use super::super::band::{self, RATE, Track};
 use super::super::drums::{FRAMES, NOTED, Noted};
 use super::super::real::{self, each};
 use super::super::ring::Tap;
-use super::super::{capture, player, scores, teach, train};
+use super::super::{Source, capture, player, scores, teach, train};
 
 /// How much of each recording without drums is heard, seconds.
 const HEARD: usize = 60;
@@ -53,6 +55,32 @@ fn noted(audio: &[f32]) -> Vec<Noted> {
         });
     });
     NOTED.take().unwrap_or_default()
+}
+
+/// How long the analyzer takes over a second of music, on one core, from
+/// the system's sound and from a microphone (where the net for rooms is
+/// asked as well, if there is one). In turn, and the quickest time of each:
+/// what else the computer does only ever makes it slower.
+#[test]
+#[ignore = "a measurement, not a check"]
+fn the_cost_of_a_microphone() {
+    let (track, sources) = (band::song("rock"), [Source::System, Source::Mic]);
+    let mut quickest = [f64::MAX; 2];
+    for _ in 0..7 {
+        for (source, least) in sources.into_iter().zip(&mut quickest) {
+            let (tap, mut a) = (Tap::new(), Analysis::new().mindful());
+            a.heard_by(source);
+            tap.set_rate(RATE);
+            let start = std::time::Instant::now();
+            for frame in track.audio.chunks(2 * RATE as usize / 60) {
+                tap.push_interleaved(frame, 2);
+                a.update(Some(&tap), 1.0 / 60.0);
+            }
+            *least = least.min(1000.0 * start.elapsed().as_secs_f64() / track.truth.seconds);
+        }
+    }
+    let [system, mic] = quickest;
+    println!("from the system {system:.2} ms a second of music, from a microphone {mic:.2} ms");
 }
 
 /// The folder `name` names.
