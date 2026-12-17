@@ -369,7 +369,7 @@ the music it was taught on is.
   Music Information Retrieval Conference (ISMIR), Suzhou (2017),
   arXiv:1612.01840, whose list of the archive's songs is under the
   Creative Commons Attribution 4.0 International License. What the nets
-  were taught on is drawn from 7,910 songs, each under the license that
+  were taught on is drawn from 7,297 songs, each under the license that
   the archive listed for it in 2017 (or, for eight of them, the license
   its file names): Creative Commons Attribution (CC BY) or
   Attribution-ShareAlike (CC BY-SA), in versions 2.0 to 4.0; the Free Art

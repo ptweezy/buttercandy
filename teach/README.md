@@ -80,7 +80,7 @@ heard ahead of its playing, and answer as many looks late.
    the net before it did.
 
    ```bash
-   python teach/teach_mind.py --looks ~/buttercandy-teach/looks/music ~/buttercandy-teach/looks/slakh ~/buttercandy-teach/looks/fma-artists --joined ~/buttercandy-teach/looks-streams/joined --mixed ~/buttercandy-teach/looks-streams/music ~/buttercandy-teach/looks-streams/fma --same src/audio/same.bin --steps 6000 --lists <lists> --out src/audio/mind.bin
+   python teach/teach_mind.py --looks ~/buttercandy-teach/looks/music ~/buttercandy-teach/looks/slakh ~/buttercandy-teach/looks/fma-artists --joined ~/buttercandy-teach/looks-streams/joined --mixed ~/buttercandy-teach/looks-streams/music ~/buttercandy-teach/looks-streams/fma --same src/audio/same.bin --steps 6000 --rooms 0.5 --narrow 0.1 --lists <lists> --out src/audio/mind.bin
    ```
 
 4. **The app's net is held against the script's net.** `mind.rs` and
@@ -144,6 +144,12 @@ are to tell songs apart: the fingerprint hears all the songs of a step
 through one room, and the mind's room stays for as long as its memory does.
 Neither takes drawn rooms, of which each song has its own.
 
+The nets in the app that hear live were taught with `--rooms 0.5 --narrow
+0.1`, the two that hear a file whole on clean sound alone. Next to the nets
+before them, taught on none, they gain where a microphone hears (a new song
+is told far more often there, and singing is heard where there is none less
+often), and hear clean sound about as well.
+
 ## How the follower nets are taught
 
 Each is taught on the same `.looks` files as the mind, by a script that
@@ -153,7 +159,7 @@ each. `the_nets_answer_as_they_were_taught` in `src/audio/net.rs` holds the
 app's net to it.
 
 ```bash
-python teach/teach_same.py --looks ~/buttercandy-teach/looks/music ~/buttercandy-teach/looks/slakh ~/buttercandy-teach/looks/fma-artists --steps 16000 --lists <lists> --out src/audio/same.bin
+python teach/teach_same.py --looks ~/buttercandy-teach/looks/music ~/buttercandy-teach/looks/slakh ~/buttercandy-teach/looks/fma-artists --steps 16000 --rooms 0.5 --narrow 0.1 --lists <lists> --out src/audio/same.bin
 python teach/truth.py ~/buttercandy-teach/slakh/slakh2100_flac_redux ~/buttercandy-teach/looks/slakh
 python teach/teach_pulse.py --looks ~/buttercandy-teach/looks/music ~/buttercandy-teach/looks/slakh --shares 2 1 --lists <lists> --out src/audio/pulse.bin
 python teach/teach_chords.py --looks ~/buttercandy-teach/looks/music ~/buttercandy-teach/looks/slakh --shares 2 1 --lists <lists> --out src/audio/chords.bin
@@ -210,7 +216,7 @@ nets. See "Recordings marked by other nets" below.
   app hears a song begin).
 
   ```bash
-  python teach/teach_form.py --looks ~/buttercandy-teach/looks/music ~/buttercandy-teach/looks/fma --wide 128 --further --deep --semis --steps 12000 --check 500 --average 0.999 --lists <lists> --out ~/buttercandy-teach/nets/form.bin
+  python teach/teach_form.py --looks ~/buttercandy-teach/looks/music ~/buttercandy-teach/looks/fma --wide 128 --further --deep --semis --steps 12000 --check 500 --average 0.999 --rooms 0.5 --narrow 0.1 --lists <lists> --out ~/buttercandy-teach/nets/form.bin
   ```
 
 - **The parts** are taught on the same marks as the form, by a net that
@@ -245,10 +251,10 @@ one graphics card (each keeps the best of itself as it goes, by the songs
 kept back):
 
 ```bash
-python teach/teach_pulse.py --looks ~/buttercandy-teach/looks/music ~/buttercandy-teach/looks/slakh ~/buttercandy-teach/looks/e-gmd ~/buttercandy-teach/looks/fma ~/buttercandy-teach/looks/78s/dance --shares 2 1 0.5 3 1 --steps 60000 --wide 256 --deep --semis --early --paces 0.6 1.7 --threes 4 --check 5000 --rate 1.5e-3 --lists <lists> --out ~/buttercandy-teach/nets/pulse.bin
+python teach/teach_pulse.py --looks ~/buttercandy-teach/looks/music ~/buttercandy-teach/looks/slakh ~/buttercandy-teach/looks/e-gmd ~/buttercandy-teach/looks/fma ~/buttercandy-teach/looks/78s/dance --shares 2 1 0.5 3 1 --steps 60000 --wide 256 --deep --semis --early --paces 0.6 1.7 --threes 4 --check 5000 --rate 1.5e-3 --rooms 0.5 --narrow 0.1 --lists <lists> --out ~/buttercandy-teach/nets/pulse.bin
 python teach/teach_pulse.py --looks ~/buttercandy-teach/looks/music ~/buttercandy-teach/looks/slakh ~/buttercandy-teach/looks/e-gmd ~/buttercandy-teach/looks/fma ~/buttercandy-teach/looks/78s/dance ~/buttercandy-teach/looks/aam --shares 2 1 0.5 3 1 1 --centered --further --deep --steps 40000 --wide 320 --semis --early --paces 0.6 1.7 --threes 4 --check 2500 --rate 1.5e-3 --lists <lists> --out ~/buttercandy-teach/nets/whole.bin
-python teach/teach_chords.py --looks ~/buttercandy-teach/looks/music ~/buttercandy-teach/looks/slakh ~/buttercandy-teach/looks/fma --shares 2 1 3 --steps 70000 --wide 256 --deep --semis --check 5000 --rate 1.5e-3 --lists <lists> --out ~/buttercandy-teach/nets/chords.bin
-python teach/teach_who.py --openmic ~/buttercandy-teach/openmic/openmic-2018 --clips ~/buttercandy-teach/looks/openmic --looks ~/buttercandy-teach/looks/slakh --songs ~/buttercandy-teach/looks/music ~/buttercandy-teach/looks/fma --steps 60000 --wide 192 --deep --semis --check 3000 --rate 1.5e-3 --lists <lists> --out ~/buttercandy-teach/nets/who.bin
+python teach/teach_chords.py --looks ~/buttercandy-teach/looks/music ~/buttercandy-teach/looks/slakh ~/buttercandy-teach/looks/fma --shares 2 1 3 --steps 70000 --wide 256 --deep --semis --check 5000 --rate 1.5e-3 --rooms 0.5 --narrow 0.1 --lists <lists> --out ~/buttercandy-teach/nets/chords.bin
+python teach/teach_who.py --openmic ~/buttercandy-teach/openmic/openmic-2018 --clips ~/buttercandy-teach/looks/openmic --looks ~/buttercandy-teach/looks/slakh --songs ~/buttercandy-teach/looks/music ~/buttercandy-teach/looks/fma --steps 60000 --wide 192 --deep --semis --check 3000 --rate 1.5e-3 --rooms 0.5 --narrow 0.1 --lists <lists> --out ~/buttercandy-teach/nets/who.bin
 ```
 
 ## Recordings marked by other nets
