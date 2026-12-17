@@ -15,7 +15,7 @@
 use std::path::{Path, PathBuf};
 
 use super::super::analysis::Analysis;
-use super::super::band::{self, RATE};
+use super::super::band::{self, RATE, Track};
 use super::super::drums::{FRAMES, NOTED, Noted};
 use super::super::real::{self, each};
 use super::super::ring::Tap;
@@ -152,43 +152,49 @@ fn write_hops() {
     println!("{} recordings, {} hops", pieces.len(), hops.iter().sum::<usize>());
 }
 
+/// Writes every hop of a song whose drums are known to `<name>.hops` in
+/// `to`, and to `<name>.hits` a line for each marked hit (when, which drum,
+/// how hard; `other` for a tom or a crash). Returns how many hops.
+fn note_track(to: &Path, track: &Track) -> usize {
+    let hops = noted(&track.audio);
+    put(&to.join(format!("{}.hops", track.name)), &written(&hops));
+    let t = &track.truth;
+    let voices = [("kick", &t.kicks), ("snare", &t.snares), ("hat", &t.hats)];
+    let mut hits: Vec<(f64, &str, f32)> = voices
+        .iter()
+        .flat_map(|(voice, hits)| hits.iter().map(move |&(at, hard)| (at, *voice, hard)))
+        .chain(t.other.iter().map(|&at| (at, "other", 1.0)))
+        .collect();
+    hits.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let lines: String = hits
+        .iter()
+        .map(|(at, voice, hard)| format!("{at:.4}\t{voice}\t{hard}\n"))
+        .collect();
+    put(&to.join(format!("{}.hits", track.name)), lines.as_bytes());
+    hops.len()
+}
+
 /// The same of the drum recordings (`BUTTERCANDY_SETS`,
-/// `BUTTERCANDY_PLACES`), to `<set>/<name>.hops`; and `<set>/<name>.hits`,
-/// a line for each marked hit (when, which drum, how hard; `other` for a tom
-/// or a crash).
+/// `BUTTERCANDY_PLACES`), to `<set>/<name>.hops` and `.hits`; and of the
+/// band's own songs, where the sets name `band`.
 #[test]
 #[ignore = "writes what there is to tell the drums by; needs the recordings and BUTTERCANDY_TO"]
 fn write_drum_hearing() {
     let to = folder("BUTTERCANDY_TO");
     let only = std::env::var("BUTTERCANDY_SETS").unwrap_or_default();
-    for set in real::SETS {
-        if !only.is_empty() && !only.split(',').any(|o| o == set) {
-            continue;
-        }
-        let pieces = real::wanted(set);
-        let hops = each(&pieces, |piece| {
+    let asked = |set: &str| only.split(',').any(|o| o == set);
+    let say = |set: &str, hops: &[usize]| println!("{set}: {} songs, {} hops", hops.len(), hops.iter().sum::<usize>());
+    for set in real::SETS.into_iter().filter(|set| only.is_empty() || asked(set)) {
+        let hops = each(&real::wanted(set), |piece| {
             let track = piece.track().unwrap_or_else(|e| panic!("{}: {e}", piece.name));
-            let hops = noted(&track.audio);
-            put(&to.join(set).join(format!("{}.hops", piece.name)), &written(&hops));
-            let t = &track.truth;
-            let voices = [("kick", &t.kicks), ("snare", &t.snares), ("hat", &t.hats)];
-            let mut hits: Vec<(f64, &str, f32)> = voices
-                .iter()
-                .flat_map(|(voice, hits)| hits.iter().map(move |&(at, hard)| (at, *voice, hard)))
-                .chain(t.other.iter().map(|&at| (at, "other", 1.0)))
-                .collect();
-            hits.sort_by(|a, b| a.0.total_cmp(&b.0));
-            let lines: String = hits
-                .iter()
-                .map(|(at, voice, hard)| format!("{at:.4}\t{voice}\t{hard}\n"))
-                .collect();
-            put(&to.join(set).join(format!("{}.hits", piece.name)), lines.as_bytes());
-            hops.len()
+            note_track(&to.join(set), &track)
         });
-        println!(
-            "{set}: {} recordings, {} hops",
-            pieces.len(),
-            hops.iter().sum::<usize>()
+        say(set, &hops);
+    }
+    if asked("band") {
+        say(
+            "band",
+            &each(&band::SONGS, |name| note_track(&to.join("band"), &band::song(name))),
         );
     }
 }
