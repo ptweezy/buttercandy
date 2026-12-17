@@ -733,13 +733,54 @@ thread_local! {
     pub static NOTED: std::cell::RefCell<Option<Vec<Noted>>> = const { std::cell::RefCell::new(None) };
 }
 
+/// Whether the sound ends at some 4 kHz, as a Bluetooth headset's does in its
+/// older mode, at whatever rate it is handed over. The nets for what a
+/// microphone hears tell 1 kick in 20 of such a sound, where the net for
+/// clean sound tells nearly all.
+struct Narrow {
+    /// The most there has lately been over 5 kHz, as a net is shown it.
+    top: f32,
+    so: bool,
+}
+
+impl Narrow {
+    /// How many bands of the short look lie under 4 kHz, and the first of
+    /// those over 5.
+    const UNDER: usize = 16;
+    const OVER: usize = 17;
+    /// With less than this under 4 kHz there is nothing to judge by.
+    const SOUNDS: f32 = 3.0;
+    /// From under the first of these it is taken for narrow, and from over
+    /// the second no longer. (Through such a headset the top never came to
+    /// 0.4; through any other microphone tried it never fell to 1.2.)
+    const TOP: [f32; 2] = [1.0, 1.3];
+
+    fn new(rate: u32) -> Self {
+        let so = rate < 11_000;
+        let top = if so { 0.0 } else { Self::SOUNDS };
+        Self { top, so }
+    }
+
+    /// Take in a look, `dt` seconds after the last.
+    fn hear(&mut self, frame: &Frame, dt: f32) {
+        let most = |bands: &[f32]| bands.iter().copied().fold(0.0, f32::max);
+        if most(&frame.short[..Self::UNDER]) > Self::SOUNDS {
+            self.top = most(&frame.short[Self::OVER..]).max(self.top * (-dt / 4.0).exp());
+            self.so = self.top < Self::TOP[self.so as usize];
+        }
+    }
+}
+
 /// The drums as they are heard, hop by hop.
 pub struct Drums {
     ear: Ear,
     net: Laid,
-    /// The nets for what a microphone hears, and whether one does.
+    /// The nets for what a microphone hears, whether one does, and whether
+    /// they are the ones asked: not where the sound is narrow.
     for_rooms: Vec<Laid>,
-    by_microphone: bool,
+    microphone: bool,
+    narrow: Narrow,
+    in_room: bool,
     recent: [Frame; FRAMES],
     looks: usize,
     input: Vec<f32>,
@@ -767,7 +808,9 @@ impl Drums {
             ear: Ear::new(rate),
             net: Laid::out(&net),
             for_rooms: Net::for_rooms().iter().map(Laid::out).collect(),
-            by_microphone: false,
+            microphone: false,
+            narrow: Narrow::new(rate),
+            in_room: false,
             recent: [Frame::default(); FRAMES],
             looks: 0,
             input: vec![0.0; INPUTS],
@@ -785,10 +828,17 @@ impl Drums {
     /// Say whether the music comes through a microphone. If so, the nets for
     /// rooms hear it from here on, where there are any.
     pub fn by_microphone(&mut self, so: bool) {
-        if so == self.by_microphone {
+        self.microphone = so;
+        self.choose();
+    }
+
+    /// Which nets are asked, and how their word is taken.
+    fn choose(&mut self) {
+        let so = self.microphone && !self.narrow.so;
+        if so == self.in_room {
             return;
         }
-        self.by_microphone = so;
+        self.in_room = so;
         let (word, rule) = if so && !self.for_rooms.is_empty() {
             (Word::Gathered, ROOMS)
         } else {
@@ -841,6 +891,8 @@ impl Drums {
         let frame = self.ear.look(newest, long, long_bin, dt);
         self.recent[self.looks % FRAMES] = frame;
         self.looks += 1;
+        self.narrow.hear(&frame, dt);
+        self.choose();
         let (recent, looks) = (&self.recent, self.looks);
         let ago = |lag: usize| (lag < looks).then(|| &recent[(looks - 1 - lag) % FRAMES]);
         gather(ago, &mut self.input);
@@ -848,7 +900,7 @@ impl Drums {
         // in rooms hears more there, and the other takes less for a drum that
         // is none. That is the net for clean sound, or one that only
         // microphones have.)
-        let rooms = if self.by_microphone { &self.for_rooms[..] } else { &[] };
+        let rooms = if self.in_room { &self.for_rooms[..] } else { &[] };
         let (first, second) = match rooms {
             [] => (&self.net, None),
             [one] => (&self.net, Some(one)),
@@ -905,6 +957,7 @@ impl Drums {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::f32::consts::TAU;
 
     #[test]
     fn bands_share_out_the_bins() {
@@ -1056,6 +1109,49 @@ mod tests {
         let two = (0.5 * (one(1.0) + one(3.0)), Word::Gathered);
         assert_eq!(heard(true, &[1.0, 3.0]), two, "two that only microphones have");
         assert_eq!(heard(false, &[1.0, 3.0]), (one(-2.0), today), "no microphone");
+    }
+
+    /// Through a narrow headset's microphone the net for clean sound is
+    /// asked, whether its device runs at 8 kHz or is handed over at 48: from a
+    /// few seconds in, and until there is a top to the sound again.
+    #[test]
+    fn a_narrow_headset_is_heard_by_the_net_for_clean_sound() {
+        let heed = Heed {
+            sure: SURE,
+            apart: APART,
+            least: [0.0; 3],
+            thump: None,
+        };
+        // Which nets are asked, after `seconds` of tones this high.
+        let asked = |drums: &mut Drums, rate: u32, tones: &[f32], seconds: f32| {
+            let newest: Vec<f32> = (0..drums.window())
+                .map(|i| {
+                    tones
+                        .iter()
+                        .map(|hz| (TAU * hz * i as f32 / rate as f32).sin() * 0.2)
+                        .sum()
+                })
+                .collect();
+            let long = vec![0.0; 2049];
+            for _ in 0..(seconds / 0.005) as usize {
+                drums.hear(&newest, &long, rate as f32 / 4096.0, 0.005, &heed);
+            }
+            drums.in_room
+        };
+        let mut at_8 = Drums::new(8_000);
+        at_8.by_microphone(true);
+        assert!(!asked(&mut at_8, 8_000, &[200.0, 1500.0], 0.1), "at 8 kHz, at once");
+        let mut at_48 = Drums::new(48_000);
+        at_48.by_microphone(true);
+        assert!(asked(&mut at_48, 48_000, &[200.0, 1500.0, 7000.0], 10.0), "a wide one");
+        assert!(!asked(&mut at_48, 48_000, &[200.0, 1500.0], 10.0), "handed over at 48");
+        assert!(!asked(&mut at_48, 48_000, &[], 60.0), "a pause says nothing");
+        assert!(asked(&mut at_48, 48_000, &[200.0, 1500.0, 7000.0], 0.1), "wide again");
+        at_48.by_microphone(false);
+        assert!(
+            !asked(&mut at_48, 48_000, &[200.0, 1500.0, 7000.0], 1.0),
+            "no microphone"
+        );
     }
 
     #[test]
