@@ -40,7 +40,9 @@ FADES, FOLLOWS = PACE / 3.0, 1.0 - math.exp(-PACE / 0.4)
 SINCE, LOW_SINCE = 4, 6
 FLICKERS, LOW_FLICKERS = 0.215, 0.08
 # How like noise such a flicker looks, and a burst after a room at the most.
-FLICKER, BURST = 0.32, 0.785
+# (Measured on what the simulator's drawn rooms make of the same pieces: less
+# than noise would that is as loud all over a band.)
+FLICKER, LOW_FLICKER, BURST = 0.17, 0.16, 0.785
 LEAST = 0.003
 # How long each look is (the short one and the long one), in looks, and how
 # long a stretch is heard before what is kept of it.
@@ -58,6 +60,23 @@ def shares(of: tuple, among: tuple) -> np.ndarray:
         for j, (a, b) in enumerate(zip(among, among[1:])):
             out[i, j] = max(0.0, min(hi, b) - max(lo, a)) / (b - a)
     return out
+
+
+def spills(edges: tuple, bin_hz: float) -> np.ndarray:
+    """How much of the power in each band a look sees in each of the others,
+    beside what it sees of it where it belongs: [seen in, of]. (A look is too
+    short to part two low bands cleanly. While both are there it does not
+    show; where a speaker leaves nothing of the one, it does.)"""
+    bins = np.arange(1, int(edges[-1] / bin_hz) + 3)
+    lo, hi = np.array(edges[:-1])[:, None] / bin_hz + 0.5, np.array(edges[1:])[:, None] / bin_hz + 0.5
+    share = np.clip(np.minimum(hi, bins + 1.0) - np.maximum(lo, bins), 0.0, 1.0)
+    seen = np.zeros((len(edges) - 1, len(edges) - 1))
+    for j, (a, b) in enumerate(zip(edges, edges[1:])):
+        x = bins[:, None] - np.linspace(a, b, 41)[None] / bin_hz + 1e-6
+        window = np.sinc(x) / (1.0 - x * x)
+        seen[:, j] = (share @ window**2).mean(1)
+    seen /= np.diag(seen)
+    return (seen - np.eye(len(seen))).astype(np.float32)
 
 
 class Rooms:
@@ -85,6 +104,9 @@ class Rooms:
         self.strays = torch.tensor(1.28 / np.sqrt(np.maximum(waves, 1.0)), dtype=torch.float32, device=self.device)
         self.noise_of = torch.tensor(shares(NOISE_HZ, SHORT_HZ), device=self.device)
         self.low_of = torch.tensor(shares(LOW_HZ, SHORT_HZ), device=self.device)
+        spilt = np.zeros((SHORT + LONG, SHORT + LONG), np.float32)
+        spilt[:SHORT, :SHORT], spilt[SHORT:, SHORT:] = spills(SHORT_HZ, 46.0), spills(LONG_HZ, 11.5)
+        self.spilt = torch.tensor(spilt, device=self.device)
         self.windows = [torch.hann_window(n + 2, periodic=False, device=self.device)[1:-1] for n in LENGTHS]
 
     # ---- the dice
@@ -127,13 +149,20 @@ class Rooms:
             db = db + by[:, None, None] * torch.exp(-0.5 * (torch.log2(hz / at[:, None, None]) / octaves[:, None, None]) ** 2)
         return (10.0 ** (db / 10)).mean(2)
 
+    def colored(self, power: torch.Tensor, curve: torch.Tensor) -> torch.Tensor:
+        """What is seen of the power [n, bands, looks] once a `curve` [n,
+        bands] has been through it: of each band what the curve leaves of it,
+        and what the others spill into it as the curve leaves them."""
+        through = self.spilt * (curve[:, None] - curve[:, :, None]) + torch.diag_embed(curve)
+        return torch.maximum(through @ power, 0.1 * curve[..., None] * power)
+
     def ringing(self, n: int, looks: int) -> torch.Tensor:
         """The power that comes so many looks after the direct sound (which
         counts one), in each band, for `n` drawn rooms: [n, bands, looks]."""
         size = [self.any(n, 2.5, 8.0), self.any(n, 2.5, 7.0), self.any(n, 2.3, 3.5)]
         mid, beams, far = self.any(n, 0.2, 0.8), self.any(n, 1.0, 5.0), self.any(n, 1.0, 6.0)
-        # (No farther than the room is long.)
-        far = torch.minimum(far, 0.8 * torch.sqrt(size[0] ** 2 + size[1] ** 2))
+        # (No farther than there is room for.)
+        far = torch.minimum(far, 0.65 * torch.sqrt(size[0] ** 2 + size[1] ** 2))
         critical = 0.057 * torch.sqrt(beams * size[0] * size[1] * size[2] / mid)
         loud = (far / critical) ** 2
         # How long each band rings, leaning as rooms do.
@@ -241,9 +270,9 @@ class Rooms:
         as it was, spread by the room (`clean`: the looks' own numbers, and
         the new power they were weighed from), and of what flickers."""
         out = []
-        for of, since, flickers, (was, new), low in (
-            (self.noise_of, SINCE, FLICKERS, clean[0], False),
-            (self.low_of, LOW_SINCE, LOW_FLICKERS, clean[1], True),
+        for of, since, flickers, looks_so, (was, new), low in (
+            (self.noise_of, SINCE, FLICKERS, FLICKER, clean[0], False),
+            (self.low_of, LOW_SINCE, LOW_FLICKERS, LOW_FLICKER, clean[1], True),
         ):
             own = torch.einsum("jb,nbk->njk", of / of.sum(1, keepdim=True), tail[:, :SHORT])
             own[..., 0] += 1.0
@@ -256,7 +285,7 @@ class Rooms:
             rise[..., since:] = (root[..., since:] - root[..., :-since]).clamp(min=0.0)
             burst = torch.einsum("jb,nbt->njt", of, rise.square())
             flicker = flickers * torch.einsum("jb,nbt->njt", of, steady[:, :SHORT])
-            a, b = (like.clamp(0.0, BURST) * burst).sqrt(), (FLICKER * flicker).sqrt()
+            a, b = (like.clamp(0.0, BURST) * burst).sqrt(), (looks_so * flicker).sqrt()
             noise = (a + b).square() / (burst + flicker + 2.0 * a * b).clamp(min=1e-12)
             noise = (noise * torch.exp(0.2 * torch.randn(noise.shape, generator=self.dice, device=noise.device))).clamp(max=1.0)
             out.append(torch.where((burst + flicker).sqrt() > LEAST * loud[:, None], noise, 0.0))
@@ -296,7 +325,7 @@ class Rooms:
             rise[..., since:] = (root[..., since:] - root[..., :-since]).clamp(min=0.0)
             new.append(torch.einsum("jb,nbt->njt", of, rise.square()))
         speaker, mic = self.curve(n, "speaker"), self.curve(n, "microphone")
-        played = clean * speaker[..., None]
+        played = self.colored(clean, speaker)
         played = played * self.squeezed(played[:, :SHORT].sum(1))[:, None]
         # The room. (What rings is noise that the room makes of a burst, and
         # none of a note that holds: somewhere between.)
@@ -306,10 +335,10 @@ class Rooms:
         # What else sounds: a hiss or a rumble, so far under the music.
         mean = (heard[:, :SHORT].sum(1).mean(1) + 1e-9)[:, None]
         lean = self.wide * 10.0 ** (torch.log2(self.middle / 500.0) * self.any(n, -6.0, 0.5)[:, None] / 10)
-        floor = lean / lean[:, :SHORT].sum(1, keepdim=True) * mean * 10.0 ** (-self.any(n, 10.0, 45.0)[:, None] / 10)
+        under = torch.where(self.some(n, 0.45), self.any(n, 10.0, 40.0), self.any(n, 20.0, 60.0))
+        floor = lean / lean[:, :SHORT].sum(1, keepdim=True) * mean * 10.0 ** (-under[:, None] / 10)
         noise = floor[..., None] * self.flicker(late, torch.ones(n, device=looks.device))
-        heard = (heard + noise) * mic[..., None]
-        steady = (late + noise) * mic[..., None]
+        heard, steady = self.colored(heard + noise, mic), self.colored(late + noise, mic)
         if narrow is not None:
             heard[narrow, NARROW:SHORT] = 0.0
             steady[narrow, NARROW:SHORT] = 0.0
