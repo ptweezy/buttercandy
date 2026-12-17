@@ -241,10 +241,10 @@ var<private> uDropAge: f32;
 var<private> uDropN: f32;
 // Another song: how many songs have begun since the app started listening
 // (hash it for a look that lasts a song), and seconds since this one did
-// (10 = long ago or never). A song begins with the first sound after a
-// silence of a second or more, with a file as it is loaded, and where
-// music plainly becomes other music with no silence between: that last is
-// told a few seconds in, and not every time.
+// (10 = long ago or never). A song begins with a file as it is loaded; and
+// in music from elsewhere with the first sound after a long silence (of 20
+// seconds), or where what plays is taken for another song than before: that
+// last is told a few seconds in, and not every time.
 var<private> uSongN: f32;
 var<private> uSongAge: f32;
 // What is coming, when the music is a file (which is heard through when it
@@ -261,8 +261,8 @@ var<private> uDropIn: f32;
 // until then it holds what it would where nothing is known, never jumping.
 // Ages are capped at 10 (long ago, or never), and so are the seconds to
 // what is foreseen (10: nothing foreseen). Each "sure" goes with the value
-// before it: live it is how likely, and for a file, heard through before,
-// it is 1.
+// before it and is how likely that is; for a file, heard through before, it
+// is mostly near 1.
 //
 // Not heard yet: always 0.
 // How sure it is that another song is coming in.

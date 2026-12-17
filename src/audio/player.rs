@@ -421,13 +421,24 @@ fn decode_art(bytes: &[u8]) -> Option<Vec<u8>> {
     Some(img.to_rgba8().into_raw())
 }
 
+/// No file is at so low a rate but a broken one. (At a rate of nothing, what
+/// is made of its first samples would never end.)
+const LEAST_RATE: u32 = 1000;
+
+fn playable(rate: u32) -> Result<u32, String> {
+    match rate {
+        ..LEAST_RATE => Err(format!("unsupported file (a sample rate of {rate} Hz)")),
+        _ => Ok(rate),
+    }
+}
+
 impl Stream {
     fn new(opened: Opened, out_rate: u32) -> Result<Self, String> {
         let options = AudioDecoderOptions::default().gapless(opened.gapless);
         let decoder = symphonia::default::get_codecs()
             .make_audio_decoder(&opened.params, &options)
             .map_err(|e| format!("unsupported codec ({e})"))?;
-        let in_rate = opened.params.sample_rate.unwrap_or(44_100);
+        let in_rate = playable(opened.params.sample_rate.unwrap_or(44_100))?;
         Ok(Self {
             format: opened.format,
             decoder,
@@ -472,7 +483,7 @@ impl Stream {
             // seek bar, and the song as heard through); in MP3, as a silent
             // frame in its place, so that the sound before it dies away.
             let rate = match rate.or_else(|| self.stand_in(&packet)) {
-                Some(rate) => rate,
+                Some(rate) => playable(rate)?,
                 None => {
                     let frames = silence(self.heard_dur(&packet), self.time_base, self.in_rate);
                     if frames == 0 {
@@ -651,7 +662,9 @@ fn survey(shared: &Arc<PlayerShared>, stop: &mut Arc<AtomicBool>, file: Option<(
                 return;
             }
             match shared.song.lock() {
-                Ok(mut song) if song.id == id => song.take(&heard),
+                // (The same file may have been begun again since the sign was
+                // looked for: the song is another one then, of the same id.)
+                Ok(mut song) if song.id == id && !stop.load(Ordering::Relaxed) => song.take(&heard),
                 _ => return,
             }
         }
@@ -909,6 +922,20 @@ mod tests {
             bytes.extend_from_slice(&((s.clamp(-1.0, 1.0) * 32_767.0) as i16).to_le_bytes());
         }
         File::create(path).unwrap().write_all(&bytes).unwrap();
+    }
+
+    /// A broken file whose header gives it a rate of nothing is refused. (It
+    /// was resampled without end, into all the memory there is.)
+    #[test]
+    fn a_file_at_no_rate_is_refused() {
+        let path = std::env::temp_dir().join(format!("buttercandy-no-rate-{}.wav", std::process::id()));
+        ramp_wav(&path, 0.1);
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes[24..28].fill(0);
+        std::fs::write(&path, &bytes).unwrap();
+        let refused = decode(&path, RATE_OUT).expect_err("a rate of nothing");
+        assert!(refused.starts_with("unsupported file ("), "{refused}");
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

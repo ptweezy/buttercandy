@@ -453,7 +453,7 @@ the scenery. Also there:
   the part has been playing;
 - another song: `uSongN`, how many songs have begun, and `uSongAge`, how
   long ago this one did. A song begins with its file, with the first sound
-  after a silence, and where the music plainly becomes other music;
+  after a long silence, and where the music plainly becomes other music;
 - the pull of the harmony: `uTension`, how far from home the chord is, high
   on the dominant and beyond the key; `uChordNext`, how likely the chord is
   to change on the coming beat; `uSurprise`, how unexpected the last change

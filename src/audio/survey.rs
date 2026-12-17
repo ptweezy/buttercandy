@@ -92,6 +92,8 @@ pub struct Known {
     pub part: usize,
     pub changes: f32,
     pub age: f32,
+    /// How long the part has been playing, in seconds, however long.
+    pub part_for: f32,
     /// How long until the next change of part, in seconds (`AGE_CAP` if
     /// there is none, or none known yet).
     pub next_in: f32,
@@ -250,6 +252,7 @@ impl Song {
             part: part.checked_sub(1).map_or(0, |p| self.parts[p].1),
             changes: part as f32,
             age: part.checked_sub(1).map_or(AGE_CAP, |p| since(self.parts[p].0)),
+            part_for: (seconds - part.checked_sub(1).map_or(0.0, |p| self.parts[p].0)) as f32,
             next_in: self.parts.get(part).map_or(AGE_CAP, |p| until(p.0)),
             kind: self.kind_at(seconds),
             drops: drop as f32,
@@ -755,6 +758,22 @@ mod tests {
                 "{name}: {right} of {} bars begin on a first beat",
                 bars.len()
             );
+        }
+    }
+
+    /// How long a part has been playing is counted from where it began,
+    /// the first from the song's beginning, wherever in the song one is.
+    #[test]
+    fn a_part_is_as_old_as_it_is_in_the_song() {
+        let (track, song) = surveyed("pop");
+        assert!(song.parts.len() > 2, "{} changes", song.parts.len());
+        for t in (1..track.truth.seconds as usize).map(|t| t as f64) {
+            let Some(known) = song.at(t) else { continue };
+            let began = song.parts.iter().rfind(|p| p.0 <= t).map_or(0.0, |p| p.0);
+            assert!((known.part_for as f64 - (t - began)).abs() < 1e-3, "at {t} s");
+            if began > 0.0 {
+                assert_eq!(known.age, known.part_for.min(AGE_CAP));
+            }
         }
     }
 

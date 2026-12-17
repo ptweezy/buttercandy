@@ -1856,6 +1856,7 @@ impl Analysis {
         if let Some(k) = known {
             form.tell_part(k.part);
             (form.changes, form.age, form.next_in) = (k.changes, k.age, k.next_in);
+            form.part_for = k.part_for;
             (form.drops, form.drop_age, form.drop_in) = (k.drops, k.drop_age, k.drop_in);
             if let Some((kind, sure)) = k.kind {
                 (form.kind, form.kind_sure) = (kind, sure);
@@ -1965,9 +1966,11 @@ impl Analysis {
 
         // ---- silence --------------------------------------------------------
         // With nothing anywhere that the picture would show (see `show`),
-        // there is nothing to listen to.
+        // there is nothing to listen to. (The spectrum's second bin is left
+        // out, where `F_MIN` lies at 8 and 16 kHz: a device's trace of a
+        // constant offset shows in it.)
         let (k0, k1) = (
-            ((F_MIN / bin_hz) as usize).max(1),
+            ((F_MIN / bin_hz) as usize).max(2),
             ((F_MAX / bin_hz) as usize).min(n / 2 - 1),
         );
         let loudest = self.mags[k0..=k1].iter().cloned().fold(0.0, f32::max);
@@ -2848,10 +2851,13 @@ impl Analysis {
         }
 
         // ---- waveform -------------------------------------------------------
-        // Start on a rising zero crossing so the scope holds still.
+        // Start on a rising zero crossing so the scope holds still, one
+        // among the newest samples: all that is at hand reaches far back at
+        // a headset's low rates.
         let span = BINS * 2;
-        let mut start = 0;
-        for i in 1..self.samples.len() - (span + 1) {
+        let held = self.samples.len();
+        let mut start = held - held.min(n.max(2 * span + 2));
+        for i in start + 1..held - (span + 1) {
             if self.samples[i - 1] < 0.0 && self.samples[i] >= 0.0 {
                 start = i;
                 break;
@@ -4379,6 +4385,7 @@ pub(crate) mod tests {
             part: 2,
             changes: 5.0,
             age: 3.0,
+            part_for: 3.0,
             next_in: 4.0,
             kind: Some((3, 0.8)),
             drops: 1.0,
@@ -4404,6 +4411,7 @@ pub(crate) mod tests {
         );
         assert_eq!((count.floor() as i64 - a.grid.first() as i64).rem_euclid(3), 0);
         assert_eq!((a.form.part, a.form.changes, a.form.next_in), (2, 5.0, 4.0));
+        assert_eq!((a.form.age, a.form.part_for), (3.0, 3.0));
         assert_eq!((a.form.kind, a.form.kind_sure), (3, 0.8));
         // A place earlier in the song (sought back to): still forward.
         a.follow(Some(Known {
@@ -4911,6 +4919,7 @@ pub(crate) mod tests {
                 part: 5,
                 changes: 5.0,
                 age: (t - 5.0) as f32,
+                part_for: (t - 5.0) as f32,
                 next_in: AGE_CAP,
                 kind: None,
                 drops: 0.0,
@@ -5098,6 +5107,49 @@ pub(crate) mod tests {
         assert!(a.stereo < 0.1, "stereo {}", a.stereo);
         let pan = a.tex[BINS * 5 + (x(440.0) * BINS as f32) as usize] as f32 / 255.0 * 2.0 - 1.0;
         assert!(pan.abs() < 0.05, "mono 440 Hz at {pan}");
+    }
+
+    /// The same at another rate, such as a headset's.
+    fn feed_rate(tap: &Tap, analysis: &mut Analysis, rate: u32, seconds: f32, f: impl Fn(f32) -> f32) {
+        tap.set_rate(rate);
+        let frame = rate as usize / 100;
+        for hop in 0..(seconds * 100.0) as usize {
+            let at = |i: usize| (hop * frame + i) as f32 / rate as f32;
+            let chunk: Vec<f32> = (0..frame).map(|i| f(at(i))).collect();
+            tap.push_interleaved(&chunk, 1);
+            analysis.update(Some(tap), 0.01);
+        }
+    }
+
+    /// A device that adds a trace of a constant offset to its silence comes
+    /// to rest all the same.
+    #[test]
+    fn an_offset_is_no_sound_at_any_rate() {
+        for rate in [8_000, 16_000, 24_000, 44_100, 48_000] {
+            let (tap, mut a) = (Tap::new(), Analysis::new());
+            feed_rate(&tap, &mut a, rate, 8.0, |_| 0.003);
+            assert!(a.idle > 0.9, "at {rate} Hz idle is {}", a.idle);
+        }
+    }
+
+    /// The level follows what sounds as soon at a headset's rates as it
+    /// does at others, or nearly.
+    #[test]
+    fn the_level_is_in_time_at_a_headsets_rates() {
+        for (rate, most) in [(8_000, 0.3), (16_000, 0.17), (48_000, 0.15)] {
+            let (tap, mut a) = (Tap::new(), Analysis::new());
+            let tone = |loud: f32| move |t: f32| loud * (TAU * 440.0 * t).sin();
+            feed_rate(&tap, &mut a, rate, 6.0, tone(0.02));
+            let before = a.level;
+            let mut levels = Vec::new();
+            for _ in 0..200 {
+                feed_rate(&tap, &mut a, rate, 0.01, tone(0.5));
+                levels.push(a.level);
+            }
+            let half = 0.5 * (before + levels[levels.len() - 1]);
+            let after = (levels.iter().position(|&l| l >= half).unwrap() + 1) as f32 * 0.01;
+            assert!(after <= most, "at {rate} Hz it is half way there after {after} s");
+        }
     }
 
     #[test]
