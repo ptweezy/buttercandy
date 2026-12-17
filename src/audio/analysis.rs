@@ -78,9 +78,6 @@ const HATS_APART: f32 = 0.07;
 /// rates 16 looks come to 0.08 s on the nose: the hair is so that those
 /// 16 are still too soon whichever way the sum of them is rounded.)
 const KICKS_APART: f32 = 0.0801;
-
-/// And how soon after one another where the net tells the kicks.
-const KICKS_TOLD_APART: f32 = 0.1;
 /// How long after a kick the low end is still taken for the kick's swell,
 /// and no reading of the bass line is taken, in seconds: 0.1, and a hair
 /// over, as `KICKS_APART` is over 0.08 (here it is 20 looks).
@@ -2073,7 +2070,7 @@ impl Analysis {
         let heed = Heed {
             sure: [drums::SURE[0], drums::SURE[1] + wary, drums::SURE[2] + wary],
             apart: [
-                KICKS_TOLD_APART,
+                KICKS_APART,
                 SNARES_APART * (1.0 + 1.5 * reluctance),
                 HATS_APART * (1.0 + 1.5 * reluctance),
             ],
