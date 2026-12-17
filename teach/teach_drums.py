@@ -465,7 +465,12 @@ def lessons(args: argparse.Namespace) -> tuple[tuple[torch.Tensor, torch.Tensor,
             print(f"{kind}: {len(k)} kept back, {sum(k) * PACE / 3600:.1f} hours")
     laid = pieces.laid_out({"made up": args.made_up_times})
     print(f"{len(laid[2])} looks; kicks {', snares '.join(str((laid[1][:, c] == YES).sum().item()) for c in range(2))}, hats {(laid[1][:, 2] == YES).sum().item()}", flush=True)
-    return laid, checked, pieces.laid_in_rooms(os.path.expanduser(args.heard), laid[0]) if args.heard else None
+    if not args.heard:
+        return laid, checked, None
+    # (The pieces themselves are laid out already, gigabytes of them: only how
+    # long each is still counts.)
+    pieces.frames = [np.empty((len(f), 0), np.float16) for f in pieces.frames]
+    return laid, checked, pieces.laid_in_rooms(os.path.expanduser(args.heard), laid[0])
 
 
 def main() -> None:
