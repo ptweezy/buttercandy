@@ -146,8 +146,9 @@ pub(super) fn window(rate: u32) -> usize {
 }
 
 /// How many samples are at hand at the least, however few the window takes:
-/// the scope looks for a place in them to begin (`show`).
-const AT_HAND: usize = 4096;
+/// the scope looks for a place in them to begin (`show`), and the drum nets
+/// were taught on spectra of as many (`long`).
+pub(super) const AT_HAND: usize = 4096;
 
 fn bin_of(freq: f32) -> usize {
     let x = (freq / F_MIN).ln() / (F_MAX / F_MIN).ln();
@@ -1113,6 +1114,10 @@ pub struct Analysis {
     pub(super) source: super::Source,
 
     pub(super) fft: Fft,
+    /// On a device slower than usual, the transform of all that is at hand
+    /// and what it last came to: the spectrum that the drum nets are shown.
+    /// (Elsewhere they are shown the one that all else goes by.)
+    long: Option<(Fft, Vec<f32>)>,
     pub(super) rate: u32,
     /// The music as it has arrived: the last few tenths of a second of it
     /// (mid and side, each a ring), how many samples have gone into them,
@@ -1459,6 +1464,7 @@ impl Analysis {
             roles: Default::default(),
             tune: Default::default(),
             fft: Fft::new(4096),
+            long: None,
             rate: 0,
             past: Vec::new(),
             past_side: Vec::new(),
@@ -1662,6 +1668,7 @@ impl Analysis {
         self.hop = ((rate as f64 * PACE).round() as usize).max(1);
         self.pace = self.hop as f32 / rate as f32;
         self.reach = rate as usize / 5;
+        self.long = (held > n).then(|| (Fft::new(held), vec![0.0; held / 2]));
         let ring = (held + self.reach + 2 * self.hop).next_power_of_two();
         self.past = vec![0.0; ring];
         self.past_side = vec![0.0; ring];
@@ -2176,7 +2183,14 @@ impl Analysis {
             thump: (gathered && self.deep.count > told).then(|| lows * lows / all.max(1e-12)),
         };
         let newest = &self.samples[held - self.drums.window()..];
-        let mut struck = self.drums.hear(newest, &self.mags, bin_hz, dt, &heed);
+        let (long, long_hz) = match &mut self.long {
+            Some((fft, mags)) => {
+                fft.magnitudes(&self.samples, mags);
+                (&mags[..], self.rate as f32 / held as f32)
+            }
+            None => (&self.mags[..], bin_hz),
+        };
+        let mut struck = self.drums.hear(newest, long, long_hz, dt, &heed);
         // (A kick that its own detector told of too is as hard as that says.)
         if self.drums.thumped() {
             struck[0] = struck[0].map(|_| self.deep.hits[0]);

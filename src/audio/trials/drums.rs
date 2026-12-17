@@ -21,6 +21,7 @@ use super::super::analysis::Analysis;
 use super::super::band::{self, RATE, Track};
 use super::super::drums::{FRAMES, NOTED, Noted};
 use super::super::real::{self, each};
+use super::super::resample::Resampler;
 use super::super::ring::Tap;
 use super::super::{Source, capture, player, scores, teach, train};
 
@@ -242,6 +243,17 @@ fn write_drum_hearing() {
     }
 }
 
+/// Holds what the nets were shown of every hop to what their lessons would
+/// have shown them of the same sound.
+fn as_in_the_lessons(hops: &[Noted], audio: &[f32], rate: u32) {
+    let shown = train::looks(&train::mono(audio), rate);
+    let far = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+    for (i, hop) in hops.iter().enumerate().skip(FRAMES) {
+        assert!(far(&hop.frame.short, &shown[i].short) < 1e-3, "{rate} Hz, hop {i}");
+        assert!(far(&hop.frame.long, &shown[i].long) < 1e-3, "{rate} Hz, hop {i}");
+    }
+}
+
 /// What is noted is what was told and shown: as many hops as the sound has,
 /// each with the net's own look, and nothing once nobody asks.
 #[test]
@@ -255,16 +267,33 @@ fn every_hop_is_noted_where_it_is_asked_for() {
         hops.len()
     );
     assert!(hops.windows(2).all(|w| w[1].at > w[0].at) && (hops.last().unwrap().at - 4.0).abs() < 0.02);
-    let shown = train::looks(&train::mono(audio), RATE);
-    for (i, hop) in hops.iter().enumerate().skip(FRAMES) {
-        let far = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
-        assert!(far(&hop.frame.short, &shown[i].short) < 1e-3, "hop {i}");
-        assert!(far(&hop.frame.long, &shown[i].long) < 1e-3, "hop {i}");
-    }
+    as_in_the_lessons(&hops, audio, RATE);
     assert!(
         (0..3).all(|v| hops.iter().any(|h| h.told[v])),
         "a kick, a snare and a hat"
     );
     assert!(NOTED.take().is_none(), "nothing is kept once it has been taken");
     assert_eq!(numbers(&hops[0]).len(), 8 + 2 * hops[0].new.len() + teach::FRAME);
+}
+
+/// On a device slower than usual, such as a headset's microphone, the nets
+/// are shown what their lessons showed them at its rate, though all else
+/// goes by a shorter stretch of the sound.
+#[test]
+fn a_slow_device_shows_the_nets_what_their_lessons_did() {
+    let song = &band::song("rock").audio[..2 * 3 * RATE as usize];
+    for rate in [8_000, 16_000, 24_000] {
+        let mut audio = Vec::new();
+        Resampler::new(RATE, rate).process(song, &mut audio);
+        NOTED.set(Some(Vec::new()));
+        let (tap, mut a) = (Tap::new(), Analysis::new());
+        tap.set_rate(rate);
+        for piece in audio.chunks(2 * rate as usize / 100) {
+            tap.push_interleaved(piece, 2);
+            a.update(Some(&tap), 0.01);
+        }
+        let hops = NOTED.take().unwrap_or_default();
+        assert!(hops.len() > 500, "{rate} Hz: {} hops in three seconds", hops.len());
+        as_in_the_lessons(&hops, &audio, rate);
+    }
 }

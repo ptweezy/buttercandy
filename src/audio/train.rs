@@ -43,8 +43,8 @@ const DEAR: f32 = 4.0;
 /// Every hop's look at a sound (one channel), as the analyzer would take
 /// them.
 pub fn looks(mono: &[f32], rate: u32) -> Vec<Frame> {
-    // (The long spectrum is as long as the analyzer has it.)
-    let n = super::analysis::window(rate);
+    // (The long spectrum is as long as the analyzer shows it to the nets.)
+    let n = super::analysis::window(rate).max(super::analysis::AT_HAND);
     let hop = ((rate as f64 * PACE).round() as usize).max(1);
     let mut ear = Ear::new(rate);
     let mut fft = Fft::new(n);
