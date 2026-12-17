@@ -509,9 +509,6 @@ struct Rule {
     /// And how hard a kick has to be beside the last, so soon after it (in
     /// seconds): what is ducked under a kick swells back behind it.
     soon: (f32, f32),
-    /// How many of the net's sure kicks the detector must lately have told
-    /// to be left to itself, if it ever is.
-    trusts: Option<f32>,
 }
 
 /// What is asked of the net in `drums.bin`. It is sure of the drums of a
@@ -532,7 +529,6 @@ const CLEAN: Rule = Rule {
     alone: [0.3; 3],
     thump: [0.2, 0.7],
     soon: (0.0, 0.0),
-    trusts: None,
 };
 /// Through a room it is heard together with the net for rooms, and the two
 /// have to go by fainter words.
@@ -541,7 +537,6 @@ const ROOMS: Rule = Rule {
     of_most: [0.4, 0.4, 0.15],
     alone: [0.3, 0.6, 0.9],
     soon: (0.2, 0.8),
-    trusts: Some(0.75),
     ..CLEAN
 };
 
@@ -593,6 +588,9 @@ impl Witness {
     const APART: usize = 16;
     /// How many looks the two may be from each other.
     const WITHIN: usize = 12;
+    /// And how large a share of them it has to have told, to be left to
+    /// itself.
+    const TRUSTED: f32 = 0.75;
 
     /// A look more: what it has just told of, if it has (see [`Heed`]), and
     /// what the net's looks come to there, beside the most of late.
@@ -618,10 +616,9 @@ impl Witness {
         if one { rule.thump[usize::from(self.bare)] } else { 0.0 }
     }
 
-    /// Whether it has lately told so large a share of those the net was
-    /// sure of.
-    fn tells(&self, share: f32) -> bool {
-        self.both >= share * self.all
+    /// Whether it has lately told nearly all that the net was sure of.
+    fn trusted(&self) -> bool {
+        self.both >= Self::TRUSTED * self.all
     }
 }
 
@@ -663,15 +660,10 @@ impl Tally {
             let alone = rule.alone[c] / (pace * pace).max(1e-9);
             (sums[c] + counts[c]) / rule.enough[c].max(share).max(alone).min(1.0)
         });
-        if self.trusts() {
+        if self.witness.trusted() {
             near[0] = if thump.is_some() { 1.0 } else { near[0].min(0.99) };
         }
         near
-    }
-
-    /// Whether the kicks are left to their own detector just now.
-    fn trusts(&self) -> bool {
-        self.rule.trusts.is_some_and(|share| self.witness.tells(share))
     }
 }
 
@@ -854,7 +846,7 @@ impl Drums {
             }
         };
         let (soon, beside) = match self.word {
-            Word::Gathered if !self.tally.trusts() => self.tally.rule.soon,
+            Word::Gathered if !self.tally.witness.trusted() => self.tally.rule.soon,
             _ => (0.0, 0.0),
         };
         std::array::from_fn(|c| {
@@ -976,25 +968,23 @@ mod tests {
         assert_eq!(told(&mut tally, 5, 0.0, BOOM), [5, 0, 0], "booms beside surer ones");
     }
 
-    /// Through a room the kicks are left to their own detector once it has
-    /// told those the net was sure of, and taken from it when it fails.
+    /// The kicks are left to their own detector once it has told those the
+    /// net was sure of, and taken from it when it fails.
     #[test]
     fn the_kicks_detector_is_trusted_for_as_long_as_it_hears_them() {
-        let mut tally = Tally::by(ROOMS);
-        assert_eq!(told(&mut tally, 2, 0.9, None), [2; 3]);
-        assert!(!tally.trusts(), "it has told of none");
-        told(&mut tally, 20, 0.9, THUMP);
-        assert!(tally.trusts(), "it has told of every one");
-        // Now its word is the one that counts, for the kick alone.
-        assert_eq!(told(&mut tally, 1, 0.0, THUMP), [1, 0, 0]);
-        assert_eq!(told(&mut tally, 1, 0.9, None), [0, 1, 1]);
-        told(&mut tally, 5, 0.9, None);
-        assert!(!tally.trusts(), "it has missed six");
-        assert_eq!(told(&mut tally, 5, 0.9, None), [5; 3]);
-        // In a clean sound it is never left to it.
-        let mut tally = Tally::by(CLEAN);
-        told(&mut tally, 20, 0.9, THUMP);
-        assert!(!tally.trusts());
+        for rule in [CLEAN, ROOMS] {
+            let mut tally = Tally::by(rule);
+            assert_eq!(told(&mut tally, 2, 0.9, None), [2; 3]);
+            assert!(!tally.witness.trusted(), "it has told of none");
+            told(&mut tally, 20, 0.9, THUMP);
+            assert!(tally.witness.trusted(), "it has told of every one");
+            // Now its word is the one that counts, for the kick alone.
+            assert_eq!(told(&mut tally, 1, 0.0, THUMP), [1, 0, 0]);
+            assert_eq!(told(&mut tally, 1, 0.9, None), [0, 1, 1]);
+            told(&mut tally, 5, 0.9, None);
+            assert!(!tally.witness.trusted(), "it has missed six");
+            assert_eq!(told(&mut tally, 5, 0.9, None), [5; 3]);
+        }
     }
 
     /// What a microphone hears goes to the net for rooms as well, where
