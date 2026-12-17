@@ -26,6 +26,7 @@
 - When you plug in headphones or switch speakers, buttercandy keeps listening to system audio.
 - A music file stays in step with the visuals when the sound moves to a device with another sample rate.
 - The visuals no longer speed up and then freeze when buttercandy runs for a day or more.
+- A glitch in the sound no longer leaves the visuals without drums and beat until buttercandy is restarted.
 - Snares and hi-hats are heard far better in real music, even under a whole band.
 - Drums are heard far better through a microphone, the snares and hi-hats above all.
 - Music heard through a Bluetooth headset's microphone is followed far better, and no longer late.
