@@ -137,12 +137,20 @@ const NOTE_LAG: f32 = 0.03;
 /// How fast the most that stood where a partial is falls away, in seconds.
 const NOTE_HOLD: f32 = 0.4;
 
-/// How many samples the spectrum is taken of at a time: the power of two
-/// nearest 85 ms. (With as many at every rate, a headset's microphone, which
-/// hands over 16,000 a second, was heard a quarter of a second at a time, and
-/// the beat told a tenth of a second late.)
+/// How many samples the spectrum is taken of at a time: 85 ms of them at
+/// 48 kHz, and near that at other rates. (With as many on the slowest
+/// devices too, a headset's microphone, which hands over 16,000 a second,
+/// was heard a quarter of a second at a time, and the beat told a tenth of a
+/// second late.)
 pub(super) fn window(rate: u32) -> usize {
-    1 << (0.085 * rate as f32).log2().round().max(8.0) as u32
+    match rate {
+        0..=9_000 => 512,
+        9_001..=17_000 => 1024,
+        17_001..=30_000 => 2048,
+        30_001..=50_000 => 4096,
+        50_001..=100_000 => 8192,
+        _ => 16384,
+    }
 }
 
 /// How many samples are at hand at the least, however few the window takes:
@@ -3125,7 +3133,7 @@ pub(crate) mod tests {
             (8_000, 512),
             (16_000, 1024),
             (24_000, 2048),
-            (32_000, 2048),
+            (32_000, 4096),
             (44_100, 4096),
             (48_000, 4096),
             (88_200, 8192),
