@@ -439,6 +439,7 @@ def options() -> argparse.ArgumentParser:
         help="choose the best round on all three drums as sure as 0.5 (all), or on what the app takes of the net: the snare as sure as 0.4 and the hat as 0.5 (app; and the kick as 0.5 where it is heard through rooms)",
     )
     ap.add_argument("--rooms", type=float, default=0.0, help="the share of the looks heard through a room imitated on them")
+    ap.add_argument("--small", type=float, default=0.0, help="of the rooms imitated, the share with a speaker as small as a laptop's")
     ap.add_argument("--heard", metavar="FRAMES", help="the pieces' .frames as they were heard through rooms, as --kept-rooms has those kept back")
     ap.add_argument("--heard-share", type=float, default=0.5, help="the share of the looks in a room that is taken from --heard")
     ap.add_argument("--narrow", type=float, default=0.0, help="the share with nothing above 8 kHz")
@@ -519,6 +520,7 @@ def teach(args, seed: int, frames: torch.Tensor, m: torch.Tensor, own: torch.Ten
     if args.rooms or args.narrow:
         # (Heard anew before each round: the clean looks stay as they are.)
         rooms, dice = drum_rooms.Rooms(seed, device), np.random.default_rng(seed)
+        rooms.small = args.small
         frames = frames.clone() if frames is clean else frames
         heard_anew(clean, frames, rooms, args.rooms, args.narrow, dice, heard, args.heard_share)
 

@@ -333,6 +333,33 @@ python teach/aam.py ~/buttercandy-teach/aam/annotations ~/buttercandy-teach/look
    `real_beats` and `scoreboard` say whether the beat still holds, since
    the grid leans on the drums it is told of.
 
+### What is no drum
+
+Every set above has drums in it, and a net that has heard nothing else
+takes a plucked string or a spoken word for a snare or a hat, some fifty
+times a minute. `without_drums.py` writes 14 hours of music without drums
+and of people talking; `--without` teaches on them as well, and says after
+every round how many drums a minute it makes up in those kept back.
+
+```bash
+python teach/without_drums.py --teach ~/buttercandy-teach --to ~/buttercandy-teach/without-drums
+```
+
+```bash
+BUTTERCANDY_FROM=~/buttercandy-teach/without-drums BUTTERCANDY_TO=~/buttercandy-teach/frames/without-drums cargo test --release --locked write_drum_frames -- --ignored --nocapture
+```
+
+The rest is as in step 3, with
+`--without ~/buttercandy-teach/frames/without-drums --without-times 2 --narrow 0.1 --choose all`
+in the place of `--choose app`. A net taught so hears the drums as well as
+the one in `drums.bin` and makes up next to none, so less can be asked of
+it: its faint words over a few looks are put together (`Tally` in
+`src/audio/drums.rs`), and the kicks' as well, with their own detector for
+a second witness. `BUTTERCANDY_NET_FILE` names the net and
+`BUTTERCANDY_DRUMS=gathered-anew` has it heard like that;
+`BUTTERCANDY_DRUMS=gathered` alone does the same with the net in
+`drums.bin`, by a rule of its own.
+
 ### Through a loudspeaker and a room
 
 Music mostly reaches the app through a loudspeaker, a room and a
@@ -342,8 +369,9 @@ be:
 
 - `--rooms` hears a share of the looks through a speaker, a room and a
   microphone imitated on the looks themselves (`drum_rooms.py`), others in
-  every round, and `--narrow` a share of all looks with nothing above
-  8 kHz. `--kept-rooms` checks every round on pieces heard that way too.
+  every round, `--small` of them through a speaker as small as a laptop's,
+  and `--narrow` a share of all looks with nothing above 8 kHz.
+  `--kept-rooms` checks every round on pieces heard that way too.
 - `--heard` takes a share of those (`--heard-share`) from the same pieces
   as the simulator (`src/audio/capture.rs`) played them, each through a
   room drawn for it: a net taught on imitated rooms alone does some ten
@@ -356,20 +384,27 @@ be:
   BUTTERCANDY_CAPTURE=draw BUTTERCANDY_FROM=~/buttercandy-teach/slakh/slakh2100_flac_redux BUTTERCANDY_LIST=slakh.list BUTTERCANDY_TO=~/buttercandy-teach/frames-heard/slakh cargo test --release --locked write_drum_frames -- --ignored --nocapture
   ```
 
-In a room the net no longer says to the look when a drum was struck: it
-says a little of several. So its word on the last eight looks is taken
-together (`Tally` in `src/audio/drums.rs`), and the kicks' as well, with
-their own detector for a second witness.
+- Every third of those pieces, and every second of those without drums
+  (which go to `no-drums`), was heard with `BUTTERCANDY_CAPTURE=draw-loud`
+  instead: the same room, its microphone driven to its limit. The clicks of
+  what it cuts off are like drums in every band, and a net that has hardly
+  met them hears drums in a loud crowd.
 
-Such a net is for microphones alone: where the sound is clean, today's
-hears electronic music better. `BUTTERCANDY_ROOM_NET` names the one to hear
-with whenever a microphone listens (`Analysis::heard_by`), and
-`BUTTERCANDY_DRUMS=gathered` takes today's net at its gathered word too,
-wherever it is the one that hears. `BUTTERCANDY_NET_FILE` still names a net
-to hear with in its place. `real_drums` with `BUTTERCANDY_CAPTURE=living`
-(or any other condition) says how much of the drums is heard, and
-`hits_without_drums` what is told of them where there are none. The app
-itself has neither yet.
+```bash
+python teach/teach_drums.py ... --choose app --rooms 0.9 --heard ~/buttercandy-teach/frames-heard --heard-share 0.5 --small 0.3 --narrow 0.1 --without ~/buttercandy-teach/frames/without-drums --without-times 2 --kept-rooms ~/buttercandy-teach/frames-heard-kept --seed 2 --out ~/buttercandy-teach/nets/drums-rooms.bin
+```
+
+In a room the net no longer says to the look when a drum was struck: it
+says a little of several, so its word is gathered too.
+
+Such a net is for microphones alone: where the sound is clean, one that was
+not taught in rooms hears electronic music better. Through a microphone
+both are asked, and the mean of their words is taken: they seldom make up
+the same drum. `BUTTERCANDY_ROOM_NET` names the one to hear with beside the
+other whenever a microphone listens (`Analysis::heard_by`). `real_drums`
+with `BUTTERCANDY_CAPTURE=living` (or any other condition) says how much of
+the drums is heard, and `hits_without_drums` what is told of them where
+there are none. The app itself has neither net yet.
 
 ## How the hold of the beat is fitted
 
