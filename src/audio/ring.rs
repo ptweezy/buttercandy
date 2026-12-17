@@ -27,7 +27,11 @@ pub struct Tap {
 }
 
 impl Tap {
-    const LEN: usize = 1 << 16;
+    /// (Over a second of sound at any rate a device may run at.)
+    const LEN: usize = 1 << 18;
+    /// How many of the newest frames may be read: not quite all, as the
+    /// oldest are written over while they are.
+    pub const HOLDS: u64 = (Self::LEN - Self::LEN / 16) as u64;
 
     pub fn new() -> Self {
         Self {

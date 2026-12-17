@@ -21,10 +21,12 @@
 //!   whether a look came in it or not (what the nets say is new only where
 //!   one did); `hear_note` of each note, where there is a mind.
 //! - Hops and looks go on through silences and pauses, as silence. Music
-//!   is taken to have stopped a second and a half after its last sound, but
-//!   from the next hop on where it is paused or its source sends nothing at
-//!   all; and to play again a tenth of a second after its first sound
-//!   (`music`, as the grid and the chords are told).
+//!   is taken to have stopped a second and a half after its last sound
+//!   (through a microphone, which goes on hearing the room, only where that
+//!   is told, and up to half a second later: hearing.rs), but from the next
+//!   hop on where it is paused or its source sends nothing at all; and to
+//!   play again a tenth of a second after its first sound (`music`, as the
+//!   grid and the chords are told).
 //! - How long it has been silent as the mind hears it (`hushed`) is
 //!   counted only where there is a mind. Without one it stays at `FORGET`,
 //!   as in a long silence.
@@ -39,8 +41,8 @@
 //!   hear it each time, but for what is told only where there is a mind.
 //! - `follow_<part>` is told of each frame of the picture, by the analyzer
 //!   the picture is drawn to alone; its `dt` is a tenth of a second at
-//!   most, however long the frame was. (And of what came in a frame longer
-//!   than a fifth of a second, only the newest fifth is heard.)
+//!   most, however long the frame was. (What sounded in a long frame is
+//!   heard all the same, over the next few where it is much.)
 
 use super::analysis::Analysis;
 
@@ -179,7 +181,9 @@ impl Sense {
 
     /// Music, talk or only the room; and through a microphone, its level
     /// over the room, clipping and the delay (hearing.rs).
-    fn gather_hearing(&mut self, _a: &Analysis) {}
+    fn gather_hearing(&mut self, a: &Analysis) {
+        (self.floor_db, self.over_db) = a.hearing.over_the_room().unwrap_or_default();
+    }
 
     /// Whether the count is holding, and how sure the bar's first beat is
     /// (grid.rs).
