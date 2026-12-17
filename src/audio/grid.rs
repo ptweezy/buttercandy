@@ -21,8 +21,8 @@
 //! grid's beat falls when the music's sounds, and not when it is heard.
 //!
 //! A song just begun is too little to find the beat in: the grid looks for
-//! it once it has two seconds of the song, and has hold of it some seconds
-//! after that. Until it has hold, the count shown is the pulse net's
+//! it once it has two seconds of the song, and has hold of it ten seconds or
+//! more after that. Until it has hold, the count shown is the pulse net's
 //! (`LEADS`), which has heard a great many songs begin and needs less: a
 //! second count, put where the net has the beat at every word it says,
 //! that runs at the tempo the net names. The grid's own clock goes on all
@@ -458,17 +458,17 @@ const BEAT_WORD: f32 = 3.0;
 /// clock goes on all the while as it would alone, and is shown from when
 /// it has hold. (Before the net has said anything, the count stands
 /// still.) Measured on real recordings, of the beats in a song's first ten
-/// seconds this counts 70 in a hundred where the grid alone counted 61
-/// (ballroom dances), and 74 where it counted 64 (pop songs), and nothing
-/// after them changes. Handing over later (`HELD`) added a point at most
-/// to those, and showed fast dances at half their speed, and the bars
-/// begun on the wrong beat, for longer.
+/// seconds this counts 77 in a hundred, of ballroom dances and of pop songs
+/// alike, where handing over a third as sure (0.3) counted 74 of either;
+/// and after those ten seconds 89 of the dances' beats for 87. Never
+/// handing over added a point to the first, and began more of the pop
+/// songs' bars on the wrong beat.
 const LEADS: f32 = 0.0;
-const HELD: f32 = 0.3;
+const HELD: f32 = 0.9;
 /// How sure of the bar the net must be for its word to set the bars
 /// (`lead_bars`): measured on the marked recordings' first ten seconds,
-/// the installed net has the bar right at 64 to 83 in a hundred of the
-/// beats it is this sure of, against 40 to 49 of the rest.
+/// the net before this one had the bar right at 64 to 83 in a hundred of
+/// the beats it was this sure of, against 40 to 49 of the rest.
 const BAR_SURE: f32 = 0.5;
 /// How near the grid's tempo the net's must be (in octaves) for its word
 /// on the bar to count for the grid's own beats (as for its word on the
@@ -861,12 +861,13 @@ pub struct Grid {
     /// Whether the net's word on the bar sets the bars: of the count it
     /// leads, and of the grid's own until the grid has claimed bars of
     /// its own (see `bar_led` and `choose_bars`); and that word, as each
-    /// of the two counts has it. Measured on real recordings, at the
-    /// marked beats of a song's first ten seconds the count shown then
-    /// stands on the beat, at its place in the bar, at 36 in a hundred
-    /// where it stood at 32 without (ballroom dances), and 58 where it
-    /// stood at 52 (pop songs); on those it was not chosen on, 38 against
-    /// 34 and 63 against 55. The bars after that are as they were.
+    /// of the two counts has it. Measured on real recordings with the net
+    /// before this one, which handed over to the grid sooner: at the marked
+    /// beats of a song's first ten seconds the count shown then stood on
+    /// the beat, at its place in the bar, at 36 in a hundred where it stood
+    /// at 32 without (ballroom dances), and 58 where it stood at 52 (pop
+    /// songs); on those it was not chosen on, 38 against 34 and 63 against
+    /// 55. The bars after that were as they were.
     lead_bars: bool,
     /// How sure of the bar the net must be for its word to count, and for
     /// how many beats running another first beat must be said before it
@@ -958,9 +959,10 @@ impl Grid {
 
     /// Whether the net leads again where a song is told with no silence
     /// before it, until the grid has hold of the new one (a test may turn
-    /// it off). Measured on recordings run together, in the first ten
-    /// seconds after each change the count has 1.5 to 4.7 more of the
-    /// beats in a hundred, on both halves, and nothing else changes.
+    /// it off). Measured on recordings run together with the net before
+    /// this one, in the first ten seconds after each change the count had
+    /// 1.5 to 4.7 more of the beats in a hundred, on both halves, and
+    /// nothing else changed.
     fn lead_song() -> bool {
         #[cfg(test)]
         {
