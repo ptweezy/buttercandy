@@ -475,7 +475,7 @@ impl Analysis {
 #[cfg(test)]
 mod tests {
     use super::super::capture::{self, Agc, Captured};
-    use super::super::{analysis::Analysis, band};
+    use super::super::{analysis::Analysis, band, ring::Tap};
     use super::*;
 
     const RATE: usize = band::RATE as usize;
@@ -548,6 +548,43 @@ mod tests {
             "the room is at {room} dB, said to be at {floor}"
         );
         assert!(over > 6.0, "the music is {over} dB over the room");
+    }
+
+    /// A Bluetooth headset in its older mode gives nothing over 4 kHz, at 8
+    /// kHz or, as Linux hands it over, at 48. The kicks are told through its
+    /// microphone all the same.
+    #[test]
+    fn the_kicks_are_told_through_a_narrow_headset() {
+        let seconds = 30;
+        let audio = song("funk", 0, seconds);
+        let mut headset = capture::named("headset").expect("a condition");
+        headset.deliver.rate = 8_000;
+        let narrow = headset.apply(&audio, band::RATE, capture::seed_of(&audio));
+        assert_eq!((narrow.rate, narrow.channels), (8_000, 1));
+        let both: Vec<f32> = narrow.audio.iter().flat_map(|&v| [v, v]).collect();
+        let mut wide = Vec::new();
+        super::super::resample::Resampler::new(8_000, band::RATE).process(&both, &mut wide);
+        // From where it has been heard for long enough to know it by.
+        let from = 8.0;
+        let kicks = &band::song("funk").truth.kicks;
+        let struck = kicks.iter().filter(|k| (from..seconds as f64).contains(&k.0)).count() as f32;
+        for (rate, channels, audio) in [(8_000, 1, &narrow.audio), (band::RATE, 2, &wide)] {
+            let (tap, mut a, mut before) = (Tap::new(), Analysis::new(), 0.0);
+            tap.set_rate(rate);
+            a.heard_by(Source::Mic);
+            for (n, frame) in audio.chunks(channels * rate as usize / 100).enumerate() {
+                if n == (from * 100.0) as usize {
+                    before = a.onsets[0].count;
+                }
+                tap.push_interleaved(frame, channels);
+                a.update(Some(&tap), 0.01);
+            }
+            let told = a.onsets[0].count - before;
+            assert!(
+                (0.75..1.1).contains(&(told / struck)),
+                "at {rate} Hz {told} kicks are told of {struck}"
+            );
+        }
     }
 
     /// Whoever hears a pause through a microphone as it comes is told of a
