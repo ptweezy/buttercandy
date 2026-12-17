@@ -16,6 +16,7 @@
 
 use std::path::{Path, PathBuf};
 
+use super::super::ahead::tests::demo_audio;
 use super::super::analysis::Analysis;
 use super::super::band::{self, RATE, Track};
 use super::super::drums::{FRAMES, NOTED, Noted};
@@ -207,8 +208,9 @@ fn note_track(to: &Path, track: &Track) -> usize {
 }
 
 /// The same of the drum recordings (`BUTTERCANDY_SETS`,
-/// `BUTTERCANDY_PLACES`), to `<set>/<name>.hops` and `.hits`; and of the
-/// band's own songs, where the sets name `band`.
+/// `BUTTERCANDY_PLACES`), to `<set>/<name>.hops` and `.hits`; of the band's
+/// own songs, where the sets name `band`; and where they name `demo`, of the
+/// first minute of the demo and of its kicks alone (with no marks).
 #[test]
 #[ignore = "writes what there is to tell the drums by; needs the recordings and BUTTERCANDY_TO"]
 fn write_drum_hearing() {
@@ -228,6 +230,15 @@ fn write_drum_hearing() {
             "band",
             &each(&band::SONGS, |name| note_track(&to.join("band"), &band::song(name))),
         );
+    }
+    if asked("demo") {
+        let voices = [("demo", None), ("kicks", Some(0))];
+        let hops = voices.map(|(name, solo)| {
+            let hops = noted(&demo_audio(solo, 60.0));
+            put(&to.join(format!("demo/{name}.hops")), &written(&hops));
+            hops.len()
+        });
+        say("demo", &hops);
     }
 }
 
