@@ -273,16 +273,20 @@ impl Net {
         Self::read(include_bytes!("drums.bin")).expect("drums.bin is a net")
     }
 
-    /// The net for what a microphone hears, if there is one: taught through
-    /// loudspeakers and rooms (teach/README.md). The app has none so far; a
-    /// test names one to hear with (`BUTTERCANDY_ROOM_NET`).
-    pub fn for_rooms() -> Option<Self> {
+    /// The nets for what a microphone hears, if there are any: one or two,
+    /// the last of them taught through loudspeakers and rooms
+    /// (teach/README.md). The app has none so far; a test names those to hear
+    /// with (`BUTTERCANDY_ROOM_NET=<file>[,<file>]`).
+    pub fn for_rooms() -> Vec<Self> {
         #[cfg(test)]
-        if let Some(path) = std::env::var_os("BUTTERCANDY_ROOM_NET") {
-            let net = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-            return Some(Self::read(&net).expect("a net"));
+        if let Ok(paths) = std::env::var("BUTTERCANDY_ROOM_NET") {
+            let read = |path: &str| {
+                let net = std::fs::read(path).unwrap_or_else(|e| panic!("{path}: {e}"));
+                Self::read(&net).expect("a net")
+            };
+            return paths.split(',').map(read).collect();
         }
-        None
+        Vec::new()
     }
 
     /// Read a net: `MAGIC`, how many layers, then each layer's `ins`,
@@ -728,8 +732,8 @@ thread_local! {
 pub struct Drums {
     ear: Ear,
     net: Laid,
-    /// The net for what a microphone hears, and whether one does.
-    for_rooms: Option<Laid>,
+    /// The nets for what a microphone hears, and whether one does.
+    for_rooms: Vec<Laid>,
     by_microphone: bool,
     recent: [Frame; FRAMES],
     looks: usize,
@@ -757,7 +761,7 @@ impl Drums {
         Self {
             ear: Ear::new(rate),
             net: Laid::out(&net),
-            for_rooms: Net::for_rooms().as_ref().map(Laid::out),
+            for_rooms: Net::for_rooms().iter().map(Laid::out).collect(),
             by_microphone: false,
             recent: [Frame::default(); FRAMES],
             looks: 0,
@@ -773,14 +777,14 @@ impl Drums {
         }
     }
 
-    /// Say whether the music comes through a microphone. If so, the net for
-    /// rooms hears it from here on, where there is one.
+    /// Say whether the music comes through a microphone. If so, the nets for
+    /// rooms hear it from here on, where there are any.
     pub fn by_microphone(&mut self, so: bool) {
         if so == self.by_microphone {
             return;
         }
         self.by_microphone = so;
-        let (word, rule) = if so && self.for_rooms.is_some() {
+        let (word, rule) = if so && !self.for_rooms.is_empty() {
             (Word::Gathered, ROOMS)
         } else {
             Word::wanted()
@@ -835,10 +839,18 @@ impl Drums {
         let (recent, looks) = (&self.recent, self.looks);
         let ago = |lag: usize| (lag < looks).then(|| &recent[(looks - 1 - lag) % FRAMES]);
         gather(ago, &mut self.input);
-        self.likely = self.net.run(&self.input, &mut self.work);
-        // (Through a microphone both are asked: the one for rooms hears more
-        // there, and today's takes less for a drum that is none.)
-        if let Some(net) = self.for_rooms.as_ref().filter(|_| self.by_microphone) {
+        // (Through a microphone two are asked, and count alike: the one taught
+        // in rooms hears more there, and the other takes less for a drum that
+        // is none. That is the net for clean sound, or one that only
+        // microphones have.)
+        let rooms = if self.by_microphone { &self.for_rooms[..] } else { &[] };
+        let (first, second) = match rooms {
+            [] => (&self.net, None),
+            [one] => (&self.net, Some(one)),
+            [first, second, ..] => (first, Some(second)),
+        };
+        self.likely = first.run(&self.input, &mut self.work);
+        if let Some(net) = second {
             let there = net.run(&self.input, &mut self.work);
             self.likely = std::array::from_fn(|c| 0.5 * (self.likely[c] + there[c]));
         }
@@ -1004,9 +1016,10 @@ mod tests {
     }
 
     /// What a microphone hears goes to the net for rooms as well, where
-    /// there is one, and everything else to today's alone.
+    /// there is one, or to the two that only microphones have; and everything
+    /// else to today's alone.
     #[test]
-    fn a_microphone_is_heard_by_the_net_for_rooms() {
+    fn a_microphone_is_heard_by_the_nets_for_rooms() {
         // A net that says the same whatever it is shown.
         let says = |much: f32| {
             Net(vec![Layer {
@@ -1023,8 +1036,8 @@ mod tests {
             thump: None,
         };
         let mut drums = Drums::with(says(-2.0), 48_000);
-        let mut heard = |mic: bool, rooms: bool| {
-            drums.for_rooms = rooms.then(|| Laid::out(&says(3.0)));
+        let mut heard = |mic: bool, rooms: &[f32]| {
+            drums.for_rooms = rooms.iter().map(|&much| Laid::out(&says(much))).collect();
             drums.by_microphone(!mic);
             drums.by_microphone(mic);
             let (newest, long) = (vec![0.0; drums.window()], vec![0.0; 2049]);
@@ -1032,10 +1045,12 @@ mod tests {
             (drums.likely[0], drums.word)
         };
         let (today, one) = (Word::wanted().0, |much: f32| 1.0 / (1.0 + (-much).exp()));
-        assert_eq!(heard(false, false), (one(-2.0), today));
-        assert_eq!(heard(true, false), (one(-2.0), today), "there is none for rooms");
-        assert_eq!(heard(true, true), (0.5 * (one(-2.0) + one(3.0)), Word::Gathered));
-        assert_eq!(heard(false, true), (one(-2.0), today), "no microphone");
+        assert_eq!(heard(false, &[]), (one(-2.0), today));
+        assert_eq!(heard(true, &[]), (one(-2.0), today), "there is none for rooms");
+        assert_eq!(heard(true, &[3.0]), (0.5 * (one(-2.0) + one(3.0)), Word::Gathered));
+        let two = (0.5 * (one(1.0) + one(3.0)), Word::Gathered);
+        assert_eq!(heard(true, &[1.0, 3.0]), two, "two that only microphones have");
+        assert_eq!(heard(false, &[1.0, 3.0]), (one(-2.0), today), "no microphone");
     }
 
     #[test]

@@ -428,10 +428,11 @@ Such a net is for microphones alone: where the sound is clean, one that was
 not taught in rooms hears electronic music better. Through a microphone
 both are asked, and the mean of their words is taken: they seldom make up
 the same drum. `BUTTERCANDY_ROOM_NET` names the one to hear with beside the
-other whenever a microphone listens (`Analysis::heard_by`). `real_drums`
-with `BUTTERCANDY_CAPTURE=living` (or any other condition) says how much of
-the drums is heard, and `hits_without_drums` what is told of them where
-there are none. The app itself has neither net yet.
+other whenever a microphone listens (`Analysis::heard_by`), or both of them
+with a comma between, where clean sound is to keep the net it has.
+`real_drums` with `BUTTERCANDY_CAPTURE=living` (or any other condition) says
+how much of the drums is heard, and `hits_without_drums` what is told of
+them where there are none. The app itself has neither net yet.
 
 ## How the hold of the beat is fitted
 
