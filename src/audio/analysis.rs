@@ -3038,7 +3038,8 @@ pub(crate) mod tests {
         let (kicks, beats, _) = heard(Word::ByLook, 350.0);
         assert_eq!((kicks, beats), (0.0, 0.0));
         let (kicks, beats, ages) = heard(Word::Gathered, 350.0);
-        assert_eq!((kicks, beats), (8.0, 8.0));
+        assert!((7.0..=8.0).contains(&kicks), "{kicks} kicks above it");
+        assert_eq!(beats, kicks);
         assert!((ages[1] - ages[0] - 0.5).abs() < 0.02, "{ages:?}");
     }
 

@@ -59,6 +59,8 @@ NO, YES, EITHER = 0, 1, 2
 # How much more a hit missed costs than one made up: hits are few.
 DEAR = 4.0
 DRUMS = ("kick", "snare", "hat")
+# The kind of a piece that has no drums in it.
+NONE = "no drums"
 
 # What each MIDI note of a drum part is taken for: which drum, and whether it
 # must be heard (a full hit) or only may be (a side stick, a pedaled hat, a
@@ -153,7 +155,7 @@ class Pieces:
 
     def in_a_room(self, root: str, i: int) -> np.ndarray | None:
         """The looks of piece `i` as it was heard through a room, if it was."""
-        folder = {"made up": "kit", "stemgmd+band": "stemgmd-band"}.get(self.kind[i], self.kind[i])
+        folder = {"made up": "kit", "stemgmd+band": "stemgmd-band", NONE: "no-drums"}.get(self.kind[i], self.kind[i])
         paths = [os.path.join(root, folder, self.name[i] + ending) for ending in (".frames", ".flac.frames", ".wav.frames")]
         path = next((path for path in paths if os.path.exists(path)), None)
         if path is None:
@@ -306,6 +308,15 @@ def slakh(pieces: Pieces, held: Pieces, data: str, frames_root: str, limit: int 
             to.add("slakh", frames, marks(sorted(notes, key=lambda n: n.on), len(frames), rate), rate, f"{split}/{track}/mix")
 
 
+def without(pieces: Pieces, held: Pieces, root: str, hold: int = 12) -> None:
+    """Music without drums, and people talking: nothing in it is a hit."""
+    found = sorted(os.path.relpath(os.path.join(d, n), root) for d, _, names in os.walk(root) for n in names if n.endswith(".frames"))
+    for i, name in enumerate(found):
+        frames, rate = read_frames(os.path.join(root, name))
+        to = held if i % hold == hold - 1 else pieces
+        to.add(NONE, frames, np.full((len(frames), 3), NO, np.uint8), rate, name.removesuffix(".frames"))
+
+
 def heard_anew(
     clean: torch.Tensor,
     to: torch.Tensor,
@@ -375,13 +386,16 @@ def score(likely: np.ndarray, m: np.ndarray, c: int, sure: float, rate: int) -> 
 def check(net: nn.Module, held: Pieces, mean, dev, device, sure=(0.4, 0.5, 0.6)) -> dict:
     """How well the drums of the held-back pieces are heard, kind by kind:
     for each drum, the share of hits heard, of those told the share that
-    were hits, and F (percent), at each of `sure`."""
+    were hits, and F (percent), at each of `sure`; and how many told were
+    none, a minute."""
     net.eval()
     sums: dict = {}
+    minutes: dict = {}
     for frames, m, kind, rate in zip(held.frames, held.marks, held.kind, held.rate):
         padded = torch.from_numpy(np.concatenate([np.zeros((FRAMES, FRAME), np.float16), frames])).to(device)
         at = torch.arange(FRAMES, len(padded), device=device)
         likely = torch.sigmoid(net((shown(padded, at) - mean) / dev)).cpu().numpy()
+        minutes[kind] = minutes.get(kind, 0.0) + len(frames) * PACE / 60
         for s in sure:
             for c in range(3):
                 a = sums.setdefault((kind, s, c), [0, 0, 0])
@@ -391,7 +405,7 @@ def check(net: nn.Module, held: Pieces, mean, dev, device, sure=(0.4, 0.5, 0.6))
     for (kind, s, c), (heard, there, stray) in sums.items():
         recall = heard / max(there, 1)
         precision = heard / max(heard + stray, 1)
-        out[(kind, s, c)] = (100 * recall, 100 * precision, 200 * recall * precision / max(recall + precision, 1e-9))
+        out[(kind, s, c)] = (100 * recall, 100 * precision, 200 * recall * precision / max(recall + precision, 1e-9), stray / minutes[kind])
     return out
 
 
@@ -430,6 +444,8 @@ def options() -> argparse.ArgumentParser:
     ap.add_argument("--narrow", type=float, default=0.0, help="the share with nothing above 8 kHz")
     ap.add_argument("--kept-rooms", help="the .frames of pieces kept back as heard through drawn rooms, a folder for each set: to check on beside the clean ones")
     ap.add_argument("--slakh-limit", type=int, default=None, help="take only so many Slakh tracks")
+    ap.add_argument("--without", metavar="FRAMES", help="the .frames of music without drums, and of people talking")
+    ap.add_argument("--without-times", type=int, default=1, help="how many times over it counts")
     ap.add_argument("--made-up-times", type=int, default=1, help="how many times over the made-up pieces count")
     ap.add_argument("--out", required=True, help="where the net goes ({seed} stands for its seed)")
     ap.add_argument("--net", default="128,64", help="the sizes of the hidden layers")
@@ -453,6 +469,8 @@ def lessons(args: argparse.Namespace) -> tuple[tuple[torch.Tensor, torch.Tensor,
         stemgmd(pieces, held, *map(os.path.expanduser, args.stemgmd), args.stemgmd_every)
     if args.stemgmd_band:
         stemgmd(pieces, held, *map(os.path.expanduser, args.stemgmd_band), kind="stemgmd+band")
+    if args.without:
+        without(pieces, held, os.path.expanduser(args.without))
     for kind in sorted(set(pieces.kind)):
         n = [len(f) for f, k in zip(pieces.frames, pieces.kind) if k == kind]
         k = [len(f) for f, k in zip(held.frames, held.kind) if k == kind]
@@ -463,7 +481,7 @@ def lessons(args: argparse.Namespace) -> tuple[tuple[torch.Tensor, torch.Tensor,
         for kind in sorted(set(checked[1].kind)):
             k = [len(f) for f, k in zip(checked[1].frames, checked[1].kind) if k == kind]
             print(f"{kind}: {len(k)} kept back, {sum(k) * PACE / 3600:.1f} hours")
-    laid = pieces.laid_out({"made up": args.made_up_times})
+    laid = pieces.laid_out({"made up": args.made_up_times, NONE: args.without_times})
     print(f"{len(laid[2])} looks; kicks {', snares '.join(str((laid[1][:, c] == YES).sum().item()) for c in range(2))}, hats {(laid[1][:, 2] == YES).sum().item()}", flush=True)
     if not args.heard:
         return laid, checked, None
@@ -549,8 +567,11 @@ def teach(args, seed: int, frames: torch.Tensor, m: torch.Tensor, own: torch.Ten
             theirs = []
             for kind in sorted({k[0] for k in scores}):
                 row = [f"  {kind:8}"]
+                if kind.startswith(NONE):
+                    print("  ".join(row + ["told a minute: " + ", ".join(f"{drum} {scores[(kind, 0.5, c)][3]:.1f}" for c, drum in enumerate(DRUMS))]))
+                    continue
                 for c, drum in enumerate(DRUMS):
-                    r, p, f = scores[(kind, 0.5, c)]
+                    r, p, f, _ = scores[(kind, 0.5, c)]
                     row.append(f"{drum} {r:3.0f}/{p:3.0f} F {f:4.1f}")
                 theirs += [scores[(kind, s, c)][2] for s, c in chosen]
                 best_sure = max((0.4, 0.5, 0.6), key=lambda s: sum(scores[(kind, s, c)][2] for c in range(3)))

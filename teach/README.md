@@ -333,6 +333,37 @@ python teach/aam.py ~/buttercandy-teach/aam/annotations ~/buttercandy-teach/look
    `real_beats` and `scoreboard` say whether the beat still holds, since
    the grid leans on the drums it is told of.
 
+### Through a loudspeaker and a room
+
+Music mostly reaches the app through a loudspeaker, a room and a
+microphone, which take the low end from the kicks and the top from the hats
+and blur what is left. The net in `drums.bin` was never taught that. It can
+be:
+
+- `--rooms` hears a share of the looks through a speaker, a room and a
+  microphone imitated on the looks themselves (`drum_rooms.py`), others in
+  every round, and `--narrow` a share of all looks with nothing above
+  8 kHz. `--kept-rooms` checks every round on pieces heard that way too.
+- `--heard` takes a share of those (`--heard-share`) from the same pieces
+  as the simulator (`src/audio/capture.rs`) played them, each through a
+  room drawn for it: a net taught on imitated rooms alone does some ten
+  points better in those than in the simulator's. `BUTTERCANDY_LIST` names
+  the pieces, each with the rate it was heard at before, so that the marks
+  fit both; the rooms drawn have nothing in common with the conditions the
+  measures hear.
+
+  ```bash
+  BUTTERCANDY_CAPTURE=draw BUTTERCANDY_FROM=~/buttercandy-teach/slakh/slakh2100_flac_redux BUTTERCANDY_LIST=slakh.list BUTTERCANDY_TO=~/buttercandy-teach/frames-heard/slakh cargo test --release --locked write_drum_frames -- --ignored --nocapture
+  ```
+
+In a room the net no longer says to the look when a drum was struck: it
+says a little of several. `BUTTERCANDY_DRUMS=gathered` has the measures take
+its word on the last eight looks together (`Tally` in `src/audio/drums.rs`),
+the kicks' as well, and `BUTTERCANDY_NET_FILE` names the net to hear with.
+`real_drums` with `BUTTERCANDY_CAPTURE=living` (or any other condition) says
+how much of the drums is heard, and `hits_without_drums` what is told of
+them where there are none. The app itself does neither yet.
+
 ## How the hold of the beat is fitted
 
 The beat grid says how likely its count is to be in step with the music
