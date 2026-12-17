@@ -21,10 +21,12 @@
 //!   whether a look came in it or not (what the nets say is new only where
 //!   one did); `hear_note` of each note, where there is a mind.
 //! - Hops and looks go on through silences and pauses, as silence. Music
-//!   is taken to have stopped a second and a half after its last sound, but
-//!   from the next hop on where it is paused or its source sends nothing at
-//!   all; and to play again a tenth of a second after its first sound
-//!   (`music`, as the grid and the chords are told).
+//!   is taken to have stopped a second and a half after its last sound
+//!   (through a microphone, which goes on hearing the room, only where that
+//!   is told, and up to half a second later: hearing.rs), but from the next
+//!   hop on where it is paused or its source sends nothing at all; and to
+//!   play again a tenth of a second after its first sound (`music`, as the
+//!   grid and the chords are told).
 //! - How long it has been silent as the mind hears it (`hushed`) is
 //!   counted only where there is a mind. Without one it stays at `FORGET`,
 //!   as in a long silence.
@@ -39,8 +41,8 @@
 //!   hear it each time, but for what is told only where there is a mind.
 //! - `follow_<part>` is told of each frame of the picture, by the analyzer
 //!   the picture is drawn to alone; its `dt` is a tenth of a second at
-//!   most, however long the frame was. (And of what came in a frame longer
-//!   than a fifth of a second, only the newest fifth is heard.)
+//!   most, however long the frame was. (What sounded in a long frame is
+//!   heard all the same, over the next few where it is much.)
 
 use super::analysis::Analysis;
 
@@ -179,11 +181,18 @@ impl Sense {
 
     /// Music, talk or only the room; and through a microphone, its level
     /// over the room, clipping and the delay (hearing.rs).
-    fn gather_hearing(&mut self, _a: &Analysis) {}
+    fn gather_hearing(&mut self, a: &Analysis) {
+        (self.floor_db, self.over_db) = a.hearing.over_the_room().unwrap_or_default();
+    }
 
     /// Whether the count is holding, and how sure the bar's first beat is
     /// (grid.rs).
-    fn gather_grid(&mut self, _a: &Analysis) {}
+    fn gather_grid(&mut self, a: &Analysis) {
+        if super::grid::HOLD_KNOWN {
+            self.grid[0] = a.grid.hold;
+            self.knows |= Self::HOLD;
+        }
+    }
 
     /// How sure the tempo's level is, and the odds of each (level.rs).
     fn gather_level(&mut self, _a: &Analysis) {}
@@ -216,9 +225,27 @@ impl Sense {
         }
     }
 
-    /// The harmony's tension and pull home, and the key changing (pull.rs,
-    /// harmony.rs).
-    fn gather_pull(&mut self, _a: &Analysis) {}
+    /// The harmony's tension, a chord about to change and how unexpected the
+    /// last one was (pull.rs), how much the chord is to be believed, and the
+    /// key changing (harmony.rs). Nothing before the harmony net has heard
+    /// anything.
+    fn gather_pull(&mut self, a: &Analysis) {
+        let (chords, pull) = (&a.chords, &a.pull);
+        if !chords.answered() {
+            return;
+        }
+        self.chord_belief = chords.belief;
+        (self.pull[0], self.pull[1]) = (pull.tension, pull.next);
+        self.chords_per_bar = pull.per_bar;
+        self.key_change[3] = pull.surprise;
+        // (Long ago, where it has not changed.)
+        self.key_change[0] = chords.key_age.clamp(0.0, 10.0);
+        self.key_change[1] = chords
+            .key_before
+            .map_or(-1.0, |key| key.root as f32 + key.minor as u8 as f32 * 12.0);
+        self.key_change[2] = chords.key_step as f32;
+        self.knows |= Self::BELIEF | Self::TENSION | Self::CHORD_NEXT | Self::SURPRISE | Self::KEY_CHANGE;
+    }
 
     /// Who plays the lead, a pad, chords or an arpeggio, and the shape of
     /// the tune (roles.rs, tune.rs).

@@ -159,6 +159,13 @@ const LASTS: f64 = 20.0;
 /// second or two into a song).
 const HEARD: f64 = 10.0;
 const SINCE: usize = 150;
+/// For how long the count before a song that was told runs on beside the
+/// new one, in seconds; and how near to it the new one must come for the
+/// song to be the same one after all (see `Stood`): in tempo, and in
+/// seconds between their beats.
+const SAME_FOR: f64 = 8.0;
+const SAME_TEMPO: f64 = 0.02;
+const SAME_BEAT: f64 = 0.04;
 /// For how long a tempo gone over to just after beginning again is held
 /// loosely, in seconds.
 const LOOSE: f32 = 3.0;
@@ -474,6 +481,71 @@ const BAR_SURE: f32 = 0.5;
 /// on the bar to count for the grid's own beats (as for its word on the
 /// first beat: `PULSE_AGREES` in analysis.rs).
 const BAR_AGREES: f64 = 0.14;
+/// How firmly the count shown is held (`Grid::hold`): how likely it is to
+/// be in step with the music, which is not how plain the beat is just now
+/// (`Grid::lock`). It is weighed anew at every look. Between two looks a
+/// count in step is `lost` now and then, and one that is not is `found`.
+/// Then each thing the look says of it counts for or against it, in log
+/// odds:
+///
+/// - the word on it of whoever's count it is (the first row is for the
+///   net's, of the count it leads: how sure it is of the beat; the second
+///   for the grid's: how much the comb catches about its beats), in fifths;
+/// - the other one's word on the same beats (its word by how near it has
+///   them, so against them where it has them between these), from well
+///   against to well for, at `FOR`; or, where it goes at no simple
+///   multiple of the tempo, whether it is half sure of itself;
+/// - and what befell it: the comb catches a good deal more elsewhere; the
+///   last few seconds go at another tempo; and, since the last look, the
+///   grid went over to an unrelated tempo, moved its beats, or began again,
+///   or the count went over from the net's to a grid's that is not at one
+///   with it.
+///
+/// (What was fitted says: a beat need not be plain for its count to be
+/// right, so long as the comb catches something about it. Where it catches
+/// next to nothing, or the last seconds go at another tempo, the count is
+/// out of step sooner than not; and where the grid has just moved its
+/// beats, it is likelier right than before.)
+#[derive(Clone, Copy)]
+struct Belief {
+    lost: f32,
+    found: f32,
+    own: [[f32; 5]; 2],
+    other: [[f32; 7]; 2],
+    against: [f32; 6],
+}
+const FOR: [f32; 4] = [-0.25, 0.25, 0.5, 0.75];
+/// As `teach/hold.py` fitted it.
+const BELIEF: Belief = Belief {
+    lost: 0.016725,
+    found: 0.017494,
+    own: [
+        [-0.835, -0.221, 0.191, 0.207, 0.299],
+        [-0.889, -0.026, -0.003, 0.029, 0.050],
+    ],
+    other: [
+        [-0.186, -0.291, -0.293, -0.076, 0.000, -0.336, -0.146],
+        [-0.032, -0.065, -0.051, -0.089, 0.091, -0.148, -0.544],
+    ],
+    against: [-0.044, -0.800, -0.118, 0.922, -0.170, -0.083],
+};
+/// A count is in step from when it is held this firmly, until it is held
+/// less than that (`Grid::in_step`).
+const IN_STEP: f32 = 0.6;
+const OUT_OF_STEP: f32 = 0.3;
+/// Whether the presets are given the hold (`Sense::hold`). Not yet: where
+/// the beat is plain all along it is less sure of the count than it should
+/// be, less than the lock is; and it has not been measured through rooms
+/// and speakers.
+pub const HOLD_KNOWN: bool = false;
+/// Music repeats at twice and at half its tempo too, and as it thickens
+/// and thins one or the other stands out, so the grid goes over from one to
+/// the other. Where it does so while the count is in step, it takes the
+/// bars with it: the beats are the same music's, counted every other one
+/// or with one more between each two, so where a bar began one still
+/// begins. (Before, all that fell on which beat was forgotten there, and
+/// for the next bars whichever beat looked most like the first began one.)
+const CARRIES: bool = true;
 
 /// The pulse net's word on the beat (pulse.bin): how many beats a minute
 /// it takes the music at (0 for no word) and how sure it is of that,
@@ -563,14 +635,16 @@ const LEAP: f64 = 8.0;
 /// The music's time at a moment (the one the picture's clock stands at),
 /// as known from having heard the song through before (survey.rs): the
 /// count of its beats there with the fraction of the one under way, the
-/// seconds a beat takes, how firmly the grid held it, the beats to the
-/// bar, and which beat begins one (a bar begins wherever the count is
-/// `first` plus a multiple of `meter`).
+/// seconds a beat takes, how firmly the grid had hold there and how firmly
+/// the count is held (`Grid::lock`, `Grid::hold`), the beats to the bar,
+/// and which beat begins one (a bar begins wherever the count is `first`
+/// plus a multiple of `meter`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Known {
     pub beats: f64,
     pub period: f32,
     pub lock: f32,
+    pub hold: f32,
     pub meter: usize,
     pub first: usize,
 }
@@ -590,10 +664,36 @@ pub struct Grid {
     /// is no steady beat to find (silence, a rubato piano, a drone), and
     /// above about 0.5 once the beat is plain.
     pub lock: f32,
+    /// How firmly the count shown is held, 0..1: how likely it is to be in
+    /// step with the music still, however plain the beat is just now (see
+    /// `Belief`).
+    pub hold: f32,
 
     /// How firmly the grid itself has hold (which is `lock`, unless the
     /// music's time is known from elsewhere).
     sure: f32,
+    /// How firmly the count is held by what the grid hears (which is
+    /// `hold`, unless the music's time is known from elsewhere), as
+    /// `belief` weighs it; what has happened to the count since the last
+    /// look (gone over to an unrelated tempo, moved, begun again), and
+    /// whether it was the net's then; whether it is in step as shown
+    /// (`in_step`); and for how long, in seconds, the grid has been told of
+    /// the music with too little of it heard for a look.
+    holding: f32,
+    belief: Belief,
+    shaken: [bool; 3],
+    weighed_led: bool,
+    stepping: bool,
+    waiting: f32,
+    /// How many times the bars shown have moved (`bars_moved`); the count
+    /// and the place in the bar last shown, which say whether they have;
+    /// and whether they were only carried to another level since.
+    moves: u32,
+    placed: (i64, i64, i64),
+    carried: bool,
+    /// Whether the bars are carried to twice and half the tempo (`CARRIES`;
+    /// a test may turn it on or off).
+    pub(super) carries: bool,
     /// The music's time as known from having heard the song before, if it
     /// is, and whether it was when last shown; how many beats what is
     /// shown counts ahead of that (or of the grid's own count); and what
@@ -652,6 +752,10 @@ pub struct Grid {
     against: f32,
     quiet: f32,
     after_silence: bool,
+    /// Whether those that hear the music over time are to begin again at
+    /// this look, and whether they have in the silence there is now.
+    hear_anew: bool,
+    begun_in_silence: bool,
     /// Scratch: the autocorrelation of the newest samples alone. For how
     /// long they have gone at another tempo than the clock's, in seconds.
     near: Vec<f32>,
@@ -670,14 +774,28 @@ pub struct Grid {
     /// Whether the grid tells of songs by its own rules (a silence, music
     /// at another tempo): it does unless that is left to the mind.
     own: bool,
-    /// When the last song was told, by the grid's own time.
+    /// When the last song was told, by the grid's own time; and the count
+    /// before it, for as long as that runs on beside the new one.
     told_at: f64,
-    /// How many times the grid has begun again, and when each song was
-    /// told.
+    stood: Option<Stood>,
+    /// How many times the grid has begun again, how many of those were
+    /// after a silence that the pulse net hears afresh after too, and when
+    /// each song was told.
     #[cfg(test)]
     begun: u32,
     #[cfg(test)]
+    silences: u32,
+    #[cfg(test)]
     pub song_log: Vec<f64>,
+    /// Why the grid began again or lost its hold, and when (see `Cause`);
+    /// and what the last look made of the beat (see `Inside::looked`).
+    #[cfg(test)]
+    pub causes: Vec<(f64, Cause)>,
+    #[cfg(test)]
+    looked: [f32; 3],
+    /// What each look said of the count shown (see `Weighed`).
+    #[cfg(test)]
+    pub weighed: Vec<Weighed>,
     /// How loud each band was at each sample; and the firmest the clock's
     /// hold has been lately.
     levels: Vec<[f32; 5]>,
@@ -704,8 +822,11 @@ pub struct Grid {
     clock: f64,
     nudge: f64,
     /// The count as the picture is shown it: a moment on from the last of
-    /// the music that was listened to (see `show`).
+    /// the music that was listened to (see `show`). And how far the picture
+    /// is ahead of the sound being heard, in seconds, where it was not
+    /// heard as it came (`Analysis::update` says).
     shown: f64,
+    pub ahead: f32,
     /// How far off the beats the clock has been found lately, in beats: a
     /// clock that has hold of the music is found where it should be, look
     /// after look.
@@ -812,6 +933,24 @@ impl Grid {
         (self.said, self.said_for) = (said, ago);
     }
 
+    /// Take the pulse net's words on the music just heard as it says them
+    /// on hearing that again, begun again where a song began (`words`, one
+    /// every `apart` seconds, the last of them said `since` seconds ago):
+    /// they take the place of what it had said, wherever that is still
+    /// weighed. Of what came before the first of them it has said nothing.
+    pub fn advise_again(&mut self, words: &[Said], apart: f64, since: f64) {
+        for i in 0..self.filled {
+            // (The word there was at the sample's moment: the last said by
+            // then.)
+            let ago = self.time - self.due + (i + 1) as f64 / RATE - since;
+            let back = (ago / apart - 1e-6).ceil().max(0.0) as usize;
+            let near = words.len().checked_sub(back + 1).map_or(0.0, |at| {
+                words[at].on_beat((back as f64 * apart - ago).max(0.0) as f32, self.period)
+            });
+            self.on_beat[(self.head + SPAN - 1 - i) % SPAN] = near;
+        }
+    }
+
     /// What the net's two words count for (a test may try others).
     fn words() -> (f32, f32) {
         #[cfg(test)]
@@ -864,6 +1003,31 @@ impl Grid {
         Self::tried::<u8>("BUTTERCANDY_LEAD_BARS").is_none_or(|v| v > 0)
     }
 
+    /// Whether the bars are carried to twice and half the tempo (a test may
+    /// say).
+    fn carries() -> bool {
+        Self::tried::<u8>("BUTTERCANDY_CARRY_BARS").map_or(CARRIES, |v| v > 0)
+    }
+
+    /// What the count is weighed by (a test may try other numbers, from a
+    /// file as `teach/hold.py` writes them).
+    fn belief() -> Belief {
+        #[cfg(test)]
+        if let Some(path) = std::env::var_os("BUTTERCANDY_BELIEF") {
+            let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path:?}: {e}"));
+            let mut numbers = text.split_whitespace().map(|n| n.parse().expect("a number"));
+            let mut next = || numbers.next().expect("as many numbers as a Belief has");
+            return Belief {
+                lost: next(),
+                found: next(),
+                own: std::array::from_fn(|_| std::array::from_fn(|_| next())),
+                other: std::array::from_fn(|_| std::array::from_fn(|_| next())),
+                against: std::array::from_fn(|_| next()),
+            };
+        }
+        BELIEF
+    }
+
     /// A value a test is trying in place of a setting (none outside tests).
     fn tried<T: std::str::FromStr>(_name: &str) -> Option<T> {
         #[cfg(test)]
@@ -887,7 +1051,18 @@ impl Grid {
             bars: 0.0,
             beat_of_bar: 0.0,
             lock: 0.0,
+            hold: 0.0,
             sure: 0.0,
+            holding: 0.0,
+            belief: Self::belief(),
+            shaken: [false; 3],
+            weighed_led: true,
+            stepping: false,
+            waiting: 0.0,
+            moves: 0,
+            placed: (0, 0, 4),
+            carried: false,
+            carries: Self::carries(),
             known: None,
             was_known: false,
             shift: 0,
@@ -916,6 +1091,8 @@ impl Grid {
             against: 0.0,
             quiet: 0.0,
             after_silence: false,
+            hear_anew: false,
+            begun_in_silence: false,
             near: vec![0.0; FAR + 1],
             other_for: 0.0,
             songs: 0,
@@ -924,10 +1101,19 @@ impl Grid {
             by_tempo: true,
             own: true,
             told_at: f64::NEG_INFINITY,
+            stood: None,
             #[cfg(test)]
             begun: 0,
             #[cfg(test)]
+            silences: 0,
+            #[cfg(test)]
             song_log: Vec::new(),
+            #[cfg(test)]
+            causes: Vec::new(),
+            #[cfg(test)]
+            looked: [0.0; 3],
+            #[cfg(test)]
+            weighed: Vec::new(),
             levels: vec![[0.0; 5]; SPAN],
             level: [0.0; 5],
             firm: 0.0,
@@ -941,6 +1127,7 @@ impl Grid {
             clock: 0.0,
             nudge: 0.0,
             shown: 0.0,
+            ahead: 0.0,
             wander: 0.25,
             elsewhere: 0.0,
             heavy: [0.0; ROUND],
@@ -1094,9 +1281,23 @@ impl Grid {
         self.level = *level;
         // After a silence, what sounds is heard afresh.
         self.after_silence = false;
+        self.hear_anew = false;
         let hush = !live || level.iter().zip(&self.peaks).all(|(level, peak)| *level <= HUSH * peak);
         if hush {
             self.quiet += dt;
+            // (Those that hear the music over time begin again as soon as
+            // the silence has lasted long enough to let go, while it is
+            // still silent, so that they hear the music come back from its
+            // first sound. Not where whoever plays it has already said
+            // that the same song goes on.)
+            if self.quiet >= LET_GO && !self.begun_in_silence && !self.same {
+                (self.hear_anew, self.begun_in_silence) = (true, true);
+            }
+            // (The count has run on through it, and the music may come back
+            // anywhere in a beat.)
+            if self.quiet >= LET_GO {
+                self.holding = 0.0;
+            }
         } else {
             if self.quiet >= LET_GO {
                 // It is taken for another song, unless whoever plays the
@@ -1114,11 +1315,20 @@ impl Grid {
                 // is in doubt, and what fell on which beat counts for
                 // little beside what is to come.)
                 self.begin_again(0);
+                #[cfg(test)]
+                self.causes.push((self.time, Cause::Silence));
                 self.sure *= 0.5;
                 // (Unless it was a pause whoever plays the music has told
                 // of, the net hears afresh too, and its beat is shown until
                 // the grid has hold again.)
                 self.after_silence = !self.same;
+                // (Where they had no silence to begin again in, a song
+                // being awaited: now.)
+                self.hear_anew = self.after_silence && !self.begun_in_silence;
+                #[cfg(test)]
+                {
+                    self.silences += self.after_silence as u32;
+                }
                 if self.lead.2 && !self.same {
                     self.let_go();
                 }
@@ -1131,6 +1341,7 @@ impl Grid {
             self.same = false;
             self.awaited = false;
             self.quiet = 0.0;
+            self.begun_in_silence = false;
         }
         let (t0, v0, l0) = self.last;
         while self.due <= self.time {
@@ -1192,13 +1403,22 @@ impl Grid {
         if live && self.since >= EVERY && self.filled >= LEAST {
             self.since = 0.0;
             self.look();
+        } else if live && self.filled < LEAST {
+            // (With too little heard to look for the beat, there is only
+            // the net's word on the count.)
+            self.waiting += dt;
+            if self.waiting >= EVERY {
+                self.waiting = 0.0;
+                self.weigh(None, false, false);
+            }
         }
         if !live {
             // Nothing to hold on to: the clock runs on at the last tempo.
             self.sure *= (-dt / 1.2).exp();
         }
 
-        self.show(0.0);
+        self.same_after_all();
+        self.show(self.ahead);
     }
 
     /// Tell the picture where in the music it is: `lead` seconds on from
@@ -1209,11 +1429,11 @@ impl Grid {
         let (count, period, first, meter) = match self.known {
             // (Known where the picture's clock stands, not `lead` behind it.)
             Some(k) => {
-                self.lock = k.lock;
+                (self.lock, self.hold) = (k.lock, k.hold);
                 (k.beats, k.period as f64, k.first, k.meter.max(1))
             }
             None => {
-                self.lock = self.sure;
+                (self.lock, self.hold) = (self.sure, self.holding);
                 // (Until the grid has hold, the net's count; and its bars
                 // from where it began, for which beat begins one the grid
                 // has found of its own count.)
@@ -1264,11 +1484,55 @@ impl Grid {
         let counted = whole as i64 - first as i64;
         let meter = meter as i64;
         let of_bar = counted.rem_euclid(meter);
+        // (They have not where the count was only renumbered, and the beat
+        // that begins a bar with it: the bars go on from where they were.)
+        let (was, place, beats) = self.placed;
+        let went_on = beats == meter && (place + whole as i64 - was - of_bar).rem_euclid(meter) == 0;
+        if !std::mem::take(&mut self.carried) && !went_on {
+            self.moves += 1;
+        }
+        self.placed = (whole as i64, of_bar, meter);
         self.beat = (self.shown - whole) as f32;
         self.beat_of_bar = of_bar as f32;
         self.bar = (of_bar as f32 + self.beat) / meter as f32;
         self.bars = counted.div_euclid(meter) as f32;
         self.tempo = (60.0 / period) as f32;
+        self.stepping = self.hold >= if self.stepping { OUT_OF_STEP } else { IN_STEP };
+    }
+
+    /// Whether the count shown is in step with the music: from when it is
+    /// held firmly (`IN_STEP`) until it is hardly held at all
+    /// (`OUT_OF_STEP`). For what counts beats or bars through a song, and
+    /// would begin again where the count was lost.
+    pub fn in_step(&self) -> bool {
+        self.stepping
+    }
+
+    /// How many times the bars have moved: which beat of the music begins
+    /// one, or how many beats they have. (`first()` is told of the count
+    /// shown, so it changes where that is only renumbered too.)
+    pub fn bars_moved(&self) -> u32 {
+        self.moves
+    }
+
+    /// Whether the bars of the count shown are known: the net has set them,
+    /// or enough beats have been told apart. Until then the beat that
+    /// begins one is whichever looks most like it so far, and may be
+    /// another at the next beat.
+    pub fn bars_known(&self) -> bool {
+        if self.known.is_some() {
+            true
+        } else if !self.held && self.lead.0 <= 1.0 {
+            self.led_bars.set
+        } else {
+            self.claimed || (self.lead_bars && self.clock_bars.set)
+        }
+    }
+
+    /// Some of the music went by unheard (a hitch of the picture's): the
+    /// count did not run on through it, and may be anywhere in a beat.
+    pub fn missed_some(&mut self) {
+        self.holding *= 0.5;
     }
 
     /// A beat has just begun.
@@ -1327,6 +1591,14 @@ impl Grid {
         self.choose_bars();
     }
 
+    /// Count at a new tempo, which has to earn its hold; and the bars
+    /// counted at the old one say nothing about it.
+    fn start_over(&mut self) {
+        self.sure *= 0.5;
+        self.wander = 0.25;
+        self.forget_bars();
+    }
+
     /// Forget what fell on which beat: at a new tempo, the beats it was
     /// learned from are not this music's.
     fn forget_bars(&mut self) {
@@ -1338,6 +1610,32 @@ impl Grid {
         self.other = 0;
         self.tallied = 0;
         self.claimed = false;
+    }
+
+    /// The bars go on at another level of the same beat: the count's beat
+    /// `first` begins one, where the one the clock had as the first of its
+    /// bar stood. They are kept until what sounds now says otherwise: what
+    /// fell on each beat of the bar is told of the beats from there, and
+    /// counts for little beside what is to come (as after a silence).
+    fn carry_bars(&mut self, first: i64) {
+        let meter = self.meter.max(1);
+        let by = (first - self.first as i64).rem_euclid(meter as i64) as usize;
+        for tally in [&mut self.heavy, &mut self.turns, &mut self.advised] {
+            tally.rotate_right(by);
+            for v in tally.iter_mut() {
+                *v *= 0.25;
+            }
+        }
+        let on = |beat: usize| (beat + by) % meter;
+        self.first = on(self.first);
+        self.rival.0 = on(self.rival.0);
+        self.clock_bars = Steady {
+            said: None,
+            first: on(self.clock_bars.first),
+            set: self.clock_bars.set,
+            rival: (0, 0),
+        };
+        self.carried = true;
     }
 
     /// How much each beat of a bar of `meter` beats looks like its first.
@@ -1389,6 +1687,7 @@ impl Grid {
         self.elsewhere = 0.0;
         self.other_for = 0.0;
         self.afresh = true;
+        self.shaken[2] = true;
         #[cfg(test)]
         {
             self.begun += 1;
@@ -1400,6 +1699,26 @@ impl Grid {
     #[cfg(test)]
     pub fn begun(&self) -> u32 {
         self.begun
+    }
+
+    /// What the grid still weighs of the pulse net's word on the beat: how
+    /// near one it had the music at each sample the grid goes by, with how
+    /// many seconds ago that was taken; and the seconds a beat of the
+    /// grid's own count takes, by which the words are aged.
+    #[cfg(test)]
+    pub fn words_weighed(&self) -> (Vec<(f64, f32)>, f64) {
+        let words = (0..self.filled).map(|i| {
+            let ago = self.time - self.due + (i + 1) as f64 / RATE;
+            (ago, self.on_beat[(self.head + SPAN - 1 - i) % SPAN])
+        });
+        (words.collect(), self.period)
+    }
+
+    /// How many times the music has sounded again after a silence that
+    /// what follows is heard afresh after (`after_a_silence`).
+    #[cfg(test)]
+    pub fn silences(&self) -> u32 {
+        self.silences
     }
 
     /// How many songs have begun in the grid's hearing: the first sound
@@ -1424,6 +1743,13 @@ impl Grid {
         self.quiet = self.quiet.max(LET_GO);
         self.same = false;
         self.awaited = true;
+    }
+
+    /// It has been quiet for `ago` seconds already, as it turns out: what
+    /// sounded since was only the room that a microphone stands in
+    /// (hearing.rs).
+    pub fn was_quiet(&mut self, ago: f32) {
+        self.quiet = self.quiet.max(ago);
     }
 
     /// Leave to the mind (mind.rs), which hears a change of song in the
@@ -1478,6 +1804,17 @@ impl Grid {
         self.after_silence
     }
 
+    /// Whether those that hear the music over time (the pulse net) are to
+    /// begin again at this look: as soon as a silence has lasted `LET_GO`,
+    /// while it is still silent, so that they hear what comes after it
+    /// from its first sound; or, where a song was awaited with no such
+    /// silence before it, when it sounds. Not where whoever plays the
+    /// music has said, by then, that the same song goes on. (The app's
+    /// own pause is told only once the music is back.)
+    pub fn hear_anew(&self) -> bool {
+        self.hear_anew
+    }
+
     /// Another song has begun a moment ago, with no silence before it:
     /// so says the mind (mind.rs), which hears a change of song in the
     /// sound itself; or so it said, `waited` seconds ago. It is counted,
@@ -1491,7 +1828,14 @@ impl Grid {
         }
         self.told_song();
         self.begin_again(SINCE + (waited * RATE as f32).round() as usize);
+        #[cfg(test)]
+        self.causes.push((self.time, Cause::Mind));
         self.lead_anew();
+    }
+
+    /// Whether the period `at` is twice or half the clock's.
+    fn octave(&self, at: usize) -> bool {
+        self.lag > 0 && ((at as f32 / self.lag as f32).log2().abs() - 1.0).abs() < SIMPLY
     }
 
     /// Whether the period `at` is a simple multiple of the clock's.
@@ -1500,9 +1844,102 @@ impl Grid {
         SIMPLE.iter().any(|simple| (ratio / simple).log2().abs() < SIMPLY)
     }
 
+    /// The count as it stands just now, where the bars of it are known.
+    pub fn stands(&self) -> Option<Stood> {
+        if self.known.is_some() || !self.bars_known() {
+            return None;
+        }
+        let own = self.held || self.lead.0 > 1.0;
+        let (count, period, first) = if own {
+            (self.clock, self.period, self.first)
+        } else {
+            (self.led, self.led_period, self.led_first)
+        };
+        // (Of the count the net leads, the grid has told no beats apart.)
+        let kept = if own {
+            ([self.heavy, self.turns, self.advised], self.tallied, self.claimed)
+        } else {
+            Default::default()
+        };
+        (period > 0.0).then_some(Stood {
+            at: self.time,
+            count,
+            period,
+            first: first % self.meter,
+            meter: self.meter,
+            tallies: kept.0,
+            tallied: kept.1,
+            claimed: kept.2,
+        })
+    }
+
+    /// Have the count as it stood where a song has just been told (if it
+    /// did) run on beside the new one, to take its bars up again should it
+    /// be the same song after all.
+    pub fn run_on(&mut self, stood: Option<Stood>) {
+        self.stood = stood;
+    }
+
+    /// Whether the count before the song told last runs on beside this one.
+    #[cfg(test)]
+    pub fn runs_on(&self) -> bool {
+        self.stood.is_some()
+    }
+
+    /// Take up the bars of the count before the song told last, where the
+    /// count since has hold and comes to the same beats (see `Stood`).
+    fn same_after_all(&mut self) {
+        let Some(stood) = self.stood else { return };
+        if self.quiet >= LET_GO || self.time - stood.at > SAME_FOR {
+            self.stood = None;
+            return;
+        }
+        let own = self.held || self.lead.0 > 1.0;
+        let (count, period) = if own {
+            (self.clock, self.period)
+        } else {
+            (self.led, self.led_period)
+        };
+        let by = count - stood.count - (self.time - stood.at) / stood.period;
+        let same =
+            (period / stood.period - 1.0).abs() <= SAME_TEMPO && (by - by.round()).abs() * stood.period <= SAME_BEAT;
+        if self.holding < IN_STEP || !same {
+            return;
+        }
+        // (The same beats, but for how they are numbered.)
+        let by = (by.round() as i64).rem_euclid(ROUND as i64) as usize;
+        self.meter = stood.meter;
+        let first = (stood.first + by) % stood.meter;
+        let bars = Steady {
+            said: None,
+            first,
+            set: true,
+            rival: (first, 0),
+        };
+        // (The net has heard a few seconds of the song, and the grid may yet
+        // go to another tempo and back, and forget the bars there: for as
+        // long as the count before runs on, neither moves them.)
+        if !own {
+            (self.led_first, self.led_bars) = (first, bars);
+            return;
+        }
+        (self.first, self.clock_bars) = (first, bars);
+        (self.rival, self.other) = ((first, 0), 0);
+        (self.tallied, self.claimed) = (stood.tallied, stood.claimed);
+        for (tally, mut was) in [&mut self.heavy, &mut self.turns, &mut self.advised]
+            .into_iter()
+            .zip(stood.tallies)
+        {
+            was.rotate_right(by);
+            *tally = was;
+        }
+    }
+
     fn told_song(&mut self) {
         self.songs += 1;
+        self.stood = None;
         self.told_at = self.time;
+        self.holding = 0.0;
         #[cfg(test)]
         self.song_log.push(self.time);
     }
@@ -1646,6 +2083,9 @@ impl Grid {
         let energy = o.iter().sum::<f32>() / n as f32;
         if energy < 1e-4 {
             self.sure *= 0.9;
+            self.weigh(Some(0.0), false, false);
+            #[cfg(test)]
+            self.causes.push((self.time, Cause::Faint));
             return;
         }
 
@@ -1710,6 +2150,7 @@ impl Grid {
         // the clock's do not go at all, this is no longer the music the
         // clock was set by: all that was heard before them is let go, and
         // the tempo is looked for in them alone.
+        let mut another = false;
         if n > RECENT && self.lag > 0 {
             let recent = &o[n - RECENT..];
             for lag in 1..=FAR {
@@ -1737,6 +2178,7 @@ impl Grid {
             // clock's: that is the same music counted another way, or a
             // figure played across its beat.)
             if !self.related(at) && most > PLAINLY * mean && own < ABSENT * most {
+                another = true;
                 self.other_for += EVERY;
                 if self.other_for >= OTHER {
                     if self.by_tempo && self.time - self.told_at >= LASTS && self.another(n) {
@@ -1744,6 +2186,8 @@ impl Grid {
                         self.lead_anew();
                     }
                     self.begin_again(RECENT);
+                    #[cfg(test)]
+                    self.causes.push((self.time, Cause::Tempo));
                     return;
                 }
             } else {
@@ -1790,14 +2234,25 @@ impl Grid {
             }
             break (best, jumped, shortest);
         };
+        // (Over to twice or half of it, the bars are taken along, if the
+        // beats it finds there are the ones it had: see `CARRIES`.)
+        let octave = jumped && self.octave(best);
+        let faster = best < self.lag;
+        let mut takes = octave && self.carries && self.held && self.stepping;
         if jumped {
-            // A tempo more than a few percent from the last is a new one: it
-            // has to earn its hold, and the bars counted at the old one say
-            // nothing about it.
+            // A tempo more than a few percent from the last is a new one.
             if self.lag.abs_diff(best) * 25 > self.lag {
-                self.sure *= 0.5;
-                self.wander = 0.25;
-                self.forget_bars();
+                // (Twice or half the tempo is the same music counted
+                // another way; the first tempo of all is no jump.)
+                #[cfg(test)]
+                if self.lag > 0 {
+                    let why = if octave { Cause::Octave } else { Cause::Jump };
+                    self.causes.push((self.time, why));
+                }
+                self.shaken[0] |= !octave;
+                if !takes {
+                    self.start_over();
+                }
                 if std::mem::take(&mut self.afresh) {
                     self.loose = LOOSE;
                 }
@@ -1929,13 +2384,31 @@ impl Grid {
                 *catch *= (1.0 + self.words.1 * (agreed - usual)).max(0.0);
             }
         }
-        let comb = &self.comb[..offsets];
-        let (mut phi, mut caught) = comb
+        let (mut phi, mut caught) = self.comb[..offsets]
             .iter()
             .copied()
             .enumerate()
             .max_by(|a, b| a.1.total_cmp(&b.1))
             .unwrap_or((0, 0.0));
+        if takes {
+            // The count goes on from the beat it is in, as far into it as
+            // the new tempo has the music there; and its bars from where
+            // the last one began.
+            let beat = self.clock.floor();
+            let place = (beat as i64 - self.first as i64).rem_euclid(self.meter.max(1) as i64) as f64;
+            let into = (place + self.clock.fract()) * if faster { 2.0 } else { 0.5 };
+            let off = (phi as f64 / p - into + 0.5).rem_euclid(1.0) - 0.5;
+            // (Unless the comb has the beats elsewhere, as where every
+            // other beat is counted and the old bars began between them.)
+            takes = off.abs() <= 0.2;
+            if takes {
+                self.clock = beat + into.fract();
+                self.carry_bars((self.clock - into).round() as i64);
+            } else {
+                self.start_over();
+            }
+        }
+        let comb = &self.comb[..offsets];
         // A clock that has hold of the music keeps to the beats it has:
         // where the comb catches the most within a fifth of a beat of
         // them. Music plays off the beat as well as on it, and now and
@@ -1946,6 +2419,13 @@ impl Grid {
             let d = (i as f64 - here).rem_euclid(offsets as f64);
             d.min(offsets as f64 - d)
         };
+        // (What it catches about the clock's beats, for how firmly the
+        // count is held.)
+        let about = (0..offsets)
+            .filter(|&i| apart(i) <= 0.2 * p)
+            .map(|i| comb[i])
+            .fold(0.0, f32::max);
+        let elsewhere = caught > 1.3 * about;
         if self.sure >= 0.3 && !jumped && apart(phi) > 0.2 * p {
             let near = (0..offsets)
                 .filter(|&i| apart(i) <= 0.2 * p)
@@ -1960,6 +2440,9 @@ impl Grid {
                 (phi, caught) = (near, comb[near]);
             } else {
                 self.elsewhere = 0.0;
+                self.shaken[1] = true;
+                #[cfg(test)]
+                self.causes.push((self.time, Cause::Moved));
             }
         } else {
             self.elsewhere = (self.elsewhere - EVERY).max(0.0);
@@ -2046,7 +2529,15 @@ impl Grid {
             |peak: f32, mean: f32, from: f32, to: f32| ((peak / mean.max(1e-9) - from) / (to - from)).clamp(0.0, 1.0);
         self.wander += (off.abs() as f32 - self.wander) * (1.0 - (-EVERY / 1.0).exp());
         let steady = 1.0 - ((self.wander - 0.03) / 0.09).clamp(0.0, 1.0);
-        let sure = (standout(stood, mean_salience, 1.3, 2.8) * standout(caught, mean_catch, 1.2, 2.2)).sqrt() * steady;
+        let (stands, catches) = (
+            standout(stood, mean_salience, 1.3, 2.8),
+            standout(caught, mean_catch, 1.2, 2.2),
+        );
+        #[cfg(test)]
+        {
+            self.looked = [stands, catches, steady];
+        }
+        let sure = (stands * catches).sqrt() * steady;
         self.sure += (sure - self.sure) * (1.0 - (-EVERY / 0.8).exp());
         // A clock that has no hold yet is moved most of the way at once; one
         // that has, a little at a time, so one odd beat does not throw it.
@@ -2056,6 +2547,75 @@ impl Grid {
         if self.sure >= self.lead.1 {
             self.held = true;
         }
+        let comb = (stands * standout(about, mean_catch, 1.2, 2.2)).sqrt() * steady;
+        self.weigh(Some(comb), elsewhere, another);
+    }
+
+    /// Weigh the count shown by what a look says of it (see `Belief`): the
+    /// comb's word on the grid's own beats, 0..1 (none where too little has
+    /// been heard to say); and whether it catches more elsewhere, and the
+    /// last few seconds go at another tempo.
+    fn weigh(&mut self, comb: Option<f32>, elsewhere: bool, another: bool) {
+        let led = !self.held && self.lead.0 <= 1.0;
+        let (nets, own) = ((self.led, self.led_period), (self.clock, self.period));
+        let at_one = || ahead(nets, own).is_some_and(|(off, _)| off.abs() <= 0.2);
+        let handed = std::mem::replace(&mut self.weighed_led, led) && !led && !at_one();
+        let [jump, moved, begun] = std::mem::take(&mut self.shaken);
+        // (Its word on the beat is `LATE` behind the music, as the clock
+        // is.)
+        let said = self.said;
+        let beat = said.beat as f64 + (self.said_for - LATE) as f64 / said.period();
+        let (word, other, off) = if led {
+            (Some(said.beat_sure), comb, ahead(own, nets))
+        } else {
+            (comb, Some(said.beat_sure), ahead((beat, said.period()), own))
+        };
+        let word = word.map(|word| ((word * 5.0) as usize).min(4));
+        let other = other.map(|word| match off {
+            Some((off, _)) => {
+                let there = word * (std::f64::consts::TAU * off).cos() as f32;
+                FOR.iter().filter(|&&at| there >= at).count()
+            }
+            None => 5 + (word >= 0.5) as usize,
+        });
+        let (belief, whose, was) = (&self.belief, !led as usize, self.holding);
+        // (What befell the grid's own beats says nothing of the net's; and
+        // what befell the count, nothing where none was held.)
+        let held = was > 0.0;
+        let against = if led {
+            [false, false, false, false, begun && held, false]
+        } else {
+            [
+                elsewhere,
+                another,
+                jump && held,
+                moved && held,
+                begun && held,
+                handed && held,
+            ]
+        };
+        let says = word.map_or(0.0, |k| belief.own[whose][k])
+            + other.map_or(0.0, |k| belief.other[whose][k])
+            + belief
+                .against
+                .iter()
+                .zip(against)
+                .filter(|(_, is)| *is)
+                .map(|(w, _)| w)
+                .sum::<f32>();
+        let before = was + belief.found * (1.0 - was) - belief.lost * was;
+        let odds = before / (1.0 - before) * says.exp();
+        self.holding = odds / (1.0 + odds);
+        #[cfg(test)]
+        self.weighed.push(Weighed {
+            time: self.time,
+            led,
+            word,
+            other,
+            against,
+            none: !held,
+            hold: self.holding,
+        });
     }
 
     /// A song told with no silence before it (by the mind, or by its tempo
@@ -2105,6 +2665,29 @@ impl Grid {
         let bar = said.bar_place as f64 + (self.said_for - LATE) as f64 / (period * meter as f64);
         Some(((bar * meter as f64).round() as i64).rem_euclid(meter))
     }
+}
+
+/// How far one count is ahead of another, within half a beat either way
+/// of the faster of the two, each told by where it is and the seconds a
+/// beat of it takes; and whether they go at one tempo. (None where one
+/// goes neither at the other's tempo nor at twice or half of it, or does
+/// not go at all.)
+fn ahead(one: (f64, f64), other: (f64, f64)) -> Option<(f64, bool)> {
+    if one.1 <= 0.0 || other.1 <= 0.0 || !one.1.is_finite() || !other.1.is_finite() {
+        return None;
+    }
+    let slower = (one.1 / other.1).log2();
+    let at = |octaves: f64| (slower - octaves).abs() < NEAR as f64;
+    let by = if at(0.0) {
+        one.0 - other.0
+    } else if at(1.0) {
+        2.0 * one.0 - other.0
+    } else if at(-1.0) {
+        one.0 - 2.0 * other.0
+    } else {
+        return None;
+    };
+    Some(((by + 0.5).rem_euclid(1.0) - 0.5, at(0.0)))
 }
 
 impl Default for Grid {
@@ -2161,9 +2744,644 @@ impl Steady {
     }
 }
 
+/// The count as it stood where another song was told (`Grid::stands`). The
+/// mind now and then takes a turn in a song for another song: then the
+/// count found afresh comes to the same beats at the same tempo, but would
+/// have the bars to find again, from a few seconds of music. So the count
+/// before runs on beside it for a while (`Grid::run_on`), and where the two
+/// come to the same, it was the same song after all, and its bars stay.
+#[derive(Clone, Copy)]
+pub struct Stood {
+    /// When that was, by the grid's own time.
+    at: f64,
+    /// The count there, the seconds a beat took by it, which beat began its
+    /// bars, and the beats to one.
+    count: f64,
+    period: f64,
+    first: usize,
+    meter: usize,
+    /// What the grid had made of its beats, if the count was its own: what
+    /// fell on each (as `heavy`, `turns` and `advised` have it), how many
+    /// there were, and whether one had a claim to the first place.
+    tallies: [[f32; ROUND]; 3],
+    tallied: u32,
+    claimed: bool,
+}
+
 impl super::analysis::Analysis {
     /// The grid's word on a frame of the picture, `dt` seconds long, once
     /// it has been shown (`Analysis::follow`), with what is `known` of a
     /// file heard through before.
     pub(super) fn follow_grid(&mut self, _known: &Option<super::survey::Known>, _dt: f32) {}
+}
+
+/// Why the grid began again, or its hold fell at once (kept in
+/// `Grid::causes` with when, for the tests that ask why a reader let go).
+/// Where none of these comes shortly before a fall, the beat merely grew
+/// less plain.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cause {
+    /// The first sound after a silence of `LET_GO` or more.
+    Silence,
+    /// Another song, on the mind's word (`another_song`).
+    Mind,
+    /// The newest few seconds went at another tempo (whether or not a
+    /// song was told of: see `song_log`).
+    Tempo,
+    /// A jump to a tempo more than a few percent away, and not twice or
+    /// half the last.
+    Jump,
+    /// A jump to twice or half the last tempo.
+    Octave,
+    /// The beats were found elsewhere for long enough that the clock went
+    /// there.
+    Moved,
+    /// A look found no new sound to speak of.
+    Faint,
+}
+
+/// What a look said of the count shown: what the belief that it is in step
+/// is fitted on (`teach/hold.py`).
+#[cfg(test)]
+#[derive(Clone, Copy, Debug)]
+pub struct Weighed {
+    pub time: f64,
+    /// Whose count it is: the one the net leads, or the grid's own.
+    pub led: bool,
+    /// Which of `Belief`'s numbers each word counts for (none where there
+    /// is no word), and which of those against it.
+    pub word: Option<usize>,
+    pub other: Option<usize>,
+    pub against: [bool; 6],
+    /// Whether it was not held at all before (the music begins, or comes
+    /// back, or another song was told of); and how firmly it is held now.
+    pub none: bool,
+    pub hold: f32,
+}
+
+/// What a test may read of how the grid stands within.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Inside {
+    /// Whether the grid has hold (its own count is shown); whether the net
+    /// has set the bars of the count it leads; whether the grid has claimed
+    /// bars of its own; and whether the count shown has begun at all.
+    pub held: bool,
+    pub led_set: bool,
+    pub claimed: bool,
+    pub counting: bool,
+    /// The seconds a beat takes by the net's count (0 before it has said).
+    pub led_period: f64,
+    /// What the last look made of the beat, each 0..1: how far the tempo
+    /// stood out, how much more the comb caught at the beats than
+    /// elsewhere, and how steadily the beats fell where the clock had them.
+    /// The lock it aims at is `sqrt(stands * catches) * steady`.
+    pub looked: [f32; 3],
+    /// Whether the count is in step (`Grid::in_step`), and whether its bars
+    /// are known (`Grid::bars_known`).
+    pub in_step: bool,
+    pub bars_known: bool,
+    /// How many times the bars shown have moved (`Grid::bars_moved`).
+    pub moves: u32,
+    /// The beat period the drums have settled the level at, in seconds (0
+    /// for none).
+    pub settled: f64,
+}
+
+#[cfg(test)]
+impl Grid {
+    /// Whether the count shown is the pulse net's (it leads until the grid
+    /// has hold of the music).
+    pub fn led(&self) -> bool {
+        !self.held && self.lead.0 <= 1.0
+    }
+
+    pub fn inside(&self) -> Inside {
+        Inside {
+            held: self.held,
+            led_set: self.led_bars.set,
+            claimed: self.claimed,
+            counting: !self.led() || self.led_period > 0.0,
+            led_period: self.led_period,
+            looked: self.looked,
+            in_step: self.stepping,
+            bars_known: self.bars_known(),
+            moves: self.moves,
+            settled: self.settled as f64 / RATE,
+        }
+    }
+}
+
+#[cfg(test)]
+mod counts {
+    use super::*;
+
+    /// How far one count is ahead of another, at the faster's beats.
+    #[test]
+    fn are_held_against_each_other_at_the_faster_ones_tempo() {
+        let near = |a: Option<(f64, bool)>, off: f64, same: bool| {
+            a.is_some_and(|(is, at_one)| (is - off).abs() < 1e-9 && at_one == same)
+        };
+        // At one tempo: by the beat, whichever beat it is.
+        assert!(near(ahead((7.1, 0.5), (3.0, 0.5)), 0.1, true));
+        assert!(near(ahead((2.9, 0.5), (3.0, 0.5)), -0.1, true));
+        // One at half the other's tempo: its beats are every other one.
+        assert!(near(ahead((4.0, 1.0), (8.1, 0.5)), -0.1, false));
+        assert!(near(ahead((4.5, 1.0), (9.0, 0.5)), 0.0, false));
+        assert!(near(ahead((9.1, 0.5), (4.5, 1.0)), 0.1, false));
+        // Tempos that are neither, and a count that does not go.
+        assert_eq!(ahead((1.0, 0.5), (1.0, 0.75)), None);
+        assert_eq!(ahead((1.0, 0.5), (1.0, 0.0)), None);
+    }
+}
+
+/// Music made up for the grid alone, in the tests below.
+#[cfg(test)]
+mod made_up {
+    use super::*;
+
+    pub const SECOND: usize = 200;
+
+    /// How much new sound there is at a hop, where `starts` says how hard
+    /// something is struck at each: it sounds for four.
+    pub fn struck(hop: usize, starts: impl Fn(usize) -> f32) -> f32 {
+        [1.0, 0.8, 0.5, 0.2]
+            .iter()
+            .enumerate()
+            .filter(|&(ago, _)| hop >= ago)
+            .map(|(ago, left)| left * starts(hop - ago))
+            .fold(0.0, f32::max)
+    }
+
+    /// A hop of it, with the pulse net's word: the tempo and how sure of
+    /// it, and the hop it has its beats from and how sure of those.
+    pub fn play(grid: &mut Grid, hop: usize, starts: impl Fn(usize) -> f32, tempo: (f32, f32), beats: (usize, f32)) {
+        let beat = SECOND as f32 * 60.0 / tempo.0;
+        let said = Said {
+            tempo: tempo.0,
+            tempo_sure: tempo.1,
+            beat: ((hop - beats.0) as f32 / beat).fract(),
+            beat_sure: beats.1,
+            ..Said::default()
+        };
+        grid.advise_beat(said, 0.0);
+        let new = [struck(hop, starts); 5];
+        grid.update(&new, &[0.5; 5], &[0.0; 12], [0.0; 2], true, 1.0 / SECOND as f32);
+    }
+}
+
+#[cfg(test)]
+mod levels {
+    use super::made_up::{SECOND, play};
+    use super::*;
+
+    /// What the grid made of a beat a second for half a minute, hardest on
+    /// every fourth, and then two a second, all alike: when it went over to
+    /// twice the tempo (seconds after the music did), how many times its
+    /// bars have moved since the music had gone on for 20 s, and how far
+    /// into a bar it has the music at the end, where one that begins where
+    /// the old ones did begins.
+    fn doubled(carries: bool) -> (f64, u32, f32) {
+        let mut grid = Grid::new();
+        grid.carries = carries;
+        let starts = |hop: usize| match hop {
+            _ if hop < 30 * SECOND && hop.is_multiple_of(4 * SECOND) => 1.0,
+            _ if hop.is_multiple_of(SECOND) => 0.5,
+            _ if hop >= 30 * SECOND && hop.is_multiple_of(SECOND / 2) => 0.5,
+            _ => 0.0,
+        };
+        let mut moved = 0;
+        for hop in 0..64 * SECOND + 1 {
+            let tempo = if hop >= 30 * SECOND { 120.0 } else { 60.0 };
+            play(&mut grid, hop, starts, (tempo, 0.2), (0, 0.9));
+            if hop == 20 * SECOND {
+                moved = grid.bars_moved();
+            }
+        }
+        let octave = |c: &&(f64, Cause)| c.1 == Cause::Octave && c.0 > 30.0;
+        let went = grid.causes.iter().find(octave);
+        (
+            went.map_or(f64::INFINITY, |c| c.0 - 30.0),
+            grid.bars_moved() - moved,
+            grid.bar,
+        )
+    }
+
+    #[test]
+    fn the_bars_are_carried_to_twice_the_tempo() {
+        let (went, moved, at) = doubled(true);
+        assert!(went < 8.0, "after {went} s");
+        assert_eq!(moved, 0, "the bars moved");
+        assert!(at.min(1.0 - at) < 0.06, "a bar begins elsewhere: {at}");
+        // Where they are not, nothing says which beat begins one.
+        let (_, moved, _) = doubled(false);
+        assert!(moved > 0, "the bars stood though they were not carried");
+    }
+}
+
+#[cfg(test)]
+mod holds {
+    use super::made_up::{SECOND, play};
+    use super::*;
+
+    /// Where the Duel takes the beat for lost today (duel.rs).
+    const DUELS: f32 = 0.6;
+
+    /// Beats at 120 a minute for 20 s, a harder one every fourth; then, for
+    /// 20 s more, what `then` strikes at each hop, with the beats `late`
+    /// hops later than the old ones were. The pulse net has them where they
+    /// are all the while. The least the lock and the hold were in those
+    /// last 20 s, and how long the count was out of step, in seconds.
+    fn after_a_plain_beat(then: impl Fn(usize) -> f32, late: usize) -> (Grid, f32, f32, f32) {
+        let mut grid = Grid::new();
+        let starts = |hop: usize| match hop {
+            _ if hop >= 20 * SECOND => then(hop),
+            _ if hop.is_multiple_of(2 * SECOND) => 1.0,
+            _ if hop.is_multiple_of(SECOND / 2) => 0.6,
+            _ => 0.0,
+        };
+        let (mut lock, mut hold, mut out) = (1.0f32, 1.0f32, 0);
+        for hop in 0..40 * SECOND {
+            let from = if hop < 20 * SECOND { 0 } else { late };
+            play(&mut grid, hop, starts, (120.0, 0.8), (from, 0.9));
+            if hop == 20 * SECOND {
+                assert!(grid.in_step() && grid.lock > 0.9, "{} {}", grid.hold, grid.lock);
+            } else if hop > 20 * SECOND {
+                (lock, hold) = (lock.min(grid.lock), hold.min(grid.hold));
+                out += !grid.in_step() as usize;
+            }
+        }
+        (grid, lock, hold, out as f32 / SECOND as f32)
+    }
+
+    /// Anything from 0 to 1, for a hop.
+    fn noise(hop: usize) -> f32 {
+        let x = (hop as u32).wrapping_mul(747_796_405).wrapping_add(2_891_336_453);
+        let x = ((x >> ((x >> 28) + 4)) ^ x).wrapping_mul(277_803_737);
+        ((x >> 22) ^ x) as f32 / u32::MAX as f32
+    }
+
+    #[test]
+    fn a_count_whose_beat_is_no_longer_plain() {
+        // The beats go on, under a wash of sound nearly as loud.
+        let washed = |hop: usize| match hop {
+            _ if hop.is_multiple_of(SECOND / 2) => 0.6,
+            _ if hop.is_multiple_of(2) => 0.5 * noise(hop),
+            _ => 0.0,
+        };
+        let (mut grid, lock, hold, out) = after_a_plain_beat(washed, 0);
+        assert!(lock < DUELS, "the beat was plain all along: {lock}");
+        assert!(out == 0.0 && hold > IN_STEP, "let go of for {out} s, held at {hold}");
+        // Some of the music missed: half as likely to be in step.
+        let held = grid.holding;
+        grid.missed_some();
+        assert!((grid.holding - 0.5 * held).abs() < 1e-6);
+        // A silence, and nothing is held.
+        for _ in 0..2 * SECOND {
+            grid.update(&[0.0; 5], &[0.0; 5], &[0.0; 12], [0.0; 2], false, 1.0 / SECOND as f32);
+        }
+        assert!(grid.hold == 0.0 && !grid.in_step(), "{}", grid.hold);
+    }
+
+    #[test]
+    fn no_count_that_the_beats_have_moved_from() {
+        // The same beats, but a quarter of one later.
+        let late = SECOND / 8;
+        let later = |hop: usize| if hop % (SECOND / 2) == late { 0.6 } else { 0.0 };
+        let (grid, _, hold, out) = after_a_plain_beat(later, late);
+        assert!(hold < OUT_OF_STEP && out > 0.0, "held at {hold}");
+        // And held again, once it has moved to them.
+        assert!(grid.in_step() && out < 8.0, "not found again in {out} s: {}", grid.hold);
+    }
+}
+
+#[cfg(test)]
+mod same_song {
+    use super::made_up::{SECOND, struck};
+    use super::*;
+
+    const TOLD: usize = 20 * SECOND;
+
+    /// How the music goes on from where a song was told: how many hops a
+    /// beat takes, and how many later they fall than the old ones would;
+    /// whether the grid comes to have hold of it; and whether it goes to
+    /// another tempo and back, as it may when it looks for the beat anew,
+    /// and forgets the bars there.
+    #[derive(Clone, Copy)]
+    struct On {
+        beat: usize,
+        late: usize,
+        holds: bool,
+        forgets: bool,
+    }
+
+    /// How many beats of the music there have been at a hop.
+    fn beats(on: On, hop: usize) -> f64 {
+        let old = (SECOND / 2) as f64;
+        if hop < TOLD {
+            hop as f64 / old
+        } else {
+            TOLD as f64 / old + (hop as f64 - (TOLD + on.late) as f64) / on.beat as f64
+        }
+    }
+
+    /// A hop of it: up to the tell, the first of every four beats is struck
+    /// hardest, and from there all alike. The net is sure of the bars, and
+    /// from the tell on has them begin a beat later than they did.
+    fn play(grid: &mut Grid, on: On, hop: usize) {
+        let starts = |hop: usize| {
+            let at = beats(on, hop);
+            if at.fract() != 0.0 {
+                0.0
+            } else if hop < TOLD && at % 4.0 == 0.0 {
+                1.0
+            } else {
+                0.6
+            }
+        };
+        let (at, off) = (beats(on, hop), if hop < TOLD { 0.0 } else { 3.0 });
+        let said = Said {
+            tempo: if hop < TOLD {
+                120.0
+            } else {
+                (60 * SECOND) as f32 / on.beat as f32
+            },
+            tempo_sure: 0.8,
+            beat: at.fract() as f32,
+            beat_sure: 0.9,
+            bar: 0.0,
+            bar_place: ((at + off) / 4.0).fract() as f32,
+            bar_sure: 0.9,
+        };
+        grid.advise_beat(said, 0.0);
+        let new = [struck(hop, starts); 5];
+        grid.update(&new, &[0.5; 5], &[0.0; 12], [0.0; 2], true, 1.0 / SECOND as f32);
+    }
+
+    /// Of the beats from where the count is held firmly again to eight
+    /// seconds after the tell, how many are shown at the place in the bar
+    /// that the old count has for them, how many at the net's, and how many
+    /// there are.
+    fn places(on: On, runs_on: bool) -> [usize; 3] {
+        let mut grid = Grid::new();
+        for hop in 0..TOLD {
+            play(&mut grid, on, hop);
+        }
+        assert!(grid.held && grid.claimed && grid.bars_known());
+        let stood = grid.stands();
+        grid.another_song(0.0);
+        grid.run_on(stood.filter(|_| runs_on));
+        if !on.holds {
+            grid.lead.1 = 2.0;
+        }
+        let (mut out, mut holds) = ([0; 3], false);
+        for hop in TOLD..TOLD + 8 * SECOND {
+            // (Once as it first looks for the beat, and once when it has
+            // found it.)
+            if on.forgets && (hop == TOLD + SECOND || hop == TOLD + 4 * SECOND) {
+                grid.start_over();
+            }
+            play(&mut grid, on, hop);
+            let at = beats(on, hop);
+            holds |= grid.holding >= IN_STEP;
+            if holds && at.fract() == 0.5 {
+                let (place, old) = (grid.beat_of_bar as usize, at as usize % 4);
+                out[0] += (place == old) as usize;
+                out[1] += (place == (old + 3) % 4) as usize;
+                out[2] += 1;
+            }
+        }
+        assert_eq!(grid.held, on.holds);
+        out
+    }
+
+    #[test]
+    fn its_bars_stay() {
+        // While the net leads, and where the grid has hold again but had
+        // forgotten what it knew of the bars.
+        for (holds, forgets) in [(false, false), (true, true)] {
+            let on = On {
+                beat: SECOND / 2,
+                late: 0,
+                holds,
+                forgets,
+            };
+            let [old, _, all] = places(on, true);
+            assert!(old == all && all >= 8, "{old} of {all}, the grid has hold: {holds}");
+            // (Without the count before, they are where the net has them.)
+            let [old, nets, all] = places(on, false);
+            assert!(
+                old <= 2 && nets >= 8,
+                "{old} and {nets} of {all}, the grid has hold: {holds}"
+            );
+        }
+    }
+
+    #[test]
+    fn another_songs_bars_are_its_own() {
+        // A little faster; or at the same tempo, but a tenth of a beat late.
+        for (beat, late) in [(96, 0), (100, 12)] {
+            let on = On {
+                beat,
+                late,
+                holds: false,
+                forgets: false,
+            };
+            for runs_on in [true, false] {
+                let [_, nets, all] = places(on, runs_on);
+                assert!(
+                    nets == all && all > 8,
+                    "{nets} of {all}, {beat} hops a beat, {late} late"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_count_before_runs_on_for_a_while() {
+        let on = On {
+            beat: 96,
+            late: 0,
+            holds: true,
+            forgets: false,
+        };
+        let mut grid = Grid::new();
+        assert!(grid.stands().is_none(), "there are no bars yet");
+        for hop in 0..TOLD {
+            play(&mut grid, on, hop);
+        }
+        let stood = grid.stands();
+        let silence = |grid: &mut Grid, hops: usize| {
+            for _ in 0..hops {
+                grid.update(&[0.0; 5], &[0.0; 5], &[0.0; 12], [0.0; 2], false, 1.0 / SECOND as f32);
+            }
+        };
+        // To the first second of silence, or for eight seconds; or to the
+        // next song told.
+        grid.another_song(0.0);
+        grid.run_on(stood);
+        silence(&mut grid, SECOND - 2);
+        assert!(grid.runs_on());
+        silence(&mut grid, 4);
+        assert!(!grid.runs_on());
+        grid.run_on(stood);
+        grid.told_song();
+        assert!(!grid.runs_on());
+        let mut grid = Grid::new();
+        for hop in 0..TOLD {
+            play(&mut grid, on, hop);
+        }
+        let stood = grid.stands();
+        grid.another_song(0.0);
+        grid.run_on(stood);
+        for hop in TOLD..TOLD + 8 * SECOND - 2 {
+            play(&mut grid, on, hop);
+        }
+        assert!(grid.runs_on());
+        for hop in TOLD + 8 * SECOND - 2..TOLD + 8 * SECOND + 4 {
+            play(&mut grid, on, hop);
+        }
+        assert!(!grid.runs_on());
+    }
+}
+
+#[cfg(test)]
+mod afresh {
+    use super::*;
+
+    /// What the grid is played, in turn.
+    enum Step {
+        Sound(f64),
+        Silence(f64),
+        Another,
+        Same,
+    }
+
+    /// The moments (seconds in) at which the grid says to begin again.
+    fn begun(steps: &[Step]) -> Vec<f64> {
+        const DT: f64 = 0.005;
+        let mut grid = Grid::new();
+        let (mut t, mut at) = (0.0, Vec::new());
+        for step in steps {
+            let (sound, seconds) = match *step {
+                Step::Sound(s) => (true, s),
+                Step::Silence(s) => (false, s),
+                Step::Another => {
+                    grid.expect_another();
+                    continue;
+                }
+                Step::Same => {
+                    grid.expect_same();
+                    continue;
+                }
+            };
+            let mut hop = Told::of(&[0.0; Told::NUMBERS]);
+            (hop.kick, hop.snare, hop.hat, hop.note, hop.chord) = (None, None, None, None, None);
+            hop.live = sound;
+            hop.level = [if sound { 0.1 } else { 0.0 }; 5];
+            for _ in 0..(seconds / DT).round() as usize {
+                grid.tell(&hop, DT as f32);
+                t += DT;
+                if grid.hear_anew() {
+                    at.push(t);
+                }
+            }
+        }
+        at
+    }
+
+    #[test]
+    fn while_it_is_still_silent() {
+        use Step::*;
+        let near = |at: &[f64], t: f64| at.len() == 1 && (at[0] - t).abs() < 0.011;
+        // Once a silence has lasted `LET_GO`, and not again when the music
+        // is back.
+        let at = begun(&[Sound(3.0), Silence(3.0), Sound(2.0)]);
+        assert!(near(&at, 3.0 + LET_GO as f64), "{at:?}");
+        // As the music begins, after the silence the app starts in.
+        let at = begun(&[Silence(2.0), Sound(2.0)]);
+        assert!(near(&at, LET_GO as f64), "{at:?}");
+        // A song awaited with no silence before it: when it sounds.
+        let at = begun(&[Sound(3.0), Another, Sound(2.0)]);
+        assert!(near(&at, 3.005), "{at:?}");
+        // The same song going on, said before the silence was long: never.
+        assert_eq!(
+            begun(&[Sound(3.0), Silence(0.5), Same, Silence(2.0), Sound(1.0)]),
+            Vec::<f64>::new()
+        );
+        // A pause told only when the music is back: in the silence, as for
+        // any other.
+        let at = begun(&[Sound(3.0), Silence(2.0), Same, Sound(1.0)]);
+        assert!(near(&at, 3.0 + LET_GO as f64), "{at:?}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What the net says as the music plays, and what it says of the same
+    /// music on hearing it again, stand in the same places: a grid told the
+    /// second holds what one told it at the time would.
+    #[test]
+    fn what_the_net_says_on_hearing_again_takes_its_words_places() {
+        const HOP: f64 = 0.005;
+        const APART: f64 = 0.05;
+        // (Two words on the same music: of the song before, at 100 beats a
+        // minute, and of the one that began two thirds of a second ago, at
+        // 141 and off the other's beat.)
+        let word = |t: f64, bpm: f64, off: f64, sure: f32| Said {
+            tempo: bpm as f32,
+            tempo_sure: 0.5,
+            beat: (t * bpm / 60.0 + off).rem_euclid(1.0) as f32,
+            beat_sure: sure,
+            ..Said::default()
+        };
+        let began = 11.35;
+        let play = |hops: usize, said_at: &dyn Fn(f64) -> Said| {
+            let (mut grid, mut said, mut said_for) = (Grid::new(), Said::default(), 0.0f32);
+            for hop in 1..=hops {
+                grid.advise_beat(said, said_for);
+                said_for += HOP as f32;
+                grid.update(&[0.0; 5], &[0.1; 5], &[0.0; 12], [0.0; 2], true, HOP as f32);
+                if hop % 10 == 0 {
+                    (said, said_for) = (said_at(hop as f64 * HOP), 0.0);
+                }
+            }
+            grid
+        };
+        let old = |t: f64| word(t, 100.0, 0.3, 0.8);
+        let new = |t: f64| word(t, 141.0, 0.0, 0.9);
+        let words: Vec<Said> = (1..=240)
+            .map(|look| look as f64 * APART)
+            .filter(|&t| t > began)
+            .map(new)
+            .collect();
+        // (Told them as the last is said, and seven hops after.)
+        for late in [0, 7] {
+            let hops = (12.0 / HOP).round() as usize + late;
+            let then = play(hops, &|t| if t > began { new(t) } else { Said::default() });
+            let mut now = play(hops, &old);
+            now.another_song(0.0);
+            assert_eq!(now.filled, SINCE);
+            now.advise_again(&words, APART, late as f64 * HOP);
+            let held = |grid: &Grid, back: usize| grid.on_beat[(grid.head + SPAN - 1 - back) % SPAN];
+            let mut on = 0;
+            for back in 0..SINCE {
+                // (At the time, a word is taken a hop after it is said: so
+                // much later does it stand there.)
+                let (want, got) = (held(&then, back), held(&now, back));
+                assert!(
+                    (want - got).abs() < 0.1,
+                    "{late} hops late, {back} samples back: {got}, not {want}"
+                );
+                on += (got > 0.5) as usize;
+            }
+            // (The beats since the song began are there, and nothing
+            // before it.)
+            assert!((10..40).contains(&on), "{on} samples near a beat");
+            assert!((70 + late / 2..SINCE).all(|back| held(&now, back) == 0.0));
+        }
+    }
 }

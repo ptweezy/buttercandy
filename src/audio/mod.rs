@@ -3,6 +3,7 @@
 //! for the analyzer. A file or the demo, played here, is also heard a few
 //! seconds before it sounds, and scored (ahead.rs).
 
+mod again;
 pub mod ahead;
 pub mod analysis;
 pub mod arc;
@@ -12,6 +13,8 @@ pub mod band;
 pub mod capture;
 #[cfg(test)]
 mod changes;
+#[cfg(test)]
+mod cues;
 pub mod demo;
 pub mod drums;
 pub mod ear;
@@ -24,6 +27,8 @@ pub mod hearing;
 mod id3;
 #[cfg(test)]
 pub mod judge;
+mod key;
+mod key_tables;
 #[cfg(test)]
 mod kit;
 pub mod level;
@@ -34,6 +39,7 @@ pub mod parts;
 pub mod phrase;
 pub mod player;
 pub mod pull;
+mod pull_tables;
 #[cfg(test)]
 mod real;
 mod resample;

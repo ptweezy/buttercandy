@@ -15,9 +15,19 @@ use std::io::Write;
 /// The switches (but for `BUTTERCANDY_`) that a row's condition leaves
 /// out: what it has already (`CAPTURE` before the rest, `HELD` as the
 /// half), and those that change no score: where rows are kept, and what
-/// was heard, whether each piece is printed too, and how many are heard
-/// at once.
-const LEFT_OUT: [&str; 7] = ["CAPTURE", "HELD", "SCORES", "CACHE", "CAPTURE_CACHE", "EACH", "AT_ONCE"];
+/// was heard, what was told of it and each song told, whether each piece is
+/// printed too, and how many are heard at once.
+const LEFT_OUT: [&str; 9] = [
+    "CAPTURE",
+    "HELD",
+    "SCORES",
+    "CACHE",
+    "CAPTURE_CACHE",
+    "TELLINGS",
+    "TELLS",
+    "EACH",
+    "AT_ONCE",
+];
 
 /// And those that a set of the band's says itself (`band@144,mind=ear`:
 /// see `band_set` in judge.rs).
@@ -105,10 +115,10 @@ fn a_row_says_which_switches_were_set() {
     // Whatever order they are set in, and whatever they say.
     let mut both = [
         ("BUTTERCANDY_SILENCE_RESTART", "0"),
-        ("BUTTERCANDY_CHORDS_AFRESH", "1"),
+        ("BUTTERCANDY_KEY_BELIEF", "1"),
         ("BUTTERCANDY_NET", "a\tb"),
     ];
-    let says = "clean,chords_afresh=1,net=a b,silence_restart=0";
+    let says = "clean,key_belief=1,net=a b,silence_restart=0";
     assert_eq!(of("rwc-p", &both), says);
     both.reverse();
     assert_eq!(of("rwc-p", &both), says);

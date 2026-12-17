@@ -85,6 +85,9 @@ const STEP: usize = 10;
 const SPAN: usize = SINCE * STEP;
 /// A second, in looks.
 const A_SECOND: f32 = 20.0;
+/// How many looks of a song just told the net may have its say of again
+/// (`Form::began`): as many as are kept, less those that come meanwhile.
+pub const AGAIN: usize = SPAN - 20;
 /// How many looks on a moment is weighed up: what each of them had of a
 /// change of part there, on average. And how many looks either side it
 /// must be the likeliest of, which is how many more it is told after.
@@ -335,6 +338,9 @@ pub struct Form {
     turned: [f32; SPAN],
     shown: [[f32; SHAPE]; SPAN],
     at: usize,
+    /// How many looks after that one are summed up already, which the net
+    /// is yet to have its say of (see `began`).
+    unsaid: usize,
     /// The sound since the net last had its say: each band's energy and
     /// each note of the scale, summed over so many hops.
     sound: ([f32; 5], [f32; 12], f32),
@@ -418,6 +424,7 @@ impl Form {
             sound: ([0.0; 5], [0.0; 12], 0.0),
             whole: ([0.0; SHAPE], 0.0),
             at: 0,
+            unsaid: 0,
             looks: 0,
             looks_since: 0,
             summed: 0,
@@ -480,7 +487,14 @@ impl Form {
         // them: how likely the song went over to another part there.
         self.at = (self.at + 1) % SPAN;
         self.turned[self.at] = 0.0;
-        self.shown[self.at] = self.shape(&said.like);
+        if self.unsaid > 0 {
+            self.unsaid -= 1;
+        } else {
+            self.shown[self.at] = self.shape();
+        }
+        for (s, l) in self.shown[self.at][SHAPE - LIKE..].iter_mut().zip(&said.like) {
+            *s = self.own * l;
+        }
         for (w, s) in self.whole.0.iter_mut().zip(&self.shown[self.at]) {
             *w += s;
         }
@@ -604,9 +618,9 @@ impl Form {
         (self.looks_since, self.summed) = (ago, ago);
     }
 
-    /// What the music was like since the net last had its say, with the
-    /// net's own numbers for it (`like`): see `SHAPE`.
-    fn shape(&mut self, like: &[f32; LIKE]) -> [f32; SHAPE] {
+    /// What the music was like since the net last had its say: see
+    /// `SHAPE` (the net's own numbers for it are yet to be put in).
+    fn shape(&mut self) -> [f32; SHAPE] {
         let (bands, notes, hops) = std::mem::replace(&mut self.sound, ([0.0; 5], [0.0; 12], 0.0));
         let mut shape = [0.0f32; SHAPE];
         if hops > 0.0 {
@@ -624,10 +638,16 @@ impl Form {
                 }
             }
         }
-        for (s, l) in shape[17..].iter_mut().zip(like) {
-            *s = self.own * l;
-        }
         shape
+    }
+
+    /// A look has ended that the net is to have its say of only later:
+    /// what the music was like in it is kept until then.
+    pub fn keep_look(&mut self) {
+        if self.unsaid + 1 < SPAN {
+            self.unsaid += 1;
+            self.shown[(self.at + self.unsaid) % SPAN] = self.shape();
+        }
     }
 
     /// The kind of part this is, from how likely the net holds each at
@@ -728,6 +748,19 @@ impl Form {
         self.sound = ([0.0; 5], [0.0; 12], 0.0);
         self.whole = ([0.0; SHAPE], 0.0);
         self.led = (0, 0);
+        self.at = (self.at + self.unsaid) % SPAN;
+        self.unsaid = 0;
+    }
+
+    /// The song that has just begun (`begin_song`) did so `ago` seconds
+    /// back, and the net, which had taken it for more of the last one, is
+    /// to have its say again of each of the last `looks` looks (`AGAIN` at
+    /// the most), the oldest first. What the music was like in them is
+    /// kept from when they sounded.
+    pub fn began(&mut self, ago: f32, looks: usize) {
+        (self.song_for, self.part_for) = (ago, ago);
+        self.unsaid = looks.min(AGAIN);
+        self.at = (self.at + SPAN - self.unsaid) % SPAN;
     }
 
     /// A kick. It is the beat coming back if the last two bars had one
@@ -941,6 +974,73 @@ mod tests {
                 0.005,
             );
         }
+    }
+
+    #[test]
+    fn a_form_told_late_ends_as_one_told_at_once() {
+        // The net's words, made up: of one song, and of another that goes
+        // over to its second part 130 looks in; and what the music is like,
+        // look by look.
+        let word = |look: usize, song: usize| {
+            let ago = if song > 0 && look >= 330 { look - 330 } else { SPAN };
+            let mut said = Said::from(&[0.01; Said::NUMBERS]);
+            said.ago[(ago / STEP).min(SINCE)] = 0.9;
+            said.kind[1 + song + (look / 40) % 3] = 0.8;
+            said.soon[look % SOONS] = 0.7;
+            said
+        };
+        let hear = |form: &mut Form, look: usize| {
+            for hop in 0..10 {
+                let level = std::array::from_fn(|b| 0.1 + 0.1 * ((look / 25 + b + hop) % 7) as f32);
+                let classes = std::array::from_fn(|c| ((look / 25 + 3 * c) % 12) as f32);
+                form.update(&level, &[0.1; 5], &classes, [false; 4], true, 0.0, 0.005);
+            }
+        };
+        // One told of the second song as it begins, and one told 60 looks
+        // late, which then has the net's word on 8 of them at each new look,
+        // until it has had it on all.
+        let (mut then, mut late) = (Form::new(), Form::new());
+        let (mut said, mut told) = (200, false);
+        for look in 0..500 {
+            if look == 200 {
+                then.begin_song();
+            }
+            hear(&mut then, look);
+            then.advise(&word(look, (look >= 200) as usize), true);
+            hear(&mut late, look);
+            if !told && look < 259 {
+                late.advise(&word(look, 0), true);
+            } else if said < look {
+                late.keep_look();
+                if !told {
+                    late.begin_song();
+                    late.began(3.0, 60);
+                    told = true;
+                }
+                for _ in 0..8.min(look + 1 - said) {
+                    late.advise(&word(said, 1), true);
+                    said += 1;
+                }
+            } else {
+                late.advise(&word(look, 1), true);
+                said += 1;
+            }
+        }
+        assert_eq!((said, late.unsaid), (500, 0));
+        assert_eq!((late.looks, late.looks_since), (then.looks, then.looks_since));
+        assert_eq!((late.part, late.changes), (1, 1.0));
+        assert_eq!((then.part, then.changes), (1, 1.0));
+        assert_eq!(
+            (late.kind, late.kind_sure, late.coming),
+            (then.kind, then.kind_sure, then.coming)
+        );
+        assert_eq!((&late.whole, &late.shapes), (&then.whole, &then.shapes));
+        for back in 0..SPAN {
+            let at = |form: &Form| (form.at + SPAN - back) % SPAN;
+            assert_eq!(late.turned[at(&late)], then.turned[at(&then)]);
+            assert_eq!(late.shown[at(&late)], then.shown[at(&then)]);
+        }
+        assert!((late.song_for - then.song_for).abs() < 0.01);
     }
 
     #[test]

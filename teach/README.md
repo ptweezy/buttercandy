@@ -274,6 +274,32 @@ is taught on them.
 python teach/aam.py ~/buttercandy-teach/aam/annotations ~/buttercandy-teach/looks/aam
 ```
 
+Where the harmony is going is weighed by two tables rather than a net:
+how likely the chord is to change on the coming beat, and which chord is
+likely to come next in the key. `pull_tables.py` counts them from BTC's
+chords and Beat This!'s beats of the Free Music Archive's songs and the
+private collection's (less those held back) and writes
+`src/audio/pull_tables.rs`; it says at its top how a change is counted. The
+songs that must not teach are named in a list (`--hold-out`), without which
+it does not run.
+
+```bash
+python teach/pull_tables.py --teach ~/buttercandy-teach --hold-out hold-out.tsv
+```
+
+The key is followed by four more: how much of the time each chord sounds in a
+key, in songs as they are, which borrow a chord from outside it now and then,
+and in songs that keep to the scale; which other key the parts of a song lean to
+while it stays in its own; and which it goes to when it does change.
+`key_tables.py` counts them from the same chords, from the parts All-In-One
+marked in the same songs, and from the chords and keys AAM's makers wrote down
+(their songs whose number ends in 0 are kept back, to measure by), and writes
+`src/audio/key_tables.rs`.
+
+```bash
+python teach/key_tables.py --teach ~/buttercandy-teach --hold-out hold-out.tsv
+```
+
 ## How the drum net is taught
 
 1. **The made-up kits are written out with their marks.** The project
@@ -332,6 +358,39 @@ python teach/aam.py ~/buttercandy-teach/aam/annotations ~/buttercandy-teach/look
    net on kits recorded and marked by hand, alone and under a whole band;
    `real_beats` and `scoreboard` say whether the beat still holds, since
    the grid leans on the drums it is told of.
+
+## How the hold of the beat is fitted
+
+The beat grid says how likely its count is to be in step with the music
+(`Grid::hold`), however plain the beat is just then. That takes no net,
+only some thirty numbers in `src/audio/grid.rs` (`BELIEF`): how often a
+count is lost and found, and what each thing a look says for or against it
+is worth. `hold.py` fits them to songs whose beats are known. The grid goes
+by it where it carries the bars to twice or half the tempo; the presets are
+not given it yet (`HOLD_KNOWN`).
+
+1. **The grid writes out what every look said of its count**, and whether
+   the count was right there. `songs.tsv` in a folder of its own names the
+   songs, one to a line: the set it is of, the sound file, and the file of
+   its beats (a time first on each line, as `mark_beats.py` writes them),
+   with tabs between. They should be songs the pulse net was not taught
+   on: its word on those it was is better than it is on music it meets.
+
+   ```bash
+   BUTTERCANDY_LESSONS=~/buttercandy-teach/hold cargo test --release --locked audio::trials::grid::hold_lessons -- --exact --ignored --nocapture
+   ```
+
+2. **The script fits the numbers** and prints them as `grid.rs` has them.
+   It first fits each half of the songs and judges it on the other.
+
+   ```bash
+   python teach/hold.py ~/buttercandy-teach/hold/looks.tsv --was src/audio/grid.rs --out ~/buttercandy-teach/hold/belief.txt
+   ```
+
+3. **Measure on recordings that taught nothing.** `grid_holds` says how
+   often the count is let go of while it is right, and gone by while it is
+   wrong. With `BUTTERCANDY_BELIEF` naming the file written, it can be run
+   before the numbers are built in.
 
 ## Where the truth comes from
 
