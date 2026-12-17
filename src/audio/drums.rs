@@ -515,7 +515,7 @@ struct Rule {
 const CLEAN: Rule = Rule {
     enough: [0.21, 0.1, 0.1],
     of_most: [0.7, 0.45, 0.2],
-    alone: [0.0, 2.6, 15.0],
+    alone: [0.3, 2.6, 15.0],
     thump: [0.2, 0.5],
     soon: (0.0, 0.0),
     trusts: None,
@@ -531,8 +531,8 @@ const ROOMS: Rule = Rule {
 
 /// From this share of the new sound in the very bottom on, a thump has
 /// nothing but bottom: a drum machine's boom without a click, which the net
-/// hardly knows, and which no bass that is played has.
-const BARE: f32 = 0.97;
+/// hardly knows. Hardly any bass that is played lies so low.
+const BARE: f32 = 0.93;
 
 /// How many times as much a look with a hit counts in the net's lessons as
 /// one without (teach/teach_drums.py): it has learned to say too much by as
@@ -634,7 +634,9 @@ impl Tally {
         for (most_of, sum) in self.most.iter_mut().zip(sums) {
             *most_of = (*most_of * most).max(sum);
         }
-        self.pace = self.pace * stays + said.iter().sum::<f32>() / LATELY[1];
+        // (A bare boom is a hit, whatever the net makes of it.)
+        let boom = f32::from(thump.is_some_and(|low| low >= BARE));
+        self.pace = self.pace * stays + (said.iter().sum::<f32>() + boom) / LATELY[1];
         self.heard = self.heard * stays + 1.0 - stays;
         let pace = self.pace / self.heard.max(FIRST / LATELY[1]);
         self.witness.hear(thump, sums[0], self.most[0]);
@@ -935,15 +937,18 @@ mod tests {
         // And twenty seconds of nothing on, it is one alone again.
         told(&mut tally, 100, 0.0, None);
         assert_eq!(told(&mut tally, 1, 0.25, None), [0; 3], "after a silence");
-        // In a clean sound the net and the detector have to agree on a lone
-        // kick, however little the one says of it, but for a bare boom.
+        // In a clean sound the net and the detector have to agree on a kick
+        // that is no bare boom, and there has to be a beat for it.
+        let alone = told(&mut Tally::by(CLEAN), 1, 0.1, THUMP);
+        assert_eq!(alone, [0; 3], "both, but alone");
         let mut tally = Tally::by(CLEAN);
         assert_eq!(told(&mut tally, 5, 0.1, None), [0; 3], "a guess");
         assert_eq!(told(&mut tally, 5, 0.0, THUMP), [0; 3], "a bass note");
-        assert_eq!(told(&mut tally, 5, 0.1, THUMP), [5, 0, 0], "both");
-        assert_eq!(told(&mut tally, 5, 0.0, BOOM), [5, 0, 0], "a boom");
+        assert_eq!(told(&mut tally, 5, 0.0, BOOM), [5, 0, 0], "booms");
+        assert_eq!(told(&mut tally, 5, 0.1, THUMP), [5, 0, 0], "both, among them");
+        assert_eq!(told(&mut tally, 5, 0.0, THUMP), [0; 3], "a bass note among them");
         told(&mut tally, 5, 0.9, None);
-        assert_eq!(told(&mut tally, 5, 0.0, BOOM), [0; 3], "beside surer ones");
+        assert_eq!(told(&mut tally, 5, 0.0, BOOM), [0; 3], "a boom beside surer ones");
     }
 
     /// Through a room the kicks are left to their own detector once it has
