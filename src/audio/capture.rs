@@ -157,6 +157,7 @@ pub fn clean() -> Condition {
 /// - `room`: the speaker is heard with nothing around it;
 /// - `noise`: what else sounds, and the microphone's own hiss;
 /// - `agc`: the gain control;
+/// - `clip`: what is too loud for the microphone;
 /// - `mic`: what the microphone's response takes from the sound;
 /// - `lowcut` and `topcut`: what the speaker and the microphone take from
 ///   the low end and from the top.
@@ -177,6 +178,7 @@ fn without(name: &str) -> Option<Condition> {
                 mic.map(|m| m.hiss = -200.0)
             }
             "agc" => mic.map(|m| m.agc = None),
+            "clip" => mic.map(|m| m.clip = 0.0),
             "mic" => mic.map(|m| m.curve.clear()),
             "lowcut" | "topcut" => {
                 let cut = if part == "lowcut" { Shape::High } else { Shape::Low };
