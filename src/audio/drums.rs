@@ -334,7 +334,9 @@ impl Net {
     }
 
     /// What the net makes of `input`: how likely each drum is, 0..1.
-    /// (`work` is two lists to work in, kept between calls.)
+    /// (`work` is two lists to work in, kept between calls. The app runs it
+    /// as it is [`Laid`].)
+    #[cfg(test)]
     pub fn run(&self, input: &[f32], work: &mut [Vec<f32>; 2]) -> [f32; 3] {
         let (from, to) = work.split_at_mut(1);
         let (mut from, mut to) = (&mut from[0], &mut to[0]);
@@ -346,6 +348,45 @@ impl Net {
             for (row, bias) in layer.weights.chunks_exact(layer.ins).zip(&layer.bias) {
                 let sum: f32 = row.iter().zip(from.iter()).map(|(w, x)| w * x).sum::<f32>() + bias;
                 to.push(if last { sum } else { sum.max(0.0) });
+            }
+            (from, to) = (to, from);
+        }
+        std::array::from_fn(|c| 1.0 / (1.0 + (-from[c]).exp()))
+    }
+}
+
+/// A net laid out to be run many times a second: for each layer, what each
+/// thing that goes in adds to every sum, and the sums' biases. All the sums
+/// of a layer are then made side by side, each in the order in which
+/// [`Net::run`] makes it, so the two come to the same to the last bit.
+struct Laid(Vec<(Vec<f32>, Vec<f32>)>);
+
+impl Laid {
+    fn out(net: &Net) -> Self {
+        let columns = |layer: &Layer| {
+            let of = |i: usize| (0..layer.outs).map(move |o| layer.weights[o * layer.ins + i]);
+            (0..layer.ins).flat_map(of).collect()
+        };
+        Self(net.0.iter().map(|layer| (columns(layer), layer.bias.clone())).collect())
+    }
+
+    /// What the net makes of `input`, as [`Net::run`] has it.
+    fn run(&self, input: &[f32], work: &mut [Vec<f32>; 2]) -> [f32; 3] {
+        let (from, to) = work.split_at_mut(1);
+        let (mut from, mut to) = (&mut from[0], &mut to[0]);
+        from.clear();
+        from.extend_from_slice(input);
+        for (i, (columns, bias)) in self.0.iter().enumerate() {
+            to.clear();
+            to.resize(bias.len(), 0.0);
+            for (x, column) in from.iter().zip(columns.chunks_exact(bias.len())) {
+                for (sum, weight) in to.iter_mut().zip(column) {
+                    *sum += weight * x;
+                }
+            }
+            let least = if i + 1 == self.0.len() { f32::NEG_INFINITY } else { 0.0 };
+            for (sum, bias) in to.iter_mut().zip(bias) {
+                *sum = (*sum + bias).max(least);
             }
             (from, to) = (to, from);
         }
@@ -666,9 +707,9 @@ thread_local! {
 /// The drums as they are heard, hop by hop.
 pub struct Drums {
     ear: Ear,
-    net: Net,
+    net: Laid,
     /// The net for what a microphone hears, and whether one does.
-    for_rooms: Option<Net>,
+    for_rooms: Option<Laid>,
     by_microphone: bool,
     recent: [Frame; FRAMES],
     looks: usize,
@@ -694,8 +735,8 @@ impl Drums {
     pub fn with(net: Net, rate: u32) -> Self {
         Self {
             ear: Ear::new(rate),
-            net,
-            for_rooms: Net::for_rooms(),
+            net: Laid::out(&net),
+            for_rooms: Net::for_rooms().as_ref().map(Laid::out),
             by_microphone: false,
             recent: [Frame::default(); FRAMES],
             looks: 0,
@@ -924,7 +965,7 @@ mod tests {
         };
         let mut drums = Drums::with(says(-2.0), 48_000);
         let mut heard = |mic: bool, rooms: bool| {
-            drums.for_rooms = rooms.then(|| says(3.0));
+            drums.for_rooms = rooms.then(|| Laid::out(&says(3.0)));
             drums.by_microphone(!mic);
             drums.by_microphone(mic);
             let (newest, long) = (vec![0.0; drums.window()], vec![0.0; 2049]);
@@ -955,6 +996,25 @@ mod tests {
         assert!(Net::read(b"not a net").is_none());
         // And the one that ships is one.
         assert_eq!(Net::taught().0[0].ins, INPUTS);
+    }
+
+    /// The app's way to run a net comes to the same as the plain one, to the
+    /// last bit: the hits it tells hang on it.
+    #[test]
+    fn a_net_laid_out_says_the_same() {
+        let net = Net::taught();
+        let (laid, mut work) = (Laid::out(&net), [Vec::new(), Vec::new()]);
+        let mut x = 1u32;
+        for _ in 0..50 {
+            let input: Vec<f32> = (0..INPUTS)
+                .map(|_| {
+                    x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    (x >> 8) as f32 / (1u32 << 24) as f32 * 7.0
+                })
+                .collect();
+            let (one, other) = (net.run(&input, &mut work), laid.run(&input, &mut work));
+            assert_eq!(one.map(f32::to_bits), other.map(f32::to_bits));
+        }
     }
 
     #[test]
