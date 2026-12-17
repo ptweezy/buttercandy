@@ -14,6 +14,11 @@
 //! in THIRD-PARTY.md), by `teach/teach_drums.py`, which wrote `drums.bin`;
 //! and it is checked against real recordings that people marked by hand
 //! (real.rs), none of which it was taught on.
+//!
+//! What a microphone hears goes to two nets of its own in its place, which
+//! tell the kicks too. Both were taught on music without drums and on people
+//! talking as well (`drums-mic.bin`), and one of them through loudspeakers
+//! and rooms (`drums-rooms.bin`).
 
 use super::fft::Fft;
 
@@ -273,10 +278,9 @@ impl Net {
         Self::read(include_bytes!("drums.bin")).expect("drums.bin is a net")
     }
 
-    /// The nets for what a microphone hears, if there are any: one or two,
-    /// the last of them taught through loudspeakers and rooms
-    /// (teach/README.md). The app has none so far; a test names those to hear
-    /// with (`BUTTERCANDY_ROOM_NET=<file>[,<file>]`).
+    /// The nets for what a microphone hears: two, the last of them taught
+    /// through loudspeakers and rooms (teach/README.md). A test may name one
+    /// or two others, or none (`BUTTERCANDY_ROOM_NET=[<file>[,<file>]]`).
     pub fn for_rooms() -> Vec<Self> {
         #[cfg(test)]
         if let Ok(paths) = std::env::var("BUTTERCANDY_ROOM_NET") {
@@ -284,9 +288,10 @@ impl Net {
                 let net = std::fs::read(path).unwrap_or_else(|e| panic!("{path}: {e}"));
                 Self::read(&net).expect("a net")
             };
-            return paths.split(',').map(read).collect();
+            return paths.split(',').filter(|path| !path.is_empty()).map(read).collect();
         }
-        Vec::new()
+        let nets = [&include_bytes!("drums-mic.bin")[..], include_bytes!("drums-rooms.bin")];
+        nets.map(|net| Self::read(net).expect("a net")).into()
     }
 
     /// Read a net: `MAGIC`, how many layers, then each layer's `ins`,
@@ -1068,8 +1073,9 @@ mod tests {
         assert_eq!(net.run(&input, &mut work), read.run(&input, &mut work));
         assert!(Net::read(&net.write()[..40]).is_none());
         assert!(Net::read(b"not a net").is_none());
-        // And the one that ships is one.
+        // And those that ship are nets.
         assert_eq!(Net::taught().0[0].ins, INPUTS);
+        assert!(Net::for_rooms().iter().all(|net| net.0[0].ins == INPUTS));
     }
 
     /// The app's way to run a net comes to the same as the plain one, to the

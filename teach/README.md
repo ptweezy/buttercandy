@@ -8,7 +8,7 @@ buttercandy.
 | Net | Runs in | Taught by | Weights |
 | --- | --- | --- | --- |
 | The mind: another song has begun, this one is ending, how far through it is, what it is about to do, who is playing | `src/audio/mind.rs` | `teach_mind.py` | `src/audio/mind.bin` |
-| The drum net: a kick, a snare or a hi-hat was struck | `src/audio/drums.rs` | `teach_drums.py` (`teach_the_drums` in `src/audio/train.rs` teaches it on the made-up kits alone, with no Python) | `src/audio/drums.bin` |
+| The drum net: a kick, a snare or a hi-hat was struck | `src/audio/drums.rs` | `teach_drums.py` (`teach_the_drums` in `src/audio/train.rs` teaches it on the made-up kits alone, with no Python) | `src/audio/drums.bin`; for microphones `src/audio/drums-mic.bin` and `src/audio/drums-rooms.bin` |
 | The fingerprint: a handful of numbers that are alike anywhere in one song and unlike in another; the mind weighs them | `src/audio/net.rs` (run by `mind.rs`) | `teach_same.py` | `src/audio/same.bin` |
 | The pulse: where in the beat and the bar the music is, and how fast it goes; the grid weighs its word on how fast the beat goes, where the beats fall and which of them begins the bar, and shows the net's own beat until it has hold of the music | `src/audio/net.rs` (run by `analysis.rs`) | `teach_pulse.py` | `src/audio/pulse.bin` |
 | The pulse heard whole: where the beats and the bars fall and how fast the beat goes, from the nineteen seconds either side of each moment; a file's beats and bars are laid by its word, which counts for four times the other pulse net's, and at the tempo it names | `src/audio/net.rs` (run by `whole.rs`) | `teach_pulse.py --centered` | `src/audio/whole.bin` |
@@ -432,7 +432,15 @@ other whenever a microphone listens (`Analysis::heard_by`), or both of them
 with a comma between, where clean sound is to keep the net it has.
 `real_drums` with `BUTTERCANDY_CAPTURE=living` (or any other condition) says
 how much of the drums is heard, and `hits_without_drums` what is told of
-them where there are none. The app itself has neither net yet.
+them where there are none.
+
+The app has both, for microphones alone: `drums-mic.bin` is the last of
+three taught as under "What is no drum", one for each seed, and
+`drums-rooms.bin` the second of three taught as here. Clean sound keeps
+`drums.bin`. On the half of the recordings that nothing was chosen on, the
+first of these hears the drums better there too, but finds fewer of the
+snares under a whole band (F 67.7 for 70.3). `BUTTERCANDY_ROOM_NET=` with
+nothing after it has a microphone heard as clean sound is.
 
 ## How the hold of the beat is fitted
 

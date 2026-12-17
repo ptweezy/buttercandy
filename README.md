@@ -64,18 +64,20 @@ or a **microphone**.
   is shown the same hits: log-frequency spectrum with automatic gain,
   peak hold, band energies and a scrolling spectrogram; spectral-flux
   onsets, the kick told by rule and the snare and hi-hats by a small net
-  taught on kits as people play them, alone and under a whole band; the
-  tune's notes, heard as new partials arriving even under a held chord,
-  each with its pitch; spectral centroid; chroma (energy per pitch class)
-  and the harmony's place on the circle of fifths; the tempo, the beat
-  where the music has it, and bars of three or of four, and the phrases
-  of four and eight bars they make; the chord and the key, how far from
-  home the chord is, whether it is about to change and how unexpected a
-  change was; the form of the song (which part of it is playing, whether
-  it is building up, the beat coming back, and when another song begins);
-  and where each pitch sits between the speakers, and how sharply. A
-  music file is heard through as it is loaded, so its beats, its bars and
-  its changes of part are known ahead.
+  taught on kits as people play them, alone and under a whole band
+  (through a microphone, all three by two more such nets, one of them
+  taught through loudspeakers and rooms); the tune's notes, heard as new
+  partials arriving even under a held chord, each with its pitch;
+  spectral centroid; chroma (energy per pitch class) and the harmony's
+  place on the circle of fifths; the tempo, the beat where the music has
+  it, and bars of three or of four, and the phrases of four and eight
+  bars they make; the chord and the key, how far from home the chord is,
+  whether it is about to change and how unexpected a change was; the form
+  of the song (which part of it is playing, whether it is building up,
+  the beat coming back, and when another song begins); and where each
+  pitch sits between the speakers, and how sharply. A music file is heard
+  through as it is loaded, so its beats, its bars and its changes of part
+  are known ahead.
 - **It knows where the song is going.** A second small net, the mind,
   listens to the music a second at a time and says what it makes of the
   song: that this one is about to end, how far through it the music is,

@@ -261,6 +261,26 @@ the music it was taught on is.
   through ten acoustic kits, heard here alone and under the rest of
   Slakh2100's pieces; and on Slakh2100 (below), for drums as they are
   heard under a whole band.
+- **The two drum nets for microphones** (`src/audio/drums-mic.bin`, and
+  `src/audio/drums-rooms.bin`, which heard its lessons through
+  loudspeakers and rooms made in code) were taught on the same, and on
+  music and talk with no drums in them, so as to take neither for a drum:
+  pieces of Slakh2100 (below) without their drums; **GuitarSet**: Q. Xi,
+  R. Bittner, J. Pauwels, X. Ye and J. P. Bello, "GuitarSet: a dataset
+  for guitar transcription", Proceedings of the 19th International
+  Society for Music Information Retrieval Conference (ISMIR), Paris
+  (2018), 453-460; **VocalSet**: J. Wilkins, P. Seetharaman, A. Wahl and
+  B. Pardo, "VocalSet: a singing voice dataset", in the same proceedings,
+  468-474; and the readers of `dev-clean` in **LibriSpeech**: V.
+  Panayotov, G. Chen, D. Povey and S. Khudanpur, "Librispeech: an ASR
+  corpus based on public domain audio books", IEEE International
+  Conference on Acoustics, Speech and Signal Processing (ICASSP),
+  Brisbane (2015), 5206-5210 (<https://www.openslr.org/12>). These three
+  are used under the Creative Commons Attribution 4.0 International
+  License (<https://creativecommons.org/licenses/by/4.0/>). The string
+  quartets and the piano they were taught on were recorded for
+  **Musopen** (<https://musopen.org>), which gave them to the public
+  domain.
 - **The mind** (`src/audio/mind.bin`) was taught on the owner's own
   collection of music and on songs of the Free Music Archive (below),
   played one song after another in every way a song follows a song, and
