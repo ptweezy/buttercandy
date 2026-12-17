@@ -2069,6 +2069,7 @@ impl Analysis {
         // so a busy hi-hat line thins out to its accents.
         let reluctance = 1.0 - keen.clamp(0.0, 1.0);
         let wary = WARY * (reluctance - 0.5);
+        let all = lows * lows + band(150.0, 14_000.0).powi(2);
         let heed = Heed {
             sure: [drums::SURE[0], drums::SURE[1] + wary, drums::SURE[2] + wary],
             apart: [
@@ -2077,7 +2078,7 @@ impl Analysis {
                 HATS_APART * (1.0 + 1.5 * reluctance),
             ],
             least: [0.0, ACCENT * reluctance, ACCENT * reluctance],
-            thump: gathered && self.deep.count > told,
+            thump: (gathered && self.deep.count > told).then(|| lows * lows / all.max(1e-12)),
         };
         let newest = &self.samples[n - self.drums.window()..];
         let struck = self.drums.hear(newest, &self.mags, bin_hz, dt, &heed);
