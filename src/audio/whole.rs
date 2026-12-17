@@ -527,8 +527,13 @@ const NET_LEVEL: u8 = 1;
 const NET_FLOOR: bool = true;
 const NET_SURER: f32 = 2.0;
 /// How much likelier the faster of two levels is held than the net holds
-/// it, in logs a doubling. (A test may try others.)
-const NET_LEAN: f32 = 0.0;
+/// it, in logs a doubling: left to itself the net takes fast dances at half
+/// their speed, 44 in a hundred quicksteps. Measured as above, on the
+/// chosen half, it lays the beats of the Ballroom pieces F 92.9 for 92.0
+/// and those of the songs 95.9 for 95.3, and has the first beat of 89 and
+/// 97% of their bars for 88 and 96. Leaned further, slow waltzes and rumbas
+/// are counted at twice their speed. (A test may try others.)
+const NET_LEAN: f32 = 0.75;
 fn net_lean() -> f32 {
     #[cfg(test)]
     {
