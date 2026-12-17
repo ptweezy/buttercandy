@@ -20,12 +20,12 @@ use super::net::Follower;
 /// set the net was taught on: `teach/openmic.py`).
 pub const VOICE: usize = 19;
 /// What is added to the net's answer for the voice before it is taken as
-/// a likelihood. The net is sparing with the voice: on the RWC songs,
-/// which taught it nothing, it is over half sure in 81% of what is sung
-/// and 5% of what is not. Leaning so, 94% and 18% on the half of them the
-/// lean was chosen on, where the net before it was 95% and 19%; and 94%
-/// and 19% on the other half, where that net was 89% and 19%.
-pub const VOICE_LEAN: f32 = 1.75;
+/// a likelihood, for the net is sparing with the voice. Leaning so, on the
+/// RWC songs, which taught it nothing, it is over half sure in 93% of what
+/// is sung and 16% of what is not, as the net before it was (the half of
+/// them the lean was chosen on); and through a microphone in a living room
+/// in 94% and 25%, where that net was in 94% and 39%.
+pub const VOICE_LEAN: f32 = 1.375;
 fn voice_lean() -> f32 {
     #[cfg(test)]
     {

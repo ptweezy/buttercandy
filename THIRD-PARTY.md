@@ -336,7 +336,7 @@ the music it was taught on is.
   (<https://creativecommons.org/licenses/by/4.0/>); the set is at
   <https://zenodo.org/records/1432913>. Its ten-second clips are of
   recordings from the Free Music Archive, each under a license of its
-  own, and clips of every license were used: nine in ten of the 14,915
+  own, and clips of every license were used: nine in ten of the 14,818
   that the net was taught on or chosen by are under Creative Commons
   licenses that ask that the work not be used commercially, that it not
   be altered, or both. `teach/openmic-clips.tsv`
