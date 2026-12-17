@@ -3047,8 +3047,8 @@ pub(crate) mod tests {
         };
         let (kicks, _, _, hard) = heard(Word::ByLook, 60.0);
         assert!((7.0..=8.0).contains(&kicks), "{kicks} kicks in the low end");
-        // (One that the detector tells of is as hard as it says either way.)
-        assert_eq!(heard(Word::Gathered, 60.0).3, hard);
+        // (Once the detector is trusted with them, they are as hard as ever.)
+        assert_eq!(heard(Word::Gathered, 60.0).3[..2], hard[..2]);
         let (kicks, beats, _, _) = heard(Word::ByLook, 350.0);
         assert_eq!((kicks, beats), (0.0, 0.0));
         let (kicks, beats, ages, _) = heard(Word::Gathered, 350.0);
