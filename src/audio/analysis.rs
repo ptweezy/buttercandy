@@ -2078,7 +2078,11 @@ impl Analysis {
             thump: (gathered && self.deep.count > told).then(|| lows * lows / all.max(1e-12)),
         };
         let newest = &self.samples[n - self.drums.window()..];
-        let struck = self.drums.hear(newest, &self.mags, bin_hz, dt, &heed);
+        let mut struck = self.drums.hear(newest, &self.mags, bin_hz, dt, &heed);
+        // (A kick that its own detector told of too is as hard as that says.)
+        if self.drums.thumped() {
+            struck[0] = struck[0].map(|_| self.deep.hits[0]);
+        }
         // (Nothing is struck in a silence, whatever its hiss does. A soft hat
         // between two kicks counts as one itself, as no part of its spectrum
         // stands out: gathered, the net is heard until the music has
@@ -3029,22 +3033,25 @@ pub(crate) mod tests {
                 bias,
             }])
         };
-        // A thump every half second.
+        // A thump every half second, every other one softer.
         let heard = |word: Word, hz: f32| {
             let (tap, mut a) = (Tap::new(), Analysis::new());
             a.drums = Drums::with(net(), 48_000);
             a.drums.word = word;
             feed(&tap, &mut a, 4.0, |t| {
-                let p = t % 0.5;
-                0.8 * (TAU * hz * p).sin() * (-p * 14.0).exp() * smoothstep(0.0, 0.008, p)
+                let (p, loud) = (t % 0.5, if t % 1.0 < 0.5 { 0.8 } else { 0.5 });
+                loud * (TAU * hz * p).sin() * (-p * 14.0).exp() * smoothstep(0.0, 0.008, p)
             });
-            (a.onsets[0].count, a.beat.count, a.onsets[0].ages)
+            let kick = &a.onsets[0];
+            (kick.count, a.beat.count, kick.ages, kick.hits)
         };
-        let (kicks, _, _) = heard(Word::ByLook, 60.0);
+        let (kicks, _, _, hard) = heard(Word::ByLook, 60.0);
         assert!((7.0..=8.0).contains(&kicks), "{kicks} kicks in the low end");
-        let (kicks, beats, _) = heard(Word::ByLook, 350.0);
+        // (One that the detector tells of is as hard as it says either way.)
+        assert_eq!(heard(Word::Gathered, 60.0).3, hard);
+        let (kicks, beats, _, _) = heard(Word::ByLook, 350.0);
         assert_eq!((kicks, beats), (0.0, 0.0));
-        let (kicks, beats, ages) = heard(Word::Gathered, 350.0);
+        let (kicks, beats, ages, _) = heard(Word::Gathered, 350.0);
         assert!((7.0..=8.0).contains(&kicks), "{kicks} kicks above it");
         assert_eq!(beats, kicks);
         assert!((ages[1] - ages[0] - 0.5).abs() < 0.02, "{ages:?}");

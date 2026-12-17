@@ -788,6 +788,12 @@ impl Drums {
         (self.word, self.tally) = (word, Tally::by(rule));
     }
 
+    /// Whether the kick's own detector has told of one in the last few looks
+    /// (where its word is heard beside the net's).
+    pub fn thumped(&self) -> bool {
+        self.tally.witness.counts() > 0.0
+    }
+
     /// How many of the newest samples a hop's look takes.
     pub fn window(&self) -> usize {
         self.ear.window()
@@ -870,6 +876,10 @@ impl Drums {
                 return None;
             }
             (self.since[c], self.last[c]) = (0.0, rise);
+            // (What a small speaker and a room leave of a kick's own bands
+            // says little of how hard it was: the root of it is taken, so
+            // that none looks as if it had been missed.)
+            let strength = if c == 0 { strength.sqrt() } else { strength };
             Some(strength.clamp(0.2, 1.0))
         })
     }
