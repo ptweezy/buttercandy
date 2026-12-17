@@ -64,6 +64,22 @@ def stems(track: str) -> dict[str, dict[str, str]]:
     return out
 
 
+def beats(track: str) -> list[tuple[float, int, int]]:
+    """A piece's beats, as midi.beats gives them, by the tempos its parts
+    were played at: from the file of the part that goes on longest. (Those
+    of `all_src.mid`, the piece as it was found, are not always the same.)"""
+    best: list[tuple[float, int, int]] = []
+    for stem, of in stems(track).items():
+        if of.get("audio_rendered") != "true":
+            continue
+        try:
+            of_part = midi.beats(os.path.join(track, "MIDI", stem + ".mid"))
+        except (OSError, ValueError, IndexError):
+            continue
+        best = max(best, of_part, key=len)
+    return best
+
+
 def who(track: str, looks: int) -> np.ndarray:
     """Which kinds of instrument have a note sounding in each of `looks`
     looks of the track's mix, [looks, len(WHO)]: 1 where one has."""

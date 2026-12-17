@@ -7,9 +7,11 @@ Each clip is from a recording under a license of its own, named in the
 set's metadata: some ask for no more than that the artist be named, or for
 nothing at all (`asks_little`); most also forbid commercial use or works
 made from the recording, or ask for the same license of whatever is made.
-The nets are taught on clips of every license, outside the quarter of the
-set that its makers keep for testing, which is only ever measured on; every
-tenth of the others is kept back to choose a net by (`kept`).
+About one in ten allows both commercial use and works made from it
+(`Clip.open`). teach_who.py teaches on clips of every license, or with
+`--open` on those alone, and always outside the quarter of the set that its
+makers keep for testing, which is only ever measured on; every tenth of the
+others is kept back to choose a net by (`kept`).
 
 Run by itself it writes the list that names every clip a net was taught on
 or chosen by, with its artist, title, license and page:
@@ -53,35 +55,55 @@ def asks_little(license_url: str) -> bool:
     return path[:2] == ["licenses", "by"] or path[:1] == ["publicdomain"] or path[:2] == ["licenses", "publicdomain"]
 
 
+def is_open(row: dict[str, str]) -> bool:
+    """Whether a clip's license (its row of the set's metadata) allows
+    commercial use and works made from the recording: it asks little, or for
+    the same license of those works.
+
+    Not so where it is doubtful that the artist chose it. Of the songs that
+    were put up without an album before 11 March 2015 the archive lists 96 in
+    100 as Attribution 4.0, of those in albums about one in 100, and most of
+    the files themselves say otherwise."""
+    license = row["license_url"].lower().split("creativecommons.org/", 1)[-1].strip("/")
+    if license == "licenses/by/4.0" and not row["album_id"].strip():
+        month, day, year = (int(n) for n in row["track_date_created"].split()[0].split("/"))
+        if (year, month, day) < (2015, 3, 11):
+            return False
+    return asks_little(license) or license.split("/")[:2] == ["licenses", "by-sa"]
+
+
 @dataclass
 class Clip:
     key: str
     """Of each instrument: 1 heard, 0 not heard, -1 not marked."""
     marks: np.ndarray
-    """Whether its license asks for no more than naming the artist."""
-    asks_little: bool
+    """Whether its license allows commercial use and works made from it."""
+    open: bool
     """Whether it is of the part the set's makers keep for testing; and, if
     not, whether it is kept back to choose a net by."""
     test: bool
     kept: bool
 
+    @property
+    def song(self) -> str:
+        """The number of the archive's song it is cut from."""
+        return self.key.split("_")[0]
+
 
 def clips(data: str) -> list[Clip]:
     """Every clip of the set unpacked at `data`, in order of name."""
-    licenses = {}
     with open(os.path.join(data, "openmic-2018-metadata.csv"), newline="", encoding="utf-8") as f:
-        for row in csv.DictReader(f):
-            licenses[row["sample_key"]] = row["license_url"]
-    marks = {key: np.full(len(CLASSES), -1, np.int8) for key in licenses}
+        may = {row["sample_key"]: is_open(row) for row in csv.DictReader(f)}
+    marks = {key: np.full(len(CLASSES), -1, np.int8) for key in may}
     with open(os.path.join(data, "openmic-2018-aggregated-labels.csv"), newline="", encoding="utf-8") as f:
         for row in csv.DictReader(f):
             marks[row["sample_key"]][CLASSES.index(row["instrument"])] = float(row["relevance"]) >= 0.5
     with open(os.path.join(data, "partitions", "split01_test.csv"), encoding="utf-8") as f:
         test = {line.strip() for line in f}
     out, others = [], 0
-    for key in sorted(licenses):
+    for key in sorted(may):
         others += key not in test
-        out.append(Clip(key, marks[key], asks_little(licenses[key]), key in test, key not in test and others % 10 == 0))
+        out.append(Clip(key, marks[key], may[key], key in test, key not in test and others % 10 == 0))
     return out
 
 

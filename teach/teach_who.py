@@ -25,6 +25,10 @@ Slakh. Of a song taken apart, the voice, the drums and the bass are held
 to their parts' levels, look by look, where those are clear. The net is
 chosen by the clips and songs kept back, and judged on the set's test
 half.
+
+No clip teaches, or chooses, that is cut from a song on the lists (held.py).
+With `--open`, only those do whose license allows commercial use and works
+made from them: about one in twelve.
 """
 
 from __future__ import annotations
@@ -39,10 +43,12 @@ import argparse
 import numpy as np
 import torch
 
+import held
 import lessons
 import looks as looks_of
 import net as nets
 import openmic
+import rooms
 from looks import A_SECOND, BANDS, CLASSES, HITS, SEMIS, WIDTH
 from teach_same import often
 
@@ -164,13 +170,28 @@ def main() -> None:
     ap.add_argument("--wide", type=int, default=64)
     ap.add_argument("--check", type=int, default=500)
     ap.add_argument("--limit", type=int, default=None)
+    ap.add_argument("--open", action="store_true", help="only clips whose license allows commercial use and works made from them")
     ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--workers", type=int, default=3, help="threads that make lessons ready")
+    held.asks(ap)
+    rooms.asks(ap)
     args = ap.parse_args()
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    rng = np.random.default_rng(args.seed)
     torch.manual_seed(args.seed)
+    lists = held.lists(args.lists)
     all_clips = openmic.clips(os.path.expanduser(args.openmic))
+    # (The clips are cut from the archive's songs, and those on the lists teach
+    # nothing in pieces either.)
+    others = [c for c in all_clips if not c.test]
+    listed = {c.key for c in others if c.song in lists.unfit | held.TALK}
+    shut = {c.key for c in others if args.open and not c.open} - listed
+    print(f"of {len(others)} clips outside the test half, {len(listed)} are left out for the song they are cut from and {len(shut)} for their license", flush=True)
+    all_clips = [c for c in all_clips if c.key not in listed | shut]
+    judged_by = {c.song for c in all_clips if c.test}
+    for same in lists.copies["fma"]:
+        if judged_by & (numbers := {name[:6] for name in same}):
+            judged_by |= numbers
     if args.limit:
         all_clips = all_clips[:: max(1, len(all_clips) // (50 * args.limit))]
     # Taught on: the clips outside the set's test half, but for every
@@ -180,22 +201,23 @@ def main() -> None:
         [c for c in all_clips if c.kept],
         [c for c in all_clips if c.test],
     ]
-    taught, chosen, held = ((read_clips(os.path.expanduser(args.clips), g), np.stack([c.marks for c in g])) for g in groups)
-    print(f"clips: {len(taught[0])} to teach on, {len(chosen[0])} to choose by, {len(held[0])} to judge by", flush=True)
-    pieces, kept = [], []
-    for root in args.looks:
-        a, b = lessons.halves(lessons.pieces(os.path.expanduser(root), {"who": (7, np.uint8)}, args.limit))
-        pieces, kept = pieces + a, kept + b
+    taught, chosen, tested = ((read_clips(os.path.expanduser(args.clips), g), np.stack([c.marks for c in g])) for g in groups)
+    print(f"clips: {len(taught[0])} to teach on, {len(chosen[0])} to choose by, {len(tested[0])} to judge by", flush=True)
+    of_slakh = lessons.gathered(args.looks, {"who": (7, np.uint8)}, lists, args.limit)
+    of_songs = lessons.gathered(args.songs, {"parts": (5, np.float32)}, lists, args.limit)
+    heard = rooms.Heard(args, [*args.looks, *args.songs], of_slakh[0] + of_songs[0], of_slakh[1] + of_songs[1])
+    pieces, kept, songs, songs_kept = ([p for of in side for p in of] for side in (*of_slakh, *of_songs))
+    # (Nor is the net taught on, or chosen by, a song that a clip it is judged
+    # by is cut from, or the same recording under another name.)
+    cut_from = lambda p: (its := held.ARCHIVE.fullmatch(p.name[: -len(".looks")])) and its[1] in judged_by
+    some = len(songs) + len(songs_kept)
+    songs, songs_kept = ([p for p in of if not cut_from(p)] for of in (songs, songs_kept))
     print(f"{len(pieces)} pieces to teach on, {len(kept)} kept back", flush=True)
-    songs, songs_kept = [], []
-    for root in args.songs:
-        a, b = lessons.halves(lessons.pieces(os.path.expanduser(root), {"parts": (5, np.float32)}, args.limit))
-        songs, songs_kept = songs + a, songs_kept + b
-    print(f"{len(songs)} songs taken apart to teach on, {len(songs_kept)} kept back", flush=True)
+    print(f"{len(songs)} songs taken apart to teach on, {len(songs_kept)} kept back; {some - len(songs) - len(songs_kept)} left out that clips to judge by are cut from", flush=True)
     net = nets.Follower(len(openmic.CLASSES), args.wide, REACH + REACH if args.deep else REACH, semis=args.semis).to(device)
     to = lambda rows: torch.from_numpy(np.asarray(rows)).to(device)
 
-    def lesson() -> torch.Tensor:
+    def made(rng: np.random.Generator):
         i = rng.integers(len(taught[0]), size=args.of_clips)
         x, marks = taught[0][i], taught[1][i].copy()
         for n in range(0, args.of_clips, 2):
@@ -219,22 +241,33 @@ def main() -> None:
             for k, kind in enumerate(KINDS):
                 if of["who"][:, k].any():
                     marks[n, kind] = np.where(marks[n, kind] == 0, -1, marks[n, kind])
-        looks, who = [], []
+        # (What is heard together is heard in one room.)
+        x = heard.made(x, rng.random(len(x)) < args.rooms if args.rooms else [], rng)
+        looks, who, imitate = [], [], []
         for _ in range(args.stretches):
-            piece = pieces[int(rng.integers(len(pieces)))]
+            piece, bare = heard.through(pieces[int(rng.integers(len(pieces)))], rng)
+            imitate.append(bare)
             pace = float(rng.uniform(0.9, 1.1)) if rng.random() < 0.5 else 1.0
             a, of = lessons.cut(piece, rng, 20 * A_SECOND, pace, int(rng.integers(-3, 4)), int(rng.choice([-1, 0, 0, 1])))
             looks.append(a), who.append(of["who"])
-        off = off_clips(net(to(x)), to(marks)) + off_kinds(net(to(np.stack(looks))), to(np.stack(who)))
+        out = [x, marks, heard.made(np.stack(looks), imitate, rng), np.stack(who)]
         if songs:
-            looks, heard = [], []
+            looks, parts_heard, imitate = [], [], []
             for _ in range(args.of_songs):
-                piece = songs[int(rng.integers(len(songs)))]
+                piece, bare = heard.through(songs[int(rng.integers(len(songs)))], rng)
+                imitate.append(bare)
                 pace = float(rng.uniform(0.9, 1.1)) if rng.random() < 0.5 else 1.0
                 a, of = lessons.cut(piece, rng, 20 * A_SECOND, pace, int(rng.integers(-3, 4)), int(rng.choice([-1, 0, 0, 1])))
-                looks.append(a), heard.append(heard_of(of["parts"]))
-            off = off + off_parts(net(to(np.stack(looks))), to(np.stack(heard)))
-        return off
+                looks.append(a), parts_heard.append(heard_of(of["parts"]))
+            out += [heard.made(np.stack(looks), imitate, rng), np.stack(parts_heard)]
+        return out
+
+    ready = lessons.Ready(made, args.seed, args.workers)
+
+    def lesson() -> torch.Tensor:
+        x, marks, looks, who, *of = (to(rows) for rows in ready())
+        off = off_clips(net(x), marks) + off_kinds(net(looks), who)
+        return off + off_parts(net(of[0]), of[1]) if of else off
 
     def said_of(clips: tuple[np.ndarray, np.ndarray]) -> np.ndarray:
         return np.concatenate([of_clip(net(to(clips[0][k : k + 512]))).cpu().numpy() for k in range(0, len(clips[0]), 512)])
@@ -250,12 +283,12 @@ def main() -> None:
                 out[c] = often(yes, no)
         return out
 
-    def kinds() -> np.ndarray:
+    def kinds(kept: list[lessons.Piece]) -> np.ndarray:
         """On Slakh's pieces kept back: how often each kind is told where
         it plays, and where it does not."""
         hit = np.zeros((2, len(KINDS)))
         of = np.zeros((2, len(KINDS)))
-        for piece in kept[:60]:
+        for piece in kept:
             out = net(to(piece.looks[: 120 * A_SECOND].copy())[None])[0, HEARD:]
             who = piece.known["who"][HEARD : 120 * A_SECOND]
             for k, kind in enumerate(KINDS):
@@ -265,20 +298,24 @@ def main() -> None:
                     of[plays, k] += (who[:, k] == plays).sum()
         return hit / np.maximum(of, 1)
 
-    def parts() -> np.ndarray:
+    def parts(songs_kept: list[lessons.Piece]) -> np.ndarray:
         """On the songs kept back: how often a look where a part is
         heard is said to have it more surely than one where it is not
         (the drums, the bass, the voice)."""
-        said, heard = [], []
+        said, plays = [], []
         for piece in songs_kept:
             out = net(to(piece.looks[: 240 * A_SECOND].copy())[None])[0, HEARD:]
             said.append(said_of_parts(out).cpu().numpy())
-            heard.append(heard_of(piece.known["parts"][: 240 * A_SECOND])[HEARD:])
-        said, heard = np.concatenate(said), np.concatenate(heard)
-        return np.array([often(said[heard[:, k] == 1, k][::7], said[heard[:, k] == 0, k][::7]) for k in range(len(PARTS))])
+            plays.append(heard_of(piece.known["parts"][: 240 * A_SECOND])[HEARD:][: len(out)])
+        said, plays = np.concatenate(said), np.concatenate(plays)
+        return np.array([often(said[plays[:, k] == 1, k][::7], said[plays[:, k] == 0, k][::7]) for k in range(len(PARTS))])
 
-    def check():
-        a, k = apart(chosen), kinds()
+    # (The clips to choose by, as rooms would give them.)
+    chosen_rooms = (rooms.imitated(chosen[0], np.random.default_rng(1)), chosen[1]) if args.rooms else chosen
+
+    def judge(of: list[list[lessons.Piece]]):
+        kept, songs_kept = of
+        a, k = apart(chosen if of[0] is some_kept else chosen_rooms), kinds(kept)
         short = lambda v: " ".join(f"{100 * x:.0f}" for x in v)
         said = (
             f"clips not taught on, each instrument told apart: {short(a)} (all {100 * np.nanmean(a):.1f}%, the voice {100 * a[openmic.VOICE]:.0f}%); "
@@ -286,15 +323,18 @@ def main() -> None:
         )
         score = float(np.nanmean(a)) + 0.25 * float((k[1] - k[0]).mean())
         if songs_kept:
-            p = parts()
+            p = parts(songs_kept)
             said += f"; songs kept back, the drums, the bass and the voice told apart from none: {short(p)}"
             score += float(p.mean())
         return score, said
 
+    some_kept = kept[:60]
+    check = lambda: heard.checked(judge, [some_kept, songs_kept], 240 * A_SECOND)
     lessons.teach(net, lesson, check, args.steps, args.out, args.check, args.check_looks, args.rate)
+    ready.done()
     net = nets.Follower.read(os.path.expanduser(args.out)).to(device).eval()
     with torch.no_grad():
-        a = apart(held)
+        a = apart(tested)
     print("the set's test half, each instrument told apart: " + ", ".join(f"{n} {100 * x:.0f}" for n, x in zip(openmic.CLASSES, a)) + f"; all {100 * np.nanmean(a):.1f}%")
 
 

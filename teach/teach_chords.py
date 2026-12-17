@@ -14,12 +14,17 @@ from __future__ import annotations
 
 import argparse
 import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import numpy as np
 import torch
 
+import held
 import lessons
 import net as nets
+import rooms
 from looks import A_SECOND
 from truth import KNOWN_BASS, KNOWN_CHORD, KNOWN_KEY, KNOWN_SOUNDING, NO_CHORD, NONE_OF_12, NOTES
 
@@ -97,28 +102,37 @@ def main() -> None:
     ap.add_argument("--check", type=int, default=500)
     ap.add_argument("--limit", type=int, default=None)
     ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--workers", type=int, default=3, help="threads that make lessons ready")
+    held.asks(ap)
+    rooms.asks(ap)
     args = ap.parse_args()
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    rng = np.random.default_rng(args.seed)
     torch.manual_seed(args.seed)
-    taught, kept = lessons.gathered(args.looks, {"notes": (NOTES, np.uint8)}, args.limit)
+    taught, kept = lessons.gathered(args.looks, {"notes": (NOTES, np.uint8)}, held.lists(args.lists), args.limit)
+    heard = rooms.Heard(args, args.looks, taught, kept)
     reach = nets.REACH + nets.REACH if args.deep else nets.REACH
     net = nets.Follower(OUTS, args.wide, reach, semis=args.semis, early=args.early).to(device)
     long = int(args.seconds * A_SECOND)
 
-    def lesson() -> torch.Tensor:
-        looks, notes = [], []
+    def made(rng: np.random.Generator):
+        looks, notes, imitate = [], [], []
         for _ in range(args.stretches):
-            piece = lessons.one_of(taught, rng, args.shares)
+            piece, bare = heard.through(lessons.one_of(taught, rng, args.shares), rng)
+            imitate.append(bare)
             up = int(rng.integers(-5, 7))
             pace = float(rng.uniform(0.9, 1.1)) if rng.random() < 0.5 else 1.0
             x, of = lessons.cut(piece, rng, long, pace, up, bright=int(rng.choice([-1, 0, 0, 1])))
             looks.append(x), notes.append(raised(of["notes"], up))
-        to = lambda rows: torch.from_numpy(np.stack(rows)).to(device)
-        return off(net(to(looks)), to(notes))
+        return heard.made(np.stack(looks), imitate, rng), np.stack(notes)
 
-    def check():
+    ready = lessons.Ready(made, args.seed, args.workers)
+
+    def lesson() -> torch.Tensor:
+        looks, notes = (torch.from_numpy(rows).to(device) for rows in ready())
+        return off(net(looks), notes)
+
+    def judge(kept):
         score, said = None, []
         for root, pieces in zip(args.looks, kept):
             found: dict[str, list[float]] = {}
@@ -133,9 +147,14 @@ def main() -> None:
             )
             if score is None:
                 score = m["chord"] + 0.5 * m.get("key", 0)
-        return score, "kept back, " + "; ".join(said)
+        return score, "; ".join(said)
+
+    def check():
+        score, said = heard.checked(judge, kept, 240 * A_SECOND)
+        return score, "kept back, " + said
 
     lessons.teach(net, lesson, check, args.steps, args.out, args.check, args.check_looks, args.rate)
+    ready.done()
 
 
 if __name__ == "__main__":

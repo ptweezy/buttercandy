@@ -6,14 +6,17 @@ from __future__ import annotations
 import os
 import time
 import zlib
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
 import numpy as np
 import torch
 
+import held
 import looks as looks_of
 import net as nets
+from held import tune
 from looks import BANDS, BASS_AT, CLASSES, EARLY, FLUX, HITS, MEASURES, SEMIS, WIDTH
 
 
@@ -25,14 +28,14 @@ class Piece:
     known: dict[str, np.ndarray] = field(default_factory=dict)
 
 
-def pieces(root: str, kinds: dict[str, tuple[int, type]], limit: int | None = None) -> list[Piece]:
+def pieces(root: str, kinds: dict[str, tuple[int, type]], limit: int | None = None, only: list[str] | None = None) -> list[Piece]:
     """Every piece written under `root` (in order of name) of which all of
     `kinds` is known: for each kind, how many numbers to a look and of
-    what sort."""
-    names = []
-    for dir, _, files in os.walk(root):
-        names += [os.path.join(dir, file) for file in files if file.endswith(".looks")]
-    names.sort()
+    what sort. Of those in `only`, if it is given (paths from `root`,
+    without `.looks`)."""
+    if only is None:
+        only = held.looks_under(root)
+    names = sorted(os.path.join(root, name + ".looks") for name in only)
 
     def read(path: str) -> Piece | None:
         known = {}
@@ -52,15 +55,50 @@ def pieces(root: str, kinds: dict[str, tuple[int, type]], limit: int | None = No
     return [p for p in found if p is not None and len(p.looks) > 0]
 
 
-def gathered(roots: list[str], kinds: dict[str, tuple[int, type]], limit: int | None = None):
+def gathered(roots: list[str], kinds: dict[str, tuple[int, type]], lists: held.Lists, limit: int | None = None):
     """The pieces of each folder in `roots`, in two lists of lists: those
-    to teach on, and those kept back to check by."""
+    to teach on, and those kept back to check by, as held.py has them."""
     taught, kept = [], []
     for root in roots:
-        a, b = halves(pieces(os.path.expanduser(root), kinds, limit))
-        print(f"{root}: {len(a)} pieces to teach on, {len(b)} kept back", flush=True)
+        at = os.path.expanduser(root)
+        names = held.looks_under(at)
+        side = held.sides(held.set_of(root), names, at, lists)
+        a, b = (pieces(at, kinds, limit, [name for name in names if side.get(name) == which]) for which in (held.TEACH, held.CHECK))
+        if not a or not b:
+            raise SystemExit(f"{root}: {len(a)} pieces to teach on and {len(b)} to check by, so nothing is taught")
+        held.stop_at_listed(held.set_of(root), *([p.name[: -len(".looks")] for p in of] for of in (a, b)), lists)
+        said = f"of {len(names)} there, {list(side.values()).count(held.TEST)} are to test with and {len(names) - len(side)} for nothing"
+        print(f"{root}: {len(a)} pieces to teach on, {len(b)} kept back; {said}", flush=True)
         taught.append(a), kept.append(b)
     return taught, kept
+
+
+class Ready:
+    """Lessons made ready ahead of the net by a few threads, in order and
+    each from dice of its own, so that a seed gives the same lessons
+    whoever is done first. `make` gives a lesson (a tuple of arrays) from
+    its dice."""
+
+    def __init__(self, make, seed: int, workers: int):
+        self.make, self.seed, self.waited = make, seed, 0.0
+        self.pool, self.next, self.made = ThreadPoolExecutor(workers), deque(), 0
+        for _ in range(3 * workers):
+            self.more()
+
+    def more(self) -> None:
+        self.next.append(self.pool.submit(self.make, np.random.default_rng([self.seed, self.made])))
+        self.made += 1
+
+    def __call__(self):
+        began = time.time()
+        out = self.next.popleft().result()
+        self.waited += time.time() - began
+        self.more()
+        return out
+
+    def done(self) -> None:
+        self.pool.shutdown(cancel_futures=True)
+        print(f"the net waited {self.waited:.0f} s in all for its lessons", flush=True)
 
 
 def one_of(taught: list[list[Piece]], rng: np.random.Generator, shares: list[float] | None, often: list[np.ndarray] | None = None) -> Piece:
@@ -81,26 +119,14 @@ def halves(all_of: list[Piece], every: int = 10) -> tuple[list[Piece], list[Piec
     """The pieces to teach on, and every `every`th kept back to check by.
     Old 78s often hold one tune played by several bands: each of their
     tunes is kept back whole or taught on whole, one in `every` of them
-    (chosen by its name, so that a side added later joins its tune)."""
+    (chosen by its name, so that a side added later joins its tune).
+    (For songs that `held.sides` knows nothing of.)"""
     tunes = [tune(p.name) for p in all_of]
     if all_of and all(t is not None for t in tunes):
         back = [zlib.crc32(t.encode()) % every == every - 1 for t in tunes]
         return [p for p, b in zip(all_of, back) if not b], [p for p, b in zip(all_of, back) if b]
     kept = all_of[every - 1 :: every]
     return [p for i, p in enumerate(all_of) if (i + 1) % every], kept
-
-
-def tune(name: str) -> str | None:
-    """The tune of an old 78 from the Great 78 Project, by the name it is
-    kept under (`78_<title>_<players>_<number>`, the players sometimes
-    left out), as letters alone and without its articles; None for any
-    other piece."""
-    base = os.path.basename(name)
-    words = base[len("78_") :].split("_")
-    if not base.startswith("78_") or len(words) < 2:
-        return None
-    title = [w for w in words[0].lower().split("-") if w not in ("the", "a", "an")]
-    return "".join(c for c in "".join(title) if c.isalpha()) or None
 
 
 def over(rows: np.ndarray, at: np.ndarray) -> np.ndarray:

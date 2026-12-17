@@ -31,12 +31,17 @@ from __future__ import annotations
 
 import argparse
 import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import numpy as np
 import torch
 
+import held
 import lessons
 import net as nets
+import rooms
 from looks import A_SECOND
 from marks import FAR
 
@@ -253,14 +258,20 @@ def main() -> None:
     ap.add_argument("--check", type=int, default=500)
     ap.add_argument("--limit", type=int, default=None)
     ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--workers", type=int, default=3, help="threads that make lessons ready")
+    held.asks(ap)
+    rooms.asks(ap)
     args = ap.parse_args()
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    rng = np.random.default_rng(args.seed)
     torch.manual_seed(args.seed)
-    taught, kept = lessons.gathered(args.looks, {"form": (3, np.float32)}, args.limit)
+    taught, kept = lessons.gathered(args.looks, {"form": (3, np.float32)}, held.lists(args.lists), args.limit)
+    heard = rooms.Heard(args, args.looks, taught, kept)
     for piece in [p for pieces in taught + kept for p in pieces]:
         led(piece)
+    # (A drawn room begins with its song: nothing is laid before it.)
+    for piece in heard.drawn.values():
+        piece.known["form"] = numbered(piece.known["form"])
     reach = nets.REACH + ((3, 128),) if args.further else nets.REACH
     if args.deep:
         reach = reach + nets.REACH
@@ -268,22 +279,29 @@ def main() -> None:
     net.forget.p = args.forget
     long = int(args.seconds * A_SECOND)
 
-    def lesson() -> torch.Tensor:
-        looks, rows, song = [], [], []
+    def made(rng: np.random.Generator):
+        looks, rows, song, imitate = [], [], [], []
         for n in range(args.songs):
-            piece = lessons.one_of(taught, rng, None)
-            # (Each song a little altered, all its stretches alike.)
+            # (Each song a little altered, all its stretches alike, and heard
+            # in one room: its parts are to be told by what is played.)
+            piece, bare = heard.through(lessons.one_of(taught, rng, None), rng)
+            imitate += [bare] * args.each
             pace = float(rng.uniform(0.9, 1.1)) if rng.random() < 0.5 else 1.0
             up = int(rng.integers(-3, 4)) if rng.random() < 0.5 else 0
             bright = int(rng.choice([-1, 0, 0, 1]))
             for _ in range(args.each):
                 x, of = lessons.cut(piece, rng, long, pace, up, bright)
                 looks.append(x), rows.append(wanted(of["form"], pace)), song.append(n)
-        to = lambda rows: torch.from_numpy(np.stack(rows)).to(device)
-        ago, soon, kind, part, known = (to([row[i] for row in rows]) for i in range(5))
-        return off(net(to(looks)), ago, soon, kind, part, known, torch.tensor(song, device=device), args.warmth, A_SECOND)
+        song = np.array(song)
+        return (heard.made(np.stack(looks), imitate, rng, song), *(np.stack([row[i] for row in rows]) for i in range(5)), song)
 
-    def check():
+    ready = lessons.Ready(made, args.seed, args.workers)
+
+    def lesson() -> torch.Tensor:
+        looks, ago, soon, kind, part, known, song = (torch.from_numpy(rows).to(device) for rows in ready())
+        return off(net(looks), ago, soon, kind, part, known, song, args.warmth, A_SECOND)
+
+    def judge(kept):
         score, words = None, []
         for root, pieces in zip(args.looks, kept):
             outs = [net(torch.from_numpy(piece.looks.copy()).to(device)[None])[0].cpu().numpy() for piece in pieces]
@@ -291,9 +309,14 @@ def main() -> None:
             words.append(f"{os.path.basename(root.rstrip('/'))}: {w}")
             if score is None:
                 score = s
-        return score, "kept back, " + "; ".join(words)
+        return score, "; ".join(words)
+
+    def check():
+        score, words = heard.checked(judge, kept)
+        return score, "kept back, " + words
 
     lessons.teach(net, lesson, check, args.steps, args.out, args.check, args.check_looks, args.rate, args.decay, args.average)
+    ready.done()
 
 
 if __name__ == "__main__":

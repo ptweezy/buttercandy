@@ -36,12 +36,17 @@ from __future__ import annotations
 
 import argparse
 import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import numpy as np
 import torch
 
+import held
 import lessons
 import net as nets
+import rooms
 from looks import A_SECOND
 
 TEMPOS = 40
@@ -127,12 +132,15 @@ def main() -> None:
     ap.add_argument("--check", type=int, default=500)
     ap.add_argument("--limit", type=int, default=None)
     ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--workers", type=int, default=3, help="threads that make lessons ready")
+    held.asks(ap)
+    rooms.asks(ap)
     args = ap.parse_args()
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    rng = np.random.default_rng(args.seed)
     torch.manual_seed(args.seed)
-    taught, kept = lessons.gathered(args.looks, {"pulse": (4, np.float32)}, args.limit)
+    taught, kept = lessons.gathered(args.looks, {"pulse": (4, np.float32)}, held.lists(args.lists), args.limit)
+    heard = rooms.Heard(args, args.looks, taught, kept)
     reach = nets.REACH + ((3, 128),) if args.further else nets.REACH
     if args.deep:
         reach = reach + nets.REACH
@@ -158,14 +166,17 @@ def main() -> None:
             weight = weight * np.where(fast, args.fasts, 1.0)
         often.append(weight)
 
-    def lesson() -> torch.Tensor:
-        looks, points, tempo, known = [], [], [], []
+    def made(rng: np.random.Generator):
+        looks, points, tempo, known, imitate = [], [], [], [], []
         for _ in range(args.stretches):
-            piece = lessons.one_of(taught, rng, args.shares, often)
+            song = lessons.one_of(taught, rng, args.shares, often)
+            piece, bare = heard.through(song, rng)
+            imitate.append(bare)
             pace = float(np.exp(rng.uniform(*np.log(args.paces)))) if rng.random() < 0.8 else 1.0
             bright = int(rng.choice([-1, 0, 0, 1]))
             if rng.random() < args.starts:
-                way = int(rng.integers(3))
+                # (A drawn room begins with its song: nothing goes before it.)
+                way = int(rng.integers(3)) if piece is song else 0
                 if way == 0:
                     x, of = lessons.begun(piece, rng, long, pace, 0, bright)
                 elif way == 1:
@@ -179,10 +190,15 @@ def main() -> None:
                 x, of = lessons.cut(piece, rng, long, pace, bright=bright)
             p, t, k = wanted(of["pulse"][: long - delay], pace)
             looks.append(x), points.append(p), tempo.append(t), known.append(k)
-        to = lambda rows: torch.from_numpy(np.stack(rows)).to(device)
-        return off(net(to(looks))[:, delay:], to(points), to(tempo), to(known))
+        return heard.made(np.stack(looks), imitate, rng), np.stack(points), np.stack(tempo), np.stack(known)
 
-    def check():
+    ready = lessons.Ready(made, args.seed, args.workers)
+
+    def lesson() -> torch.Tensor:
+        looks, points, tempo, known = (torch.from_numpy(rows).to(device) for rows in ready())
+        return off(net(looks)[:, delay:], points, tempo, known)
+
+    def judge(kept):
         score, said = None, []
         for root, pieces in zip(args.looks, kept):
             found: dict[str, list[float]] = {}
@@ -204,9 +220,14 @@ def main() -> None:
             )
             if score is None:
                 score = m["beat near"] + m.get("bar near", 0) + m["tempo"]
-        return score, "kept back, " + "; ".join(said)
+        return score, "; ".join(said)
+
+    def check():
+        score, said = heard.checked(judge, kept, 240 * A_SECOND + delay)
+        return score, "kept back, " + said
 
     lessons.teach(net, lesson, check, args.steps, args.out, args.check, args.check_looks, args.rate)
+    ready.done()
 
 
 if __name__ == "__main__":

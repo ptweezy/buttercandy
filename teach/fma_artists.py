@@ -13,22 +13,15 @@ laid out once its looks are written (`looks/fma`) and its sound linked
 
 from __future__ import annotations
 
-import csv
 import os
-import re
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import held
+
 teach = os.path.expanduser(sys.argv[1])
-by_id = {}
-with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "fma-songs.tsv"), newline="", encoding="utf-8") as f:
-    for row in csv.DictReader(f, delimiter="\t"):
-        by_id[row["id"].zfill(6)] = row["artist"]
-
-
-def folder(artist: str, id: str) -> str:
-    """A folder name for an artist (or for the song alone, if it has none)."""
-    name = re.sub(r"[^\w .,'&()+-]+", "_", artist, flags=re.UNICODE).strip(" ._")
-    return name[:80] or f"unknown-{id}"
+folders = held.artists()
 
 
 made = {"looks": 0, "links": 0}
@@ -40,12 +33,12 @@ for dir, _, files in os.walk(looks):
             continue
         song = file[: -len(".looks")]
         id = song.split(".")[0]
-        if id not in by_id:
+        if id not in folders:
             continue
         sound = os.path.join(teach, "links", "fma", os.path.relpath(dir, looks), song)
         if not os.path.exists(sound):
             continue
-        artist = folder(by_id[id], id)
+        artist = folders[id]
         artists.add(artist)
         for kind, target, name in (("looks", os.path.join(dir, file), file), ("links", sound, song)):
             to = os.path.join(teach, kind, "fma-artists", artist, name)

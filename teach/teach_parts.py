@@ -28,10 +28,14 @@ from __future__ import annotations
 
 import argparse
 import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import numpy as np
 import torch
 
+import held
 import lessons
 import net as nets
 from looks import A_SECOND
@@ -178,10 +182,11 @@ def main() -> None:
     ap.add_argument("--check", type=int, default=500)
     ap.add_argument("--limit", type=int, default=None)
     ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--workers", type=int, default=3, help="threads that make lessons ready")
+    held.asks(ap)
     args = ap.parse_args()
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    rng = np.random.default_rng(args.seed)
     torch.manual_seed(args.seed)
     reach = nets.REACH + ((3, 128),) if args.further else nets.REACH
     if args.deep:
@@ -190,13 +195,13 @@ def main() -> None:
     net.forget.p = args.forget
     delay = net.delay
     print(f"the net hears {delay / A_SECOND:.1f} s either side of a look", flush=True)
-    taught, kept = lessons.gathered(args.looks, {"form": (3, np.float32)}, args.limit)
+    taught, kept = lessons.gathered(args.looks, {"form": (3, np.float32)}, held.lists(args.lists), args.limit)
     for piece in [p for pieces in taught + kept for p in pieces]:
         led(piece)
         tailed(piece, delay)
     long = int(args.seconds * A_SECOND) + delay
 
-    def lesson() -> torch.Tensor:
+    def made(rng: np.random.Generator):
         looks, rows, song = [], [], []
         for n in range(args.songs):
             piece = lessons.one_of(taught, rng, None)
@@ -207,10 +212,13 @@ def main() -> None:
             for _ in range(args.each):
                 x, of = lessons.cut(piece, rng, long, pace, up, bright)
                 looks.append(x), rows.append(wanted(of["form"][: long - delay], pace, delay)), song.append(n)
-        to = lambda rows: torch.from_numpy(np.stack(rows)).to(device)
-        bump, kind, part, asked, known = (to([row[i] for row in rows]) for i in range(5))
-        out = net(to(looks))[:, delay:]
-        return off(out, bump, kind, part, asked, known, torch.tensor(song, device=device), args.warmth, A_SECOND)
+        return (np.stack(looks), *(np.stack([row[i] for row in rows]) for i in range(5)), np.array(song))
+
+    ready = lessons.Ready(made, args.seed, args.workers)
+
+    def lesson() -> torch.Tensor:
+        looks, bump, kind, part, asked, known, song = (torch.from_numpy(rows).to(device) for rows in ready())
+        return off(net(looks)[:, delay:], bump, kind, part, asked, known, song, args.warmth, A_SECOND)
 
     def check():
         score, words = None, []
@@ -223,6 +231,7 @@ def main() -> None:
         return score, "kept back, " + "; ".join(words)
 
     lessons.teach(net, lesson, check, args.steps, args.out, args.check, args.check_looks, args.rate, args.decay, args.average)
+    ready.done()
 
 
 if __name__ == "__main__":

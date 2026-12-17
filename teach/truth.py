@@ -9,7 +9,9 @@ from, beyond who is playing (slakh.py). For every look of a piece's mix:
 
   python teach/truth.py ~/buttercandy-teach/slakh/slakh2100_flac_redux ~/buttercandy-teach/looks/slakh
 
-The beats are where the MIDI's own tempos and time signatures put them.
+The beats are where the tempos and time signatures put them that the piece's
+parts were played by (those of `all_src.mid` are not always the same: in 11 of
+the 1,710 pieces the beats were up to 27 minutes off).
 The chord is the triad that best fits the notes of each beat (the bass
 note counting for more), kept from beat to beat while it still fits; the
 key is the one whose scale best fits the notes of the whole piece.
@@ -25,6 +27,7 @@ import numpy as np
 
 import midi
 from looks import A_SECOND
+import slakh
 from slakh import FAINT, stems
 
 # What a look's sixteen numbers of notes are: twelve of whether each note
@@ -56,11 +59,7 @@ LOW = 52
 
 
 def pulse(track: str, looks: int) -> np.ndarray:
-    try:
-        beats = midi.beats(os.path.join(track, "all_src.mid"))
-    except (OSError, ValueError, IndexError):
-        beats = []
-    return pulse_of(beats, looks)
+    return pulse_of(slakh.beats(track), looks)
 
 
 def pulse_of(beats: list[tuple[float, int, int]], looks: int, longest: float = 0.0) -> np.ndarray:
@@ -159,10 +158,7 @@ def write(job: tuple[str, str]) -> bool:
     track, looks_path = job
     with open(looks_path, "rb") as f:
         count = int(np.frombuffer(f.read(16)[12:16], "<u4")[0])
-    try:
-        beats = np.array([b[0] for b in midi.beats(os.path.join(track, "all_src.mid"))])
-    except (OSError, ValueError, IndexError):
-        beats = np.zeros(0)
+    beats = np.array([b[0] for b in slakh.beats(track)])
     try:
         with open(looks_path[: -len(".looks")] + ".pulse", "wb") as f:
             f.write(pulse(track, count).tobytes())

@@ -34,6 +34,7 @@ ONCE = SEMIS
 # How many kinds of instrument are told apart (slakh.py).
 WHO = 7
 
+import held  # noqa: E402
 import hindsight  # noqa: E402  (it reads the layout above)
 
 
@@ -119,14 +120,26 @@ def song(root: str, name: str) -> Song | None:
     return Song(name, os.path.dirname(name), looks, first, last, loud, ahead, who)
 
 
-def folder(root: str, limit: int | None = None) -> list[Song]:
-    """Every song written under `root`, in order of name."""
-    names = []
-    for dir, _, files in os.walk(root):
-        for file in files:
-            if file.endswith(".looks"):
-                names.append(os.path.relpath(os.path.join(dir, file), root))
-    names.sort()
+def gathered(root: str, lists: held.Lists, limit: int | None = None) -> tuple[list[Song], list[Song]]:
+    """The songs under `root` to teach on, and those kept back to check the
+    teaching by, as held.py has them."""
+    at = os.path.expanduser(root)
+    names = held.looks_under(at)
+    side = held.sides(held.set_of(root), names, at, lists)
+    a, b = (folder(at, limit, [name + ".looks" for name in names if side.get(name) == which]) for which in (held.TEACH, held.CHECK))
+    if not a or not b:
+        raise SystemExit(f"{root}: {len(a)} songs to teach on and {len(b)} to check by, so nothing is taught")
+    held.stop_at_listed(held.set_of(root), *([s.name[: -len(".looks")] for s in of] for of in (a, b)), lists)
+    said = f"of {len(names)} there, {list(side.values()).count(held.TEST)} are to test with and {len(names) - len(side)} for nothing"
+    print(f"{root}: {len(a)} songs to teach on, {len(b)} kept back; {said}", flush=True)
+    return a, b
+
+
+def folder(root: str, limit: int | None = None, names: list[str] | None = None) -> list[Song]:
+    """Every song written under `root`, in order of name (or those in
+    `names`)."""
+    if names is None:
+        names = [name + ".looks" for name in held.looks_under(root)]
     if limit:
         names = names[:limit]
     with ThreadPoolExecutor(16) as pool:

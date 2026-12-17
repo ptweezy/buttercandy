@@ -12,14 +12,21 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import functools
 import os
+import sys
 import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import numpy as np
 import torch
 
+import held
 import joined
+import lessons
 import looks as looks_of
+import rooms
 from looks import A_SECOND, BANDS, WHO, Song
 import net as nets
 from mind import Mind
@@ -209,6 +216,34 @@ def playing(streams: list[Stream], said: list[np.ndarray]) -> list[tuple[float, 
     ]
 
 
+def as_the_app(net: Mind, real: dict[str, list[Stream]], away: list[Stream], stray_most: float, device) -> tuple[float, str]:
+    """How good the net is where the app would use it: as unsure as it may
+    be asked to be while telling of no more than `stray_most` songs a minute
+    where none is. (And how many songs that only fade away it takes for
+    another.)"""
+    said = {way: answers(net, streams, device) for way, streams in real.items()}
+    for least in np.arange(0.5, 0.99, 0.02):
+        good, bad, stray, minutes = [], [], 0, 0.0
+        for way in real:
+            t = told(real[way], said[way], float(least))
+            stray, minutes = stray + t["stray"], minutes + t["minutes"]
+            (bad if way in ("sought", "paused") else good).append(t["at_seek"] if way in ("sought", "paused") else t["told"])
+        if stray / max(minutes, 1e-9) <= stray_most:
+            break
+    t = told(away, answers(net, away, device), float(least))
+    gone = t["stray"] / len(away)
+    return float(np.mean(good) - np.mean(bad) - gone), (
+        f"{least:.2f} sure, changes told {100 * np.mean(good):.0f}%"
+        f" ({', '.join(f'{100 * g:.0f}' for g in good)}), leaps within a song taken for one {100 * np.mean(bad):.0f}%,"
+        f" a song fading away taken for one {100 * gone:.0f}%, none there {stray / max(minutes, 1e-9):.3f}/min"
+    )
+
+
+def in_a_room(s: Stream, n: int) -> Stream:
+    """A stream as a room would give it, the `n`th always the same."""
+    return dataclasses.replace(s, looks=rooms.imitated(s.looks[None], np.random.default_rng(n))[0])
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--looks", nargs="+", required=True, help="folders of .looks files")
@@ -221,26 +256,30 @@ def main() -> None:
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--least", type=float, nargs="+", default=[0.5, 0.7, 0.9])
     ap.add_argument("--joined", help="folder of songs joined as sound (joined.py): the best net is the one that tells those best")
-    ap.add_argument("--mixed", help="folder of streams joined as sound to teach on (write_mixed_looks)")
+    ap.add_argument("--mixed", nargs="+", help="folders of streams joined as sound to teach on (write_mixed_looks)")
     ap.add_argument("--of-mixed", type=float, default=0.3, help="how many of the streams taught on are those")
     ap.add_argument("--same", help="the fingerprint net's weights (teach_same.py): the mind is taught with it beside it")
     ap.add_argument("--stray", type=float, default=0.02, help="songs a minute the net may tell of where none is, when it is judged")
+    ap.add_argument("--workers", type=int, default=1, help="threads that make lessons ready, each its share of the streams")
+    held.asks(ap)
+    rooms.asks(ap)
     args = ap.parse_args()
+    if args.drawn:
+        ap.error("no drawn rooms here: the room would change with each song (--rooms alone imitates one that stays)")
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     torch.manual_seed(args.seed)
-    teach, check, pools, held = [], [], [], []
+    check, pools, back, lists = [], [], [], held.lists(args.lists)
     for root in args.looks:
-        songs = looks_of.folder(os.path.expanduser(root), args.limit)
-        a, b = looks_of.halves(songs)
-        hours = sum(len(s.looks) for s in songs) / A_SECOND / 3600
-        known = sum(s.who is not None for s in songs)
-        print(f"{root}: {len(songs)} songs, {hours:.1f} hours; {len(b)} kept back; who is playing known of {known}")
-        teach, check, pools, held = teach + a, check + b, pools + [a], held + [b]
+        a, b = looks_of.gathered(root, lists, args.limit)
+        hours = sum(len(s.looks) for s in a + b) / A_SECOND / 3600
+        known = sum(s.who is not None for s in a + b)
+        print(f"  {hours:.1f} hours; who is playing known of {known}")
+        check, pools, back = check + b, pools + [a], back + [b]
     # A stream is of one folder's songs: seven in ten of the first folder's
     # (the music the app is to hear), the rest of the others'. (Songs of
     # two folders in one stream would be told apart by where they are from.)
-    def pool() -> list[Song]:
+    def pool(rng: np.random.Generator) -> list[Song]:
         if len(pools) == 1 or rng.random() < 0.7:
             return pools[0]
         return pools[1 + rng.integers(len(pools) - 1)]
@@ -248,13 +287,13 @@ def main() -> None:
     # What the teaching is checked on, the same every time.
     rng = np.random.default_rng(1000)
     length = args.seconds * A_SECOND
-    mixed = [stream(held[0], rng, length) for _ in range(64)]
-    mixed += [stream(b, rng, length) for b in held[1:] for _ in range(16)]
-    by_way = {way: [stream(held[0], rng, length, way) for _ in range(96)] for way in WAYS}
+    mixed = [stream(back[0], rng, length) for _ in range(64)]
+    mixed += [stream(b, rng, length) for b in back[1:] for _ in range(16)]
+    by_way = {way: [stream(back[0], rng, length, way) for _ in range(96)] for way in WAYS}
     # (A song faded out to nothing, and nothing after it.)
-    away = [stream(held[0], rng, length, "fades away") for _ in range(192)]
+    away = [stream(back[0], rng, length, "fades away") for _ in range(192)]
     # (Whole songs, from all the folders alike.)
-    alone = [whole(s, rng) for s in held[0][:200]]
+    alone = [whole(s, rng) for s in back[0][:200]]
     # (And whole songs of which it is known who is playing.)
     known = [whole(s, rng) for s in check if s.who is not None][:120]
 
@@ -262,7 +301,12 @@ def main() -> None:
     for way, streams in real.items():
         print(f"joined as sound, {way}: {len(streams)} streams")
 
-    bank = joined.read_mixed(os.path.expanduser(args.mixed)) if args.mixed else []
+    real_rooms, away_rooms = {}, []
+    if args.rooms:
+        real_rooms = {way: [in_a_room(s, n) for n, s in enumerate(streams)] for way, streams in real.items()}
+        away_rooms = [in_a_room(s, n) for n, s in enumerate(away)]
+
+    bank = [s for folder in args.mixed or [] for s in joined.read_mixed(os.path.expanduser(folder))]
     bank = [s for s in bank if len(s.looks) >= length]
     if bank:
         print(f"joined as sound, to teach on: {len(bank)} streams, {sum(len(s.changes) - 1 for s in bank)} changes of song, {sum(len(s.seeks) for s in bank)} leaps within one")
@@ -272,22 +316,56 @@ def main() -> None:
     print(f"{sum(p.numel() for p in net.parameters())} numbers in the net")
     opt = torch.optim.AdamW([p for p in net.parameters() if p.requires_grad], lr=2e-3, weight_decay=1e-2)
     plan = torch.optim.lr_scheduler.OneCycleLR(opt, 2e-3, total_steps=args.steps, pct_start=0.05)
-    rng = np.random.default_rng(args.seed)
     best, began, lately, remembered, untaken, tails = None, time.time(), [], None, 0, None
-    for step in range(1, args.steps + 1):
-        net.train()
-        # In the app the music never stops being heard, for hours. So most
-        # streams are heard with what the mind remembered of the stream
-        # before in mind: their first song then follows another, cut off.
-        streams = [stream(pool(), rng, length, alter=True) for _ in range(args.streams)]
-        # Some of them joined as sound, as the app hears songs follow each
-        # other, and played as any stream is.
-        for i in range(len(streams)):
+    # The room each stream is heard in (or none), and whether by a device that
+    # has nothing above 8 kHz.
+    room_of: list[rooms.Room | None] = [None] * args.streams
+    narrow_of = np.zeros(args.streams, bool)
+
+    def made(of: np.ndarray, rng: np.random.Generator):
+        """The streams `of` (by number) of a lesson, what is to be said of
+        each and how much that counts, and which go on from the lesson
+        before."""
+        streams = []
+        for _ in of:
+            # Some of them joined as sound, as the app hears songs follow each
+            # other, and played as any stream is.
             if bank and rng.random() < args.of_mixed:
                 s = bank[rng.integers(len(bank))]
-                streams[i] = dataclasses.replace(s, looks=played(s.looks[:length], rng))
-        on = rng.random(args.streams) < 0.75 if remembered is not None else np.zeros(args.streams, bool)
-        x, want, count = batch(streams, device)
+                streams.append(dataclasses.replace(s, looks=played(s.looks[:length], rng)))
+            else:
+                streams.append(stream(pool(rng), rng, length, alter=True))
+        # (What is to be said goes by the streams as they were, for in a room
+        # it is never silent.)
+        want, count = (np.stack(rows) for rows in zip(*(marks(s) for s in streams)))
+        x = np.stack([s.looks for s in streams])
+        # In the app the music never stops being heard, for hours. So most
+        # streams are heard with what the mind remembered of the stream
+        # before in mind: their first song then follows another, cut off. And
+        # they are heard in the same room: another room is not another song.
+        on = rng.random(len(of)) < 0.75
+        for i, goes_on in zip(of, on):
+            if not goes_on:
+                room_of[i] = rooms.Room(length, rng) if rng.random() < args.rooms else None
+                narrow_of[i] = rng.random() < args.narrow
+            elif room_of[i] is not None:
+                room_of[i] = room_of[i].later(rng, goes_on=True)
+        some = [k for k, i in enumerate(of) if room_of[i] is not None]
+        if some:
+            x[some] = rooms.imitated(x[some], rng, rooms=[room_of[of[k]] for k in some])
+        if narrow_of[of].any():
+            x[narrow_of[of]] = rooms.narrowed(x[narrow_of[of]])
+        return x, want, count, on
+
+    # (A stream goes on from the lesson before, so one thread makes all its
+    # lessons, with those of a few others.)
+    shares = [of for of in np.array_split(np.arange(args.streams), args.workers) if len(of)]
+    ready = [lessons.Ready(functools.partial(made, of), 1000 * args.seed + k, 1) for k, of in enumerate(shares)]
+    for step in range(1, args.steps + 1):
+        net.train()
+        x, want, count, on = (np.concatenate(rows) for rows in zip(*[share() for share in ready]))
+        x, want, count = (torch.from_numpy(rows).to(device) for rows in (x, want, count))
+        on = on if remembered is not None else np.zeros(args.streams, bool)
         state = None
         if remembered is not None:
             # (A stream heard afresh has nothing remembered: all noughts.)
@@ -377,32 +455,22 @@ def main() -> None:
                         good.append(t["told"])
                 row.append(f"| none there {stray / max(minutes, 1e-9):.3f}/min")
                 print(row[0] + " " + ", ".join(row[1:]))
-            # The net is judged where the app would use it: as unsure as it
-            # may be asked to be while telling of no more than `--stray`
-            # songs a minute where none is.
-            for least in np.arange(0.5, 0.99, 0.02):
-                good, bad, stray, minutes = [], [], 0, 0.0
-                for way in real:
-                    t = told(real[way], said_real[way], float(least))
-                    stray, minutes = stray + t["stray"], minutes + t["minutes"]
-                    (bad if way in ("sought", "paused") else good).append(t["at_seek"] if way in ("sought", "paused") else t["told"])
-                if stray / max(minutes, 1e-9) <= args.stray:
-                    break
-            # (And how many songs that only fade away it takes for another.)
-            t = told(away, answers(net, away, device), float(least))
-            gone = t["stray"] / len(away)
-            score = float(np.mean(good) - np.mean(bad) - gone)
-            print(
-                f"  as the app would ask: {least:.2f} sure, changes told {100 * np.mean(good):.0f}%"
-                f" ({', '.join(f'{100 * g:.0f}' for g in good)}), leaps within a song taken for one {100 * np.mean(bad):.0f}%,"
-                f" a song fading away taken for one {100 * gone:.0f}%, none there {stray / max(minutes, 1e-9):.3f}/min"
-            )
+            # The net is judged where the app would use it; and where rooms
+            # are taught with, on the same streams through rooms too.
+            score, said_of = as_the_app(net, real, away, args.stray, device)
+            print(f"  as the app would ask: {said_of}")
+            if real_rooms:
+                theirs, said_of = as_the_app(net, real_rooms, away_rooms, args.stray, device)
+                print(f"  as the app would ask, through rooms: {said_of}")
+                score = (score + theirs) / 2
         if best is None or score > best:
             best = score
             with open(os.path.expanduser(args.out), "wb") as f:
                 f.write(net.written())
             torch.save(net.state_dict(), os.path.expanduser(args.out) + ".pt")
-            print(f"  written to {args.out}")
+            print(f"  written to {args.out}", flush=True)
+    for share in ready:
+        share.done()
 
 
 if __name__ == "__main__":

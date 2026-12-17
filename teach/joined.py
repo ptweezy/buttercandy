@@ -4,19 +4,27 @@ src/audio/teach.rs writes them, from the songs kept back from the
 teaching), and others are taught on, beside the songs laid end to end as
 looks (`write_mixed_looks`, from the songs taught on).
 
-  python teach/joined.py --looks ~/buttercandy-teach/looks/music --out ~/buttercandy-teach/held.txt
-  python teach/joined.py --looks ~/buttercandy-teach/looks/music --taught --out ~/buttercandy-teach/taught.txt
+  python teach/joined.py --looks ~/buttercandy-teach/looks/music --lists <lists> --side check --out <list>
+  python teach/joined.py --looks ~/buttercandy-teach/looks/music --lists <lists> --side teach --out <list>
 
-write the lists of songs for the two to join.
+write the lists of songs for the two to join, as held.py has them. (Before
+there are any lists, `--measure` makes the first, `held.txt`: every tenth
+album of the private collection, to measure the nets with. It is made once,
+and never written again: a net may have been taught on what another division
+would keep back.)
 """
 
 from __future__ import annotations
 
 import argparse
 import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import numpy as np
 
+import held
 import looks as looks_of
 from looks import A_SECOND, WHO
 from streams import Stream
@@ -89,15 +97,20 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--looks", required=True, help="the folder of .looks files the teaching is given")
     ap.add_argument("--out", required=True, help="where to write the list of songs")
-    ap.add_argument("--taught", action="store_true", help="list the songs taught on, not those kept back")
+    ap.add_argument("--side", choices=(held.TEACH, held.CHECK), help="list the songs to teach on, or those kept back to check by")
+    ap.add_argument("--lists", help="the folder with the lists of songs to leave out (held.py), for --side")
+    ap.add_argument("--measure", action="store_true", help="list every tenth album, to measure the nets with (held.txt)")
     args = ap.parse_args()
-    songs = looks_of.folder(os.path.expanduser(args.looks))
-    taught, held = looks_of.halves(songs)
-    listed = taught if args.taught else held
-    with open(os.path.expanduser(args.out), "w") as f:
-        for s in listed:
-            f.write(s.name[: -len(".looks")] + "\n")
-    print(f"{len(listed)} songs {'taught on' if args.taught else 'kept back'}, of {len(songs)}")
+    if bool(args.side) == args.measure or bool(args.side) != bool(args.lists):
+        ap.error("either --side with --lists, or --measure")
+    if args.measure:
+        listed = [s.name[: -len(".looks")] for s in looks_of.halves(looks_of.folder(os.path.expanduser(args.looks)))[1]]
+    else:
+        listed = [s.name[: -len(".looks")] for s in looks_of.gathered(args.looks, held.lists(args.lists))[args.side == held.CHECK]]
+    # (The songs to measure with are settled once: never written over.)
+    with open(os.path.expanduser(args.out), "x" if args.measure else "w") as f:
+        f.writelines(name + "\n" for name in listed)
+    print(f"{len(listed)} songs written to {args.out}")
 
 
 if __name__ == "__main__":
