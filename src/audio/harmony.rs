@@ -64,11 +64,15 @@ const KEY_WORD: f32 = 0.3;
 /// by how much another chord has to fit better than the one told, and
 /// for how long (in seconds), before it is told instead: with the net's
 /// word, and on the fit alone. The net's word is steady from look to
-/// look, so it is followed fast, and a chord gives way only to one the
-/// net is plainly surer of; the fit alone flickers, and is waited on.
-/// (Measured on real songs, the first tells more chords right and
-/// changes chord less often than the second did.)
-const ADVISED: [f32; 3] = [0.05, 0.9, 0.05];
+/// look, so it is followed fast, and a chord gives way at once, but only
+/// to one the net is plainly surer of; the fit alone flickers, and is
+/// waited on. (Measured on real songs, the first tells more chords right
+/// and changes chord less often than the second did. Waiting 0.05 s on
+/// the net's word too told every change that much later; asked to be
+/// surer instead, 1.1 for 0.9, it changes no more often and has the chord
+/// right 81.5% of the time for 80.2, as a computer plays the songs and as
+/// they sound in a living room.)
+const ADVISED: [f32; 3] = [0.05, 1.1, 0.0];
 const ALONE: [f32; 3] = [0.2, 0.02, 0.15];
 
 /// How strongly listeners hear each degree of a major and a minor scale as

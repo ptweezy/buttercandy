@@ -26,6 +26,17 @@ pub const VOICE: usize = 19;
 /// lean was chosen on, where the net before it was 95% and 19%; and 94%
 /// and 19% on the other half, where that net was 89% and 19%.
 pub const VOICE_LEAN: f32 = 1.75;
+fn voice_lean() -> f32 {
+    #[cfg(test)]
+    {
+        std::env::var("BUTTERCANDY_VOICE_LEAN")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(VOICE_LEAN)
+    }
+    #[cfg(not(test))]
+    VOICE_LEAN
+}
 /// Which of them each kind may be: the drums (and cymbals), the bass, a
 /// guitar (or banjo, mandolin, ukulele), keys (a piano, an organ, an
 /// accordion, mallets), strings (a violin, a cello), winds (a flute, a
@@ -64,7 +75,7 @@ pub fn net() -> Option<Follower> {
 pub fn heard(answers: &[f32]) -> (f32, [f32; WHO.len()]) {
     let much = |x: f32| if x > 20.0 { x } else { x.exp().ln_1p() };
     let any = |of: &[usize]| 1.0 - (-of.iter().map(|&i| much(answers[i])).sum::<f32>()).exp();
-    let voice = 1.0 - (-much(answers[VOICE] + VOICE_LEAN)).exp();
+    let voice = 1.0 - (-much(answers[VOICE] + voice_lean())).exp();
     (voice, KINDS.map(any))
 }
 

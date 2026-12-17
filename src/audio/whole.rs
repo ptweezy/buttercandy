@@ -350,13 +350,15 @@ impl RunSaid {
 }
 
 /// The level a run of the song is counted at, as a net that heard the
-/// song whole has it: the one whose tempo its word holds the most; and the
+/// song whole has it: the one whose tempo its word holds the most, the
+/// faster of two held likelier by `NET_LEAN`; and the
 /// beats to the bar, as many of its beats as its word on the bar goes once
 /// round in (three or four; none where it is unsure). None where it said
 /// nothing of the run.
 fn level_said(said: &RunSaid) -> Option<(f32, Option<usize>)> {
+    let lean = net_lean();
     let (times, _) = (0..LEVELS.len())
-        .filter_map(|l| said.held[l].map(|h| (LEVELS[l], h)))
+        .filter_map(|l| said.held[l].map(|h| (LEVELS[l], h * (-lean * LEVELS[l].log2()).exp())))
         .max_by(|x, y| x.1.total_cmp(&y.1))?;
     let meter = said.beats_to_bar.and_then(|r| match r {
         r if r < 2.5 => None,
@@ -524,6 +526,25 @@ const NET_FIRST: f32 = 4.0;
 const NET_LEVEL: u8 = 1;
 const NET_FLOOR: bool = true;
 const NET_SURER: f32 = 2.0;
+/// How much likelier the faster of two levels is held than the net holds
+/// it, in logs a doubling: left to itself the net takes fast dances at half
+/// their speed, 44 in a hundred quicksteps. Measured as above, on the
+/// chosen half, it lays the beats of the Ballroom pieces F 92.9 for 92.0
+/// and those of the songs 95.9 for 95.3, and has the first beat of 89 and
+/// 97% of their bars for 88 and 96. Leaned further, slow waltzes and rumbas
+/// are counted at twice their speed. (A test may try others.)
+const NET_LEAN: f32 = 0.75;
+fn net_lean() -> f32 {
+    #[cfg(test)]
+    {
+        std::env::var("BUTTERCANDY_WHOLE_NET_LEAN")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(NET_LEAN)
+    }
+    #[cfg(not(test))]
+    NET_LEAN
+}
 fn net_words() -> ([f32; 2], u8, bool) {
     #[cfg(test)]
     {
