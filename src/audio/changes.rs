@@ -54,13 +54,10 @@
 //! - `BUTTERCANDY_EACH` prints a line for each stream.
 //! - `BUTTERCANDY_FPS=<rate>` hears as a display of that rate would, a
 //!   frame at a time (unset, a hundredth of a second at a time).
-//! - `BUTTERCANDY_REPLAY=1` hears a told song again from where it began
-//!   (again.rs).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use super::again;
 use super::analysis::Analysis;
 use super::band::{RATE, Rng};
 use super::capture;
@@ -498,8 +495,8 @@ struct Hearing {
 /// Hear `audio` as the app would, a hundredth of a second at a time (or a
 /// display's frame at a time, `BUTTERCANDY_FPS`): by the analyzer as the
 /// app has it (`by_ear`), or by one that tells of no song itself and is
-/// told of one where `told` says (when, and when the song began).
-fn hear(audio: &[f32], by_ear: bool, told: &[(f64, f64)], keep_looks: bool) -> Hearing {
+/// told of one at each of the times `told`.
+fn hear(audio: &[f32], by_ear: bool, told: &[f64], keep_looks: bool) -> Hearing {
     // (As the app hears: the mind tells of songs, and the grid where the
     // tempo and the sound change. `BUTTERCANDY_MIND=0` hears without the
     // mind, by the grid's own rules alone, `BUTTERCANDY_MIND=both` by the
@@ -545,8 +542,8 @@ fn hear(audio: &[f32], by_ear: bool, told: &[(f64, f64)], keep_looks: bool) -> H
             out.thoughts.push((t, mind.answers[0]));
         }
         // (The test's word, once it is due, is taken with the next sound.)
-        if let Some(&(_, began)) = to_tell.next_if(|told| t >= told.0) {
-            a.tell_another_song((t - began) as f32);
+        if to_tell.next_if(|&&told| t >= told).is_some() {
+            a.tell_another_song();
         }
     };
     // (Through the capture condition `BUTTERCANDY_CAPTURE` names, if it
@@ -710,8 +707,8 @@ struct New {
 /// heard by written to `dump` (the folder, and the stream's name).
 fn came(heard: &Heard, how: How, pieces: [&Piece; 2], tell: Tell, stream: &str, dump: Option<&Path>) -> Came {
     let audio = &heard.audio;
-    let told: Vec<(f64, f64)> = match tell {
-        Tell::Truth(s) => heard.changes.iter().map(|&at| (at + s, at)).collect(),
+    let told: Vec<f64> = match tell {
+        Tell::Truth(s) => heard.changes.iter().map(|&at| at + s).collect(),
         _ => Vec::new(),
     };
     let mut hearing = hear(audio, tell.by_ear(), &told, dump.is_some());
@@ -1566,17 +1563,15 @@ fn the_analyzer_is_told_of_a_song_where_the_test_says() {
             [s, s]
         })
         .collect();
-    let heard = hear(&audio, false, &[(12.5, 11.5)], true);
+    let heard = hear(&audio, false, &[12.5], true);
     // The first sound is a song beginning; then the test's word, taken in
     // the next hundredth of a second.
     assert_eq!(heard.tells.len(), 2, "{:?}", heard.tells);
     assert!((1.5..2.0).contains(&heard.tells[0].0), "{:?}", heard.tells);
     let (at, began) = heard.tells[1];
     assert!((12.5..12.55).contains(&at), "told at {at}");
-    // (Only a song heard again is counted from where it began; any other
-    // from where it was told.)
-    let from = if again::wanted() { 11.5 } else { at };
-    assert!((began - from).abs() < 0.02, "said to have begun at {began}");
+    // (And counted from there.)
+    assert!((began - at).abs() < 0.02, "said to have begun at {began}");
     // The mind thinks twice a second once there is sound, and tells of
     // nothing.
     assert!(heard.thoughts.len() >= 24, "{} thoughts", heard.thoughts.len());

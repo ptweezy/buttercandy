@@ -3,7 +3,6 @@
 //! for the analyzer. A file or the demo, played here, is also heard a few
 //! seconds before it sounds, and scored (ahead.rs).
 
-mod again;
 pub mod ahead;
 pub mod analysis;
 pub mod arc;

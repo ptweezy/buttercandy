@@ -147,11 +147,6 @@ pub struct Follower {
     /// The power of the music just now and as it usually is (none before
     /// the first look).
     levels: Option<(f64, f64)>,
-    /// How many looks with sound in them it has heard since it began.
-    heard: usize,
-    /// How many of the looks that have sounded it is yet to hear: none, but
-    /// for a moment where it hears a song again (again.rs).
-    pub behind: usize,
     /// What the filters hand each other, and the answers at the last look.
     hand: [Vec<f32>; 2],
     answers: Vec<f32>,
@@ -248,8 +243,6 @@ impl Follower {
             semis,
             early,
             levels: None,
-            heard: 0,
-            behind: 0,
             hand: [Vec::new(), Vec::new()],
         })
     }
@@ -260,40 +253,14 @@ impl Follower {
         self.filters.iter().map(|f| f.back).sum()
     }
 
-    /// How many looks with sound in them it has heard since it began (or
-    /// began again).
-    pub fn heard(&self) -> usize {
-        self.heard
-    }
-
     /// As if nothing had sounded yet.
     pub fn begin_again(&mut self) {
         self.levels = None;
-        (self.heard, self.behind) = (0, 0);
         for filter in &mut self.filters {
             filter.past.fill(0.0);
             filter.at = 0;
         }
         self.answers.fill(0.0);
-    }
-
-    /// As if silence had sounded for as long as it hears back. (For a net
-    /// taught on songs with silence before them, as the form net is. Its
-    /// answers are to come with the next look.)
-    pub fn begin_after_silence(&mut self) {
-        self.begin_again();
-        let (shown, count) = self.shown(&[0.0; WIDTH]);
-        let [a, b] = &mut self.hand;
-        a.clear();
-        a.extend_from_slice(&shown[..count]);
-        for filter in &mut self.filters {
-            // (Each filter has been shown the same at every look.)
-            for past in filter.past.chunks_exact_mut(filter.ins) {
-                past.copy_from_slice(a);
-            }
-            filter.hear(a, b);
-            std::mem::swap(a, b);
-        }
     }
 
     /// The look as the net is shown it, and how many numbers that is.
@@ -320,7 +287,6 @@ impl Follower {
         }
         shown[HITS] = (now - usual).clamp(-3.0, 3.0) / 3.0;
         shown[HITS + 1] = (power > SILENT) as u32 as f32;
-        self.heard += (power > SILENT) as usize;
         let mut count = SHOWN;
         if self.semis {
             for (to, v) in shown[count..].iter_mut().zip(&look[SEMIS..EARLY]) {
@@ -420,36 +386,6 @@ mod tests {
         // Begun again, it has heard nothing.
         net.begin_again();
         assert_eq!(net.hear(&quiet)[0], 0.5);
-    }
-
-    #[test]
-    fn a_net_begun_after_silence_has_heard_nothing_else() {
-        let net = || Follower::read(include_bytes!("form.bin")).expect("the form net");
-        let mut rng = super::super::band::Rng(11);
-        let looks: Vec<Look> = (0..60).map(|_| std::array::from_fn(|_| 0.02 * rng.unit())).collect();
-        // One that has heard silence for longer than it hears back, and one
-        // begun as if it had, whatever it heard before: they answer the same
-        // music alike, number for number.
-        let (mut quiet, mut begun) = (net(), net());
-        let reach: usize = quiet.filters.iter().map(|f| f.past.len() / f.ins - 1).sum();
-        for _ in 0..=reach {
-            quiet.hear(&[0.0; WIDTH]);
-        }
-        looks.iter().for_each(|look| {
-            begun.hear(look);
-        });
-        assert_eq!((quiet.heard(), begun.heard()), (0, 60));
-        begun.behind = 7;
-        begun.begin_after_silence();
-        assert_eq!((begun.heard(), begun.behind), (0, 0));
-        for look in &looks {
-            assert_eq!(quiet.hear(look), begun.hear(look));
-        }
-        // (And the silence does matter: one that has heard nothing at all
-        // answers otherwise.)
-        quiet.begin_again();
-        begun.begin_after_silence();
-        assert_ne!(quiet.hear(&looks[0]), begun.hear(&looks[0]));
     }
 
     /// Any net's weights against the check file beside them, before they
