@@ -393,25 +393,37 @@ impl Word {
 /// was struck, but no longer to the look when: it says a little of several
 /// looks, and never as much as it says of a clean sound. So each look counts
 /// for as much of a hit as the net takes it for, and a drum was struck once
-/// those of the last [`LOOKS`] come to enough: a share of the most they have
-/// lately come to, so that where it hears the drums well its faint guesses
-/// go for nothing.
+/// those of the last [`LOOKS`] come to enough.
+///
+/// What is enough goes by what it has lately said. Where it hears the drums
+/// well its faint guesses go for nothing: enough is a share of the most the
+/// drum has come to. And where it tells of next to nothing there are no
+/// drums, but a guitar's strings or somebody talking: then it has to be
+/// sure.
 #[derive(Clone, Copy, Default)]
 struct Tally {
     said: [[f32; 3]; LOOKS],
     at: usize,
+    /// The most the looks have lately come to, drum by drum.
     most: [f32; 3],
+    /// How many hits a second, of all the drums, it has lately told of.
+    pace: f32,
 }
 
 /// How many looks count together.
 const LOOKS: usize = 8;
 
-/// What they have to come to (a hit the net has no doubt of comes to 1 and
-/// more): at least this much, and this share of the most they have come to
-/// over the last `LATELY` seconds or so. Drum by drum.
-const ENOUGH: [f32; 3] = [0.15, 0.1, 0.1];
-const OF_MOST: [f32; 3] = [0.5, 0.3, 0.1];
-const LATELY: f32 = 6.0;
+/// What they have to come to, drum by drum (a hit the net has no doubt of
+/// comes to 1 and more): this much at least, and this share of the most
+/// they have lately come to; and this much where the net tells of one hit a
+/// second, a quarter of it where it tells of two, and so on, but never more
+/// than 1.
+const ENOUGH: [f32; 3] = [0.1, 0.1, 0.1];
+const OF_MOST: [f32; 3] = [0.5, 0.3, 0.2];
+const ALONE: [f32; 3] = [0.8, 0.6, 0.6];
+
+/// How long what it said counts, in seconds: as the most, and for the pace.
+const LATELY: [f32; 2] = [6.0, 4.0];
 
 /// How many times as much a look with a hit counts in the net's lessons as
 /// one without (teach/teach_drums.py): it has learned to say too much by as
@@ -422,12 +434,17 @@ impl Tally {
     /// Hear what the net says of a look more. Returns what there is of each
     /// drum, as a share of what it takes to be a hit.
     fn hear(&mut self, likely: &[f32; 3], dt: f32) -> [f32; 3] {
-        self.said[self.at % LOOKS] = likely.map(|p| p / (p + DEAR * (1.0 - p)));
+        let said = likely.map(|p| p / (p + DEAR * (1.0 - p)));
+        self.said[self.at % LOOKS] = said;
         self.at += 1;
+        let [most, pace] = LATELY.map(|long| (-dt / long).exp());
+        self.pace = self.pace * pace + said.iter().sum::<f32>() / LATELY[1];
         std::array::from_fn(|c| {
             let sum: f32 = self.said.iter().map(|said| said[c]).sum();
-            self.most[c] = (self.most[c] * (-dt / LATELY).exp()).max(sum);
-            sum / ENOUGH[c].max(OF_MOST[c] * self.most[c].min(1.0))
+            self.most[c] = (self.most[c] * most).max(sum);
+            let share = OF_MOST[c] * self.most[c].min(1.0);
+            let enough = ENOUGH[c].max(share).max(ALONE[c] / (self.pace * self.pace)).min(1.0);
+            sum / enough
         })
     }
 }
@@ -624,36 +641,38 @@ mod tests {
         assert!((out[1] - (2.0f32 + 4.0).sqrt()).abs() < 1e-5, "{out:?}");
     }
 
-    /// A word spread thin over several looks tells as much as a sure one at
-    /// a single look; but not beside surer ones of late.
+    /// A word spread thin over several looks is taken for a hit among others
+    /// of its kind, but neither alone nor beside surer ones.
     #[test]
     fn what_is_said_over_a_few_looks_counts_together() {
         let dt = 0.005;
-        // The looks at which each drum's word comes to enough.
-        let told = |tally: &mut Tally, looks: usize, said: &dyn Fn(usize) -> f32| -> [usize; 3] {
+        // What a look counts for (a hit is taught as four looks without).
+        let one = |p: f32| p / (p + DEAR * (1.0 - p));
+        assert!((one(0.8) - 0.5).abs() < 1e-6);
+        // A quarter of a word at each of four looks, every 40 of them, of
+        // all three drums; and how many of those hits each was told.
+        let told = |tally: &mut Tally, hits: usize, said: f32| -> [usize; 3] {
             let mut told = [0; 3];
-            for i in 0..looks {
-                let near = tally.hear(&[said(i); 3], dt);
+            for _ in 0..hits {
+                let mut near = [0.0f32; 3];
+                for i in 0..40 {
+                    let now = tally.hear(&[if i < 4 { said } else { 0.0 }; 3], dt);
+                    (0..3).for_each(|c| near[c] = near[c].max(now[c]));
+                }
                 (0..3).for_each(|c| told[c] += usize::from(near[c] >= 1.0));
             }
             told
         };
-        // What a look counts for (a hit is taught as four looks without).
-        let one = |p: f32| p / (p + DEAR * (1.0 - p));
-        assert!((one(0.8) - 0.5).abs() < 1e-6);
-        // A tenth at each of six looks counts for little at any of them, and
-        // for enough together: from the fourth look on (for a kick from the
-        // sixth) until too few are left of them.
-        let faint = |i: usize| if i < 6 { 0.1 } else { 0.0 };
-        assert_eq!(told(&mut Tally::default(), 40, &faint), [3, 7, 7]);
-        // The same a second after a hit there was no doubt of: for a kick
-        // or a snare no more than a guess.
         let mut tally = Tally::default();
-        told(&mut tally, 200, &|i| if i < 3 { 0.95 } else { 0.0 });
-        assert_eq!(told(&mut tally, 40, &faint), [0, 0, 7]);
-        // But half a minute on it is all there is to go by.
-        told(&mut tally, 6000, &|_| 0.0);
-        assert_eq!(told(&mut tally, 40, &faint), [3, 7, 7]);
+        assert_eq!(told(&mut tally, 1, 0.25), [0; 3], "one alone");
+        told(&mut tally, 50, 0.25);
+        assert_eq!(told(&mut tally, 10, 0.25), [10; 3], "one of many");
+        // Sure ones first, and the same is a guess beside them.
+        told(&mut tally, 10, 0.95);
+        assert_eq!(told(&mut tally, 5, 0.1), [0; 3], "beside surer ones");
+        // And ten seconds of nothing on, it is one alone again.
+        told(&mut tally, 100, 0.0);
+        assert_eq!(told(&mut tally, 1, 0.25), [0; 3], "after a silence");
     }
 
     #[test]
