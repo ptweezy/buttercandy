@@ -78,6 +78,13 @@ const HATS_APART: f32 = 0.07;
 /// rates 16 looks come to 0.08 s on the nose: the hair is so that those
 /// 16 are still too soon whichever way the sum of them is rounded.)
 const KICKS_APART: f32 = 0.0801;
+
+/// And where the net tells the kicks: how soon after one another, and how
+/// hard one has to be beside the hardest of late. (What is ducked under a
+/// kick swells back a tenth of a second after it, and a bass note brings a
+/// little of what a kick does.)
+const KICKS_TOLD_APART: f32 = 0.1;
+const KICKS_ACCENT: f32 = 0.2;
 /// How long after a kick the low end is still taken for the kick's swell,
 /// and no reading of the bass line is taken, in seconds: 0.1, and a hair
 /// over, as `KICKS_APART` is over 0.08 (here it is 20 looks).
@@ -1550,6 +1557,7 @@ impl Analysis {
     /// for what is heard differently through a microphone.
     pub fn heard_by(&mut self, source: super::Source) {
         self.source = source;
+        self.drums.by_microphone(source == super::Source::Mic);
     }
 
     /// What whoever plays the music has said of it: where it comes from,
@@ -1613,6 +1621,7 @@ impl Analysis {
             self.fft = Fft::new(n);
         }
         self.drums = Drums::new(rate);
+        self.drums.by_microphone(self.source == super::Source::Mic);
         // Heard at its own pace: a whole number of samples at a time. The
         // rings hold a window, and all that may arrive at once on top.
         self.hop = ((rate as f64 * PACE).round() as usize).max(1);
@@ -2035,7 +2044,7 @@ impl Analysis {
         // on recordings of real bands it is right more often.)
         let gathered = self.drums.word == Word::Gathered;
         let kick = if gathered { &mut self.deep } else { &mut self.onsets[0] };
-        let before = (kick.since, kick.hardest);
+        let (before, told) = ((kick.since, kick.hardest), kick.count);
         let fired = kick
             .probe(&self.mags, &self.rise, bin_hz, floor, 1.0, dt)
             .filter(|_| lows >= 0.5 * band(150.0, 14_000.0));
@@ -2067,11 +2076,12 @@ impl Analysis {
         let heed = Heed {
             sure: [drums::SURE[0], drums::SURE[1] + wary, drums::SURE[2] + wary],
             apart: [
-                drums::APART[0],
+                KICKS_TOLD_APART,
                 SNARES_APART * (1.0 + 1.5 * reluctance),
                 HATS_APART * (1.0 + 1.5 * reluctance),
             ],
-            least: [0.0, ACCENT * reluctance, ACCENT * reluctance],
+            least: [KICKS_ACCENT, ACCENT * reluctance, ACCENT * reluctance],
+            thump: gathered && self.deep.count > told,
         };
         let newest = &self.samples[n - self.drums.window()..];
         let struck = self.drums.hear(newest, &self.mags, bin_hz, dt, &heed);
