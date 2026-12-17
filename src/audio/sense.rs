@@ -886,25 +886,29 @@ pub(crate) mod tests {
     }
 
     /// What is sensed of `audio` is the same at 60, 144 and 240 frames a
-    /// second, at the moments all of them draw, each value as near as the
-    /// tables say it must be.
-    fn sensed_alike(audio: &[f32], file: Option<&Song>) {
+    /// second, at the moments all of them draw (twelve a second), each value
+    /// as near as the tables say it must be at all but `but_for` of them.
+    fn sensed_alike(audio: &[f32], file: Option<&Song>, but_for: usize) {
         const FPS: [f32; 3] = [60.0, 144.0, 240.0];
         let traces = real::each(&FPS, |&fps| sensed(audio, file, fps));
         let traced = traced();
         for (fps, trace) in FPS.iter().zip(&traces).skip(1) {
             assert_eq!(trace.len(), traces[0].len());
+            let mut unlike = vec![0; traced.len()];
             for (k, (s, at60)) in trace.iter().zip(&traces[0]).enumerate() {
-                for ((name, _, within), (x, y)) in traced.iter().zip(values(s).iter().zip(&values(at60))) {
+                let pairs = values(s).into_iter().zip(values(at60));
+                for (((name, _, within), (x, y)), unlike) in traced.iter().zip(pairs).zip(&mut unlike) {
                     let number = |x: &str| x.parse::<f32>().unwrap_or(f32::NAN);
-                    let mut apart = (number(x) - number(y)).abs();
+                    let mut apart = (number(&x) - number(&y)).abs();
                     // (The line of eight goes round: its last bar's end is
                     // its first's beginning.)
                     if name == "uPhrase.bar" {
                         apart = apart.min(8.0 - apart);
                     }
+                    let alike = x == y || apart <= *within;
+                    *unlike += usize::from(!alike);
                     assert!(
-                        x == y || apart <= *within,
+                        *unlike <= but_for,
                         "{name} is {x} at {fps} fps, {:.3} s in, and {y} at 60",
                         (k + 1) as f32 / 12.0
                     );
@@ -924,18 +928,22 @@ pub(crate) mod tests {
         let mut audio = vec![0.0f32; at(1.5) + at(12.0)];
         crate::audio::demo::DemoSynth::new(band::RATE).render(&mut audio[at(1.5)..]);
         audio.extend(&band::song("pop").audio[at(7.5)..at(27.5)]);
-        sensed_alike(&audio, None);
+        sensed_alike(&audio, None, 0);
     }
 
     /// And so it is where the music is a file heard through before, whose
-    /// parts to come are known.
+    /// parts to come are known; but for a beat of it. (What is told as a
+    /// beat begins goes by the count as the last frame had it, how firmly
+    /// it is held included: of the beat before at one rate, and at another,
+    /// whose frame fell just after, of the new one.)
     #[test]
     fn a_file_is_sensed_alike_at_every_frame_rate() {
         let audio = &band::song("pop").audio[..2 * 24 * band::RATE as usize];
         let (mut song, mut surveyor) = (Song::new(1), Surveyor::new(band::RATE));
         surveyor.hear(audio, &mut song);
         surveyor.finish(&mut song);
-        sensed_alike(audio, Some(&song));
+        // (A beat, at 116 a minute, is seen at seven moments at most.)
+        sensed_alike(audio, Some(&song), 7);
     }
 
     /// A trace names every value it prints.

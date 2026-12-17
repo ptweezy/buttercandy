@@ -500,27 +500,27 @@ fn words() -> [f32; 2] {
     #[cfg(not(test))]
     [BEAT_WORD, FIRST_WORD]
 }
-/// Where a pulse net heard the song whole (see `Pulse`): what its word
-/// counts for, as `BEAT_WORD` and `FIRST_WORD` for the net that follows
-/// the music as it plays; whether the tempo it holds likeliest chooses
-/// the level each run of the song is counted at (1), and its bar the
-/// beats to the bar as well (2), or chooses the level only where the song
-/// shows none plainly (`plain_level`) and the net holds that level's tempo
-/// `NET_SURER` times as likely as any other's (3), and then its bar the
-/// beats to the bar as well (4); and whether its word on the bar goes
-/// unheard where the kick falls on nearly every beat, as that net's does.
-/// Measured on real recordings (the chosen half and the held one), the net
-/// that hears the song whole, its word counting four times what the other
-/// net's does and its tempo choosing the level everywhere (1), lays the
-/// beats of the Ballroom pieces F 92.0 and 90.8, with the tempo of 91 and
-/// 90% of them right and the first beat of 88 and 84% of their bars, where
-/// the net that follows the music as it plays did so heard through the
-/// whole file, its word counting as it does there and choosing the level
-/// only where the song shows none plainly (3): 89.7 and 89.8, 87 and 89%,
-/// 84 and 83%. Its word counted for less, it lays fewer beats right on
-/// every level; choosing the level only so (3), it counts the test band's
-/// pop song at twice its tempo; and the beats to the bar taken from its
-/// bar (2, 4) are right less often. (A test may try others.)
+/// Where a pulse net heard the song whole (see `Pulse`): what its word counts
+/// for, as `BEAT_WORD` and `FIRST_WORD` for the net that follows the music as
+/// it plays; whether the tempo it holds likeliest chooses the level each run
+/// of the song is counted at (1), and its bar the beats to the bar as well
+/// (2), or chooses the level only where the song shows none plainly
+/// (`plain_level`) and the net holds that level's tempo `NET_SURER` times as
+/// likely as any other's (3), and then its bar the beats to the bar as well
+/// (4); and whether its word on the bar goes unheard where the kick falls on
+/// nearly every beat, as that net's does. Measured on real recordings (the
+/// chosen half and the held one) with the net before this one, not leaned
+/// (`NET_LEAN`): the net that hears the song whole, its word counting four
+/// times what the other net's does and its tempo choosing the level
+/// everywhere (1), lays the beats of the Ballroom pieces F 92.0 and 90.8,
+/// with the tempo of 91 and 90% of them right and the first beat of 88 and
+/// 84% of their bars, where the net that follows the music as it plays did so
+/// heard through the whole file, its word counting as it does there and
+/// choosing the level only where the song shows none plainly (3): 89.7 and
+/// 89.8, 87 and 89%, 84 and 83%. Its word counted for less, it lays fewer
+/// beats right on every level; choosing the level only so (3), it counts the
+/// test band's pop song at twice its tempo; and the beats to the bar taken
+/// from its bar (2, 4) are right less often. (A test may try others.)
 const NET_BEAT: f32 = 8.0;
 const NET_FIRST: f32 = 4.0;
 const NET_LEVEL: u8 = 1;
@@ -528,12 +528,12 @@ const NET_FLOOR: bool = true;
 const NET_SURER: f32 = 2.0;
 /// How much likelier the faster of two levels is held than the net holds
 /// it, in logs a doubling: left to itself the net takes fast dances at half
-/// their speed, 44 in a hundred quicksteps. Measured as above, on the
-/// chosen half, it lays the beats of the Ballroom pieces F 92.9 for 92.0
-/// and those of the songs 95.9 for 95.3, and has the first beat of 89 and
-/// 97% of their bars for 88 and 96. Leaned further, slow waltzes and rumbas
-/// are counted at twice their speed. (A test may try others.)
-const NET_LEAN: f32 = 0.75;
+/// their speed, 71 in a hundred quicksteps. Measured as above, on the
+/// chosen half, it lays the beats of the Ballroom pieces F 92.8 for 89.4
+/// and those of the songs 95.8 for 94.6, and has the first beat of 89 and
+/// 95% of their bars for 84 and 94. Leaned further, sambas and waltzes are
+/// counted at twice their speed. (A test may try others.)
+const NET_LEAN: f32 = 1.5;
 fn net_lean() -> f32 {
     #[cfg(test)]
     {
