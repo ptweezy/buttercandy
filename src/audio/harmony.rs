@@ -70,7 +70,7 @@ const KEY_WORD: f32 = 0.3;
 /// and changes chord less often than the second did. Waiting 0.05 s on
 /// the net's word too told every change that much later; asked to be
 /// surer instead, 1.1 for 0.9, it changes no more often and has the chord
-/// right 81.5% of the time for 80.2, as a computer plays the songs and as
+/// right 81.0% of the time for 79.8, as a computer plays the songs and as
 /// they sound in a living room.)
 const ADVISED: [f32; 3] = [0.05, 1.1, 0.0];
 const ALONE: [f32; 3] = [0.2, 0.02, 0.15];
