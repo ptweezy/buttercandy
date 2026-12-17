@@ -145,15 +145,36 @@ class Pieces:
         `write_made_up_lessons` with `BUTTERCANDY_CAPTURE=draw`), with the
         marks of the clean ones: the two are in step."""
         out = Pieces()
-        for frames, marks, kind, rate, name in zip(self.frames, self.marks, self.kind, self.rate, self.name):
-            folder = {"made up": "kit", "stemgmd+band": "stemgmd-band"}.get(kind, kind)
-            paths = [os.path.join(root, folder, name + ending) for ending in (".frames", ".flac.frames", ".wav.frames")]
-            path = next((path for path in paths if os.path.exists(path)), None)
-            if path is None:
-                continue
-            heard, at = read_frames(path)
-            assert at == rate and len(heard) <= len(frames) + 2, f"{path} is not in step with the clean one"
-            out.add(kind + ", rooms", heard, marks, rate, name)
+        for i, (marks, kind, rate, name) in enumerate(zip(self.marks, self.kind, self.rate, self.name)):
+            heard = self.in_a_room(root, i)
+            if heard is not None:
+                out.add(kind + ", rooms", heard, marks, rate, name)
+        return out
+
+    def in_a_room(self, root: str, i: int) -> np.ndarray | None:
+        """The looks of piece `i` as it was heard through a room, if it was."""
+        folder = {"made up": "kit", "stemgmd+band": "stemgmd-band"}.get(self.kind[i], self.kind[i])
+        paths = [os.path.join(root, folder, self.name[i] + ending) for ending in (".frames", ".flac.frames", ".wav.frames")]
+        path = next((path for path in paths if os.path.exists(path)), None)
+        if path is None:
+            return None
+        heard, at = read_frames(path)
+        assert at == self.rate[i] and len(heard) <= len(self.frames[i]) + 2, f"{path} is not in step with the clean one"
+        return heard
+
+    def laid_in_rooms(self, root: str, clean: torch.Tensor) -> torch.Tensor:
+        """The looks as `laid_out` lays them, those of each piece that was
+        also heard through a room (see `through_rooms`) as they were there."""
+        out, at, of, pieces = clean.clone(), 0, 0, 0
+        for i, frames in enumerate(self.frames):
+            at += FRAMES
+            heard = self.in_a_room(root, i)
+            if heard is not None:
+                n = min(len(heard), len(frames))
+                out[at : at + n] = torch.from_numpy(heard[:n].astype(np.float16))
+                of, pieces = of + n, pieces + 1
+            at += len(frames)
+        print(f"{pieces} of the {len(self.frames)} pieces heard through a room as well, {of * PACE / 3600:.1f} hours", flush=True)
         return out
 
     def hours(self) -> float:
@@ -285,26 +306,41 @@ def slakh(pieces: Pieces, held: Pieces, data: str, frames_root: str, limit: int 
             to.add("slakh", frames, marks(sorted(notes, key=lambda n: n.on), len(frames), rate), rate, f"{split}/{track}/mix")
 
 
-def heard_anew(clean: torch.Tensor, to: torch.Tensor, rooms: drum_rooms.Rooms, share: float, narrow: float, dice: np.random.Generator) -> None:
+def heard_anew(
+    clean: torch.Tensor,
+    to: torch.Tensor,
+    rooms: drum_rooms.Rooms,
+    share: float,
+    narrow: float,
+    dice: np.random.Generator,
+    heard: torch.Tensor | None = None,
+    of_those: float = 0.0,
+) -> None:
     """Puts the looks of `clean` into `to`: a `share` of their stretches (of
     half a minute) as they would be heard through a room, another one each
-    time, and of all of them a share `narrow` with nothing above 8 kHz."""
+    time, and of all of them a share `narrow` with nothing above 8 kHz. Of
+    the stretches in a room a share `of_those` is taken from `heard`: the
+    same looks as they were heard through one."""
     long, lead, at_once = 6000, drum_rooms.LEAD, 96
     for at in range(0, len(clean), 1 << 22):
         to[at : at + (1 << 22)] = clean[at : at + (1 << 22)].to(to.device)
     starts = np.arange(lead + dice.integers(long), len(clean) - long, long)
     room, cut = dice.random(len(starts)) < share, dice.random(len(starts)) < narrow
-    for some, through in ((np.flatnonzero(room), True), (np.flatnonzero(cut & ~room), False)):
+    was = room & (dice.random(len(starts)) < of_those) if heard is not None else np.zeros(len(starts), bool)
+    for s in starts[was & ~cut].tolist():
+        to[s : s + long] = heard[s : s + long].to(to.device)
+    for some, source, through in ((room & ~was, clean, True), (cut & ~room, clean, False), (cut & was, heard, False)):
+        some = np.flatnonzero(some)
         for k in range(0, len(some), at_once):
             of = some[k : k + at_once]
-            looks = torch.stack([clean[s - lead : s + long] for s in starts[of].tolist()]).to(rooms.device)
+            looks = torch.stack([source[s - lead : s + long] for s in starts[of].tolist()]).to(rooms.device)
             if through:
-                heard = rooms.imitated(looks, torch.from_numpy(cut[of]).to(rooms.device))
+                looks = rooms.imitated(looks, torch.from_numpy(cut[of]).to(rooms.device))
             else:
-                heard = rooms.narrowed(looks)
-            heard = heard[:, lead:].to(to.dtype)
-            for s, looks in zip(starts[of].tolist(), heard):
-                to[s : s + long] = looks
+                looks = rooms.narrowed(looks)
+            looks = looks[:, lead:].to(to.dtype)
+            for s, stretch in zip(starts[of].tolist(), looks):
+                to[s : s + long] = stretch
 
 
 def struck(likely: np.ndarray, c: int, sure: float, rate: int) -> np.ndarray:
@@ -389,6 +425,8 @@ def options() -> argparse.ArgumentParser:
         help="choose the best round on all three drums as sure as 0.5 (all), or on what the app takes of the net: the snare as sure as 0.4 and the hat as 0.5 (app; and the kick as 0.5 where it is heard through rooms)",
     )
     ap.add_argument("--rooms", type=float, default=0.0, help="the share of the looks heard through a room imitated on them")
+    ap.add_argument("--heard", metavar="FRAMES", help="the pieces' .frames as they were heard through rooms, as --kept-rooms has those kept back")
+    ap.add_argument("--heard-share", type=float, default=0.5, help="the share of the looks in a room that is taken from --heard")
     ap.add_argument("--narrow", type=float, default=0.0, help="the share with nothing above 8 kHz")
     ap.add_argument("--kept-rooms", help="the .frames of pieces kept back as heard through drawn rooms, a folder for each set: to check on beside the clean ones")
     ap.add_argument("--slakh-limit", type=int, default=None, help="take only so many Slakh tracks")
@@ -401,8 +439,9 @@ def options() -> argparse.ArgumentParser:
     return ap
 
 
-def lessons(args: argparse.Namespace) -> tuple[tuple[torch.Tensor, torch.Tensor, torch.Tensor], list[Pieces]]:
-    """The looks to teach on, laid out, and the pieces kept back to check on."""
+def lessons(args: argparse.Namespace) -> tuple[tuple[torch.Tensor, torch.Tensor, torch.Tensor], list[Pieces], torch.Tensor | None]:
+    """The looks to teach on, laid out; the pieces kept back to check on; and
+    the looks once more as they were heard through rooms, if asked for."""
     pieces, held = Pieces(), Pieces()
     if args.made_up:
         made_up(pieces, held, os.path.expanduser(args.made_up))
@@ -426,17 +465,17 @@ def lessons(args: argparse.Namespace) -> tuple[tuple[torch.Tensor, torch.Tensor,
             print(f"{kind}: {len(k)} kept back, {sum(k) * PACE / 3600:.1f} hours")
     laid = pieces.laid_out({"made up": args.made_up_times})
     print(f"{len(laid[2])} looks; kicks {', snares '.join(str((laid[1][:, c] == YES).sum().item()) for c in range(2))}, hats {(laid[1][:, 2] == YES).sum().item()}", flush=True)
-    return laid, checked
+    return laid, checked, pieces.laid_in_rooms(os.path.expanduser(args.heard), laid[0]) if args.heard else None
 
 
 def main() -> None:
     args = options().parse_args()
-    laid, checked = lessons(args)
+    laid, checked, heard = lessons(args)
     for seed in args.seed.split(","):
-        teach(args, int(seed), *laid, checked, args.out.replace("{seed}", seed))
+        teach(args, int(seed), *laid, checked, args.out.replace("{seed}", seed), heard)
 
 
-def teach(args, seed: int, frames: torch.Tensor, m: torch.Tensor, own: torch.Tensor, checked: list[Pieces], to: str) -> None:
+def teach(args, seed: int, frames: torch.Tensor, m: torch.Tensor, own: torch.Tensor, checked: list[Pieces], to: str, heard: torch.Tensor | None = None) -> None:
     """Teaches a net on the looks `own` of `frames`, marked `m`, and writes
     it to `to` as it was after the round that did best on the pieces kept
     back (those heard clean and, if there are any, those heard through
@@ -458,7 +497,7 @@ def teach(args, seed: int, frames: torch.Tensor, m: torch.Tensor, own: torch.Ten
         # (Heard anew before each round: the clean looks stay as they are.)
         rooms, dice = drum_rooms.Rooms(seed, device), np.random.default_rng(seed)
         frames = frames.clone() if frames is clean else frames
-        heard_anew(clean, frames, rooms, args.rooms, args.narrow, dice)
+        heard_anew(clean, frames, rooms, args.rooms, args.narrow, dice, heard, args.heard_share)
 
     # What each input usually reads and how far it strays, so the net is shown
     # them all on one scale.
@@ -479,7 +518,7 @@ def teach(args, seed: int, frames: torch.Tensor, m: torch.Tensor, own: torch.Ten
         net.train()
         order = at = None  # (the last round's order goes before the next is drawn)
         if rooms is not None and round:
-            heard_anew(clean, frames, rooms, args.rooms, args.narrow, dice)
+            heard_anew(clean, frames, rooms, args.rooms, args.narrow, dice, heard, args.heard_share)
         order = own[torch.randperm(len(own), dtype=own.dtype)].to(frames.device)
         lately = []
         for k in range(len(own) // args.batch):
