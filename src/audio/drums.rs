@@ -953,7 +953,11 @@ mod tests {
             enough: [0.21, 0.2, 0.2],
             ..CLEAN
         };
-        let alone = |said, thump| told(&mut Tally::by(rule), 1, said, thump);
+        let alone = |said, thump| {
+            let mut tally = Tally::by(rule);
+            told(&mut tally, 25, 0.0, None);
+            told(&mut tally, 1, said, thump)
+        };
         assert_eq!(alone(0.1, THUMP), [0; 3], "both, but alone");
         assert_eq!(alone(0.0, BOOM), [0; 3], "a boom alone");
         assert_eq!(alone(0.0, BARE_BOOM), [1, 0, 0], "a bare one alone");

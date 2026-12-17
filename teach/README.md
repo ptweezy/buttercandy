@@ -355,7 +355,8 @@ in the place of `--choose app`. A net taught so hears the drums as well as
 the one in `drums.bin` and makes up next to none, so less can be asked of
 it: its faint words over a few looks are put together (`Tally` in
 `src/audio/drums.rs`), and the kicks' as well, with their own detector for
-a second witness. `BUTTERCANDY_NET_FILE` names the net and
+a second witness (wherever that hears them it is left to itself, as
+today). `BUTTERCANDY_NET_FILE` names the net and
 `BUTTERCANDY_DRUMS=gathered-anew` has it heard like that;
 `BUTTERCANDY_DRUMS=gathered` alone does the same with the net in
 `drums.bin`, by a rule of its own.
