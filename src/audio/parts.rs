@@ -39,8 +39,13 @@ use super::net::Follower;
 /// crests at least this high, with no higher crest within `APART` looks;
 /// but none in a song's first `BEGUN` looks, where what the net hears is
 /// the song beginning (on the RWC songs, none of its crests there was a
-/// change of part).
-const LEAST: f32 = 0.3;
+/// change of part). Asked for this much, it told 74% of the changes of
+/// half of those songs, and 71% of what it told were changes (F 71.1);
+/// asked for 0.3, 64% and 78% (68.7). On the other half it told them a
+/// little less well than the net before it, F 72.1 against 73.3. (It goes
+/// with the net: this one's crests stand lower than those of the net
+/// before it, which did best where 0.2 was asked, F 70.6.)
+const LEAST: f32 = 0.1;
 const APART: usize = 6 * A_SECOND;
 const BEGUN: usize = 3 * A_SECOND;
 /// A look's sound: how much there is in so many bands of the spectrum,
@@ -54,9 +59,10 @@ const ALIKE: f32 = 0.7;
 /// A stretch the net holds likeliest to be a verse or a chorus is a
 /// chorus only where it holds a chorus likelier than a verse by so much
 /// (in logs). On the RWC songs the net takes a verse for a chorus far
-/// more often than All-In-One does; leaning so far to a verse, it named
-/// the kind of part rightly 81% of the time on the songs this was chosen
-/// on and 79% on the others, where without it 77% and 76%.
+/// more often than All-In-One does; leaning so far to a verse, the net
+/// before this one named the kind of part rightly 81% of the time on the
+/// songs this was chosen on and 79% on the others, where without it 77%
+/// and 76%. (This one names it rightly 81% of the time on the first.)
 const LEAN: f32 = 0.75;
 /// The kinds of part a stretch is weighed between (as `form::KIND` has
 /// them).
@@ -329,7 +335,7 @@ mod tests {
         bump(&mut curve, 200, 0.9);
         bump(&mut curve, 260, 0.7);
         bump(&mut curve, 500, 0.6);
-        bump(&mut curve, 800, 0.2);
+        bump(&mut curve, 800, 0.5 * LEAST);
         assert_eq!(crests(&curve, LEAST, APART, BEGUN), [200, 500]);
         // Nor as the song begins, however high.
         bump(&mut curve, 30, 1.0);
