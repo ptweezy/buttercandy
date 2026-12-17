@@ -1249,6 +1249,10 @@ fn capture_floor() {
 /// comes after forty seconds of another, and in the gap a microphone hears
 /// the room. (`after_another` in real.rs asks this of a gap that the grid
 /// is told of; here it has to be heard.) Of the ballroom's, one in four.
+///
+/// With `BUTTERCANDY_GAP=silent` the microphone gives nothing at all from
+/// half a second into the gap: the most that telling the room can do for
+/// the song after it.
 #[test]
 #[ignore = "needs the recordings; prints a table"]
 fn capture_gaps() {
@@ -1256,6 +1260,7 @@ fn capture_gaps() {
     const LASTS: f64 = 12.0;
     const GAPS: [f32; 4] = [0.6, 1.2, 2.0, 3.5];
     let (test, c) = ("capture_gaps", condition());
+    let silent = std::env::var("BUTTERCANDY_GAP").is_ok_and(|v| v == "silent");
     println!("music      comes                | songs   told   after | beats F   beside the first of all");
     for music in ["rwc-p", "ballroom"] {
         let pieces = changes::set(music, held() as usize);
@@ -1290,9 +1295,16 @@ fn capture_gaps() {
             if c.mic.is_some() {
                 lived.in_a_room();
             }
-            let audio = std::mem::take(&mut lived.audio);
-            let seen = see(&c, audio, capture::seed_of(&song));
             let from = lived.placed.iter().find(|p| p.song == 1).map_or(0.0, |p| p.at);
+            let audio = std::mem::take(&mut lived.audio);
+            let mut heard = c.apply(&audio, RATE, capture::seed_of(&song));
+            drop(audio);
+            if let Some(gap) = gap.filter(|_| silent) {
+                let at = |t: f64| (t * heard.rate as f64) as usize * heard.channels;
+                let quiet = at(from - gap as f64 + 0.5)..at(from);
+                heard.audio[quiet].fill(0.0);
+            }
+            let seen = see_heard(&c, &heard);
             let change = told(&lived, &seen.tells).changes.first().and_then(|change| change.1);
             (
                 gap.and(change),
