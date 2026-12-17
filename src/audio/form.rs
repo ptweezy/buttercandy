@@ -129,8 +129,10 @@ const KIND_HOLD: usize = 5;
 /// holds it by so much (in logs) before one is named, as a song heard
 /// whole leans (`LEAN` in parts.rs). On the RWC songs, of the time the
 /// marks name an intro, a verse, a chorus or an ending, the kind shown as
-/// the music plays is then right 69% of the time, where without it 66%
-/// (on the songs it was not chosen on, 67% against 66%).
+/// the music plays was then right 69% of the time with the net before
+/// this one, where without it 66% (on the songs it was not chosen on, 67%
+/// against 66%). With this one it is right 68% of the time on the first,
+/// and in a living room 65% for that one's 58%.
 const KIND_LEAN: f32 = 0.75;
 
 /// The form net's word at a look.
