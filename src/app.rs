@@ -790,6 +790,10 @@ impl Running {
                         self.step_track(1);
                     }
                 }
+                AudioEvent::Moved(name) => {
+                    self.toast(format!("Listening to {name}"));
+                    self.device = name;
+                }
                 AudioEvent::DeviceLost(msg) => self.toast(msg),
             }
         }
