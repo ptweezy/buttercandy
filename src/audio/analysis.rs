@@ -2079,8 +2079,11 @@ impl Analysis {
         };
         let newest = &self.samples[n - self.drums.window()..];
         let struck = self.drums.hear(newest, &self.mags, bin_hz, dt, &heed);
-        // (Nothing is struck in a silence, whatever its hiss does.)
-        let sounding = self.silent_for == 0.0;
+        // (Nothing is struck in a silence, whatever its hiss does. A soft hat
+        // between two kicks counts as one itself, as no part of its spectrum
+        // stands out: gathered, the net is heard until the music has
+        // stopped.)
+        let sounding = self.silent_for == 0.0 || gathered && self.silent_for <= 1.0;
         let nets = if gathered { 0 } else { 1 };
         for (c, onset) in self.onsets.iter_mut().enumerate().skip(nets) {
             onset.tick(dt);
