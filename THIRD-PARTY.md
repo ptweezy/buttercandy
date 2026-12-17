@@ -249,33 +249,36 @@ the music it was taught on is.
   that this project makes up; on **E-GMD**, the Expanded Groove MIDI
   Dataset: L. Callender, C. Hawthorne and J. Engel, "Improving perceptual
   quality of drum transcription with the Expanded Groove MIDI Dataset",
-  arXiv:2004.00188 (2020), used under the Creative Commons Attribution 4.0
-  International License (<https://creativecommons.org/licenses/by/4.0/>);
-  on **StemGMD**: A. I. Mezza, R. Giampiccolo, A. Bernardini and
-  A. Sarti, "StemGMD: A Large-Scale Audio Dataset of Isolated Drum Stems
-  for Deep Drums Demixing", Zenodo (2023), doi:10.5281/zenodo.7860223,
-  used under that license: the drumming of the Groove MIDI Dataset
-  (J. Gillick, A. Roberts, J. Engel, D. Eck and D. Bamman, "Learning to
-  groove with inverse sequence transformations", International Conference
-  on Machine Learning (ICML) (2019), also under that license) played
-  through ten acoustic kits, heard here alone and under the rest of
-  Slakh2100's pieces; and on Slakh2100 (below), for drums as they are
-  heard under a whole band.
+  arXiv:2004.00188 (2020), <https://zenodo.org/records/4300943>, used
+  under the Creative Commons Attribution 4.0 International License
+  (<https://creativecommons.org/licenses/by/4.0/>); on **StemGMD**: A. I.
+  Mezza, R. Giampiccolo, A. Bernardini and A. Sarti, "StemGMD: A
+  Large-Scale Audio Dataset of Isolated Drum Stems for Deep Drums
+  Demixing", Zenodo (2023), in two parts, doi:10.5281/zenodo.7860223 and
+  doi:10.5281/zenodo.7882857, used under that license: the drumming of
+  the Groove MIDI Dataset (J. Gillick, A. Roberts, J. Engel, D. Eck and
+  D. Bamman, "Learning to groove with inverse sequence transformations",
+  International Conference on Machine Learning (ICML) (2019),
+  <https://magenta.tensorflow.org/datasets/groove>, also under that
+  license) played through ten acoustic kits, heard here alone and under
+  the rest of Slakh2100's pieces; and on Slakh2100 (below), for drums as
+  they are heard under a whole band.
 - **The mind** (`src/audio/mind.bin`) was taught on the owner's own
   collection of music and on songs of the Free Music Archive (below),
   played one song after another in every way a song follows a song, and
-  on **Slakh2100**: E. Manilow, G. Wichern,
-  P. Seetharaman and J. Le Roux, "Cutting music source separation some
-  Slakh: a dataset to study the impact of training data quality and
-  quantity", IEEE Workshop on Applications of Signal Processing to Audio
-  and Acoustics (WASPAA), New Paltz (2019), used under the Creative Commons
-  Attribution 4.0 International License
+  on **Slakh2100**: E. Manilow, G. Wichern, P. Seetharaman and J. Le
+  Roux, "Cutting music source separation some Slakh: a dataset to study
+  the impact of training data quality and quantity", IEEE Workshop on
+  Applications of Signal Processing to Audio and Acoustics (WASPAA), New
+  Paltz (2019), <https://zenodo.org/records/4599666>, used under the
+  Creative Commons Attribution 4.0 International License
   (<https://creativecommons.org/licenses/by/4.0/>). Slakh2100 renders
   pieces of the Lakh MIDI Dataset (C. Raffel, "Learning-based methods for
   comparing sequences, with applications to audio-to-MIDI alignment and
-  matching", PhD thesis, Columbia University (2016)), also under that
-  license, and says of every piece which instruments play when: that is
-  where the mind learned who is playing.
+  matching", PhD thesis, Columbia University (2016),
+  <https://colinraffel.com/projects/lmd/>), also under that license, and
+  says of every piece which instruments play when: that is where the mind
+  learned who is playing.
 - **The fingerprint** (`src/audio/same.bin`), which the mind tells one
   song from another by, was taught on the same: the owner's own
   collection, songs of the Free Music Archive and Slakh2100.
@@ -309,19 +312,24 @@ the music it was taught on is.
   Proceedings of the 19th International Society for Music Information
   Retrieval Conference (ISMIR), Paris (2018), 438-444, whose marks of
   which instruments are heard are under the Creative Commons Attribution
-  4.0 International License. Its ten-second clips are of recordings from
-  the Free Music Archive, each under the Creative Commons license its
-  artist chose (some of which ask that the work not be used commercially,
-  not be altered, or be shared alike); the set's own list
-  (`openmic-2018-metadata.csv`) names every clip's artist, title and
-  license. Clips of every license were taught on, and the half of the set
-  its makers keep for testing was only measured on. On Slakh2100 (above),
-  for the kinds of instrument. And on the owner's own collection and
-  songs of the Free Music Archive (below), each song taken apart into its
-  singing, its drums, its bass and the rest by **Demucs**
-  (cited below, its code and weights under the MIT License): where each
-  of those is heard in a song is what the net was taught, and nothing
-  that Demucs made is in buttercandy.
+  4.0 International License
+  (<https://creativecommons.org/licenses/by/4.0/>); the set is at
+  <https://zenodo.org/records/1432913>. Its ten-second clips are of
+  recordings from the Free Music Archive, each under a license of its
+  own, and clips of every license were used: nine in ten of the 14,915
+  that the net was taught on or chosen by are under Creative Commons
+  licenses that ask that the work not be used commercially, that it not
+  be altered, or both. `teach/openmic-clips.tsv`
+  (<https://github.com/ptweezy/buttercandy/blob/main/teach/openmic-clips.tsv>)
+  names each one's artist and title, its license, and its page on the
+  archive where it has one. The quarter of the set that its makers keep
+  for testing was only measured on. On Slakh2100 (above), for the kinds
+  of instrument. And on the owner's own collection and songs of the Free
+  Music Archive (below), each song taken apart into its singing, its
+  drums, its bass and the rest by **Demucs** (cited below, its code and
+  weights under the MIT License): where each of those is heard in a song
+  is what the net was taught, and nothing that Demucs made is in
+  buttercandy.
 - **The form nets** (`src/audio/form.bin`, and `src/audio/parts.bin`,
   which hears a file whole), which tell where a song goes over to another
   part and which kind of part it is, were taught on the owner's own
@@ -335,19 +343,20 @@ the music it was taught on is.
   (`src/audio/key_tables.rs`) was counted from the same marks. Only what
   it said of those songs was used: neither it nor anything of its is in
   buttercandy.
-- **Songs of the Free Music Archive**, chosen with **FMA**: M. Defferrard,
-  K. Benzi, P. Vandergheynst and X. Bresson, "FMA: a dataset for music
-  analysis", Proceedings of the 18th International Society for Music
-  Information Retrieval Conference (ISMIR), Suzhou (2017),
+- **Songs of the Free Music Archive**, chosen with **FMA**: M.
+  Defferrard, K. Benzi, P. Vandergheynst and X. Bresson, "FMA: a dataset
+  for music analysis", Proceedings of the 18th International Society for
+  Music Information Retrieval Conference (ISMIR), Suzhou (2017),
   arXiv:1612.01840, whose list of the archive's songs is under the
   Creative Commons Attribution 4.0 International License. What the nets
-  were taught on is drawn from 7,910 songs, each under the license its
-  artist chose: Creative Commons Attribution (CC BY) or
+  were taught on is drawn from 7,910 songs, each under the license that
+  the archive listed for it in 2017 (or, for eight of them, the license
+  its file names): Creative Commons Attribution (CC BY) or
   Attribution-ShareAlike (CC BY-SA), in versions 2.0 to 4.0; the Free Art
   License; or none, given to the public domain. `teach/fma-songs.tsv`
   (<https://github.com/ptweezy/buttercandy/blob/main/teach/fma-songs.tsv>)
   names each one's artist, title and album, its license, and its page on
-  the archive where it has one.
+  the archive, or its artist's.
 - **Old records of dance music**: sides of 78 rpm records from 1924 and
   before, in the public domain in the United States, as the Internet
   Archive's Great 78 Project transferred them with George Blood, L.P.

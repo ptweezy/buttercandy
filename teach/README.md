@@ -419,7 +419,10 @@ Nothing is marked by hand.
 - **Real instruments and a voice.** OpenMIC-2018's clips of real
   recordings are marked by people for a few instruments each
   (`openmic.py`). Every clip is under its own license, and clips of every
-  license are taught on; the set's own test half is only measured on.
+  license are taught on, nine in ten of which rule out commercial use,
+  altered versions, or both; the quarter of the set that its makers keep
+  for testing is only measured on. `openmic-clips.tsv` names every clip
+  used, and `openmic.py` run by itself writes it anew.
 - **Real recordings.** The beats, bars and chords of the songs taught on,
   and where in them a voice sings and the drums and the bass play, are
   as other nets marked them ("Recordings marked by other nets").
