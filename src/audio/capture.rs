@@ -340,11 +340,14 @@ pub fn from_env() -> Option<Condition> {
 
 /// The condition a value of `BUTTERCANDY_CAPTURE` names: none when it is
 /// unset, empty or `clean` (the measures then hear as they always have).
-/// `draw` is for teaching only, where each song draws its own.
+/// `draw` and `draw-loud` are for teaching only, where each song draws its
+/// own.
 pub fn wanted(value: Option<&str>) -> Option<Condition> {
     match value.map(str::trim) {
         None | Some("" | "clean") => None,
-        Some("draw") => panic!("BUTTERCANDY_CAPTURE=draw is for teaching, which draws a condition for each song"),
+        Some(name @ ("draw" | "draw-loud")) => {
+            panic!("BUTTERCANDY_CAPTURE={name} is for teaching, which draws a condition for each song")
+        }
         Some(name) if name.starts_with("life") => panic!(
             "BUTTERCANDY_CAPTURE={name} is a stream of songs: only the measures of streams hear one (trials/capture.rs)"
         ),
@@ -359,7 +362,7 @@ pub fn wanted(value: Option<&str>) -> Option<Condition> {
 
 /// The condition a song is taught through: as `wanted` reads
 /// `BUTTERCANDY_CAPTURE`, or with `draw`, one drawn for the song from its
-/// own seed (`Condition::draw`).
+/// own seed (`Condition::draw`; with `draw-loud`, `Condition::draw_loud`).
 pub fn for_teaching(music: &[f32]) -> Option<Condition> {
     taught(std::env::var("BUTTERCANDY_CAPTURE").ok().as_deref(), music)
 }
@@ -368,6 +371,7 @@ pub fn for_teaching(music: &[f32]) -> Option<Condition> {
 pub fn taught(value: Option<&str>, music: &[f32]) -> Option<Condition> {
     match value.map(str::trim) {
         Some("draw") => Some(Condition::draw(seed_of(music))),
+        Some("draw-loud") => Some(Condition::draw_loud(seed_of(music))),
         value => wanted(value),
     }
 }
@@ -383,9 +387,9 @@ pub fn kept_as() -> Option<(String, Vec<u8>)> {
 /// `kept_as`, for a value of `BUTTERCANDY_CAPTURE`.
 pub fn stamp_for(value: Option<&str>) -> Option<(String, Vec<u8>)> {
     let (name, digest) = match value.map(str::trim) {
-        Some("draw") => (
-            "draw".to_string(),
-            fnv(format!("{VERSION}:draw:{TEACH_SALT}").as_bytes()),
+        Some(name @ ("draw" | "draw-loud")) => (
+            name.to_string(),
+            fnv(format!("{VERSION}:{name}:{TEACH_SALT}").as_bytes()),
         ),
         value => {
             let c = wanted(value)?;
@@ -639,6 +643,17 @@ impl Condition {
                 return c;
             }
         }
+    }
+
+    /// `draw`, with the microphone driven to its limit as it is close to
+    /// loud music: one in two hundred to one in sixteen of the samples it
+    /// hears is clipped.
+    pub fn draw_loud(seed: u64) -> Self {
+        let mut drawn = Self::draw(seed);
+        if let Some(mic) = &mut drawn.mic {
+            mic.clip = dice("draw", "limit", seed, TEACH_SALT).ratio(0.005, 0.06);
+        }
+        drawn
     }
 
     /// Whether its speaker, room or microphone comes close to a named one:
@@ -4408,6 +4423,15 @@ mod tests {
         assert_eq!(taught(None, &house), None);
         assert_eq!(taught(Some("draw"), &house), Some(Condition::draw(seed_of(&house))));
         assert_ne!(taught(Some("draw"), &house), taught(Some("draw"), &rock));
+        // (The same one, its microphone at its limit.)
+        let (drawn, mut loud) = (
+            Condition::draw(seed_of(&house)),
+            taught(Some("draw-loud"), &house).unwrap(),
+        );
+        let mic = loud.mic.as_mut().unwrap();
+        assert!((0.005..=0.06).contains(&mic.clip), "{}", mic.clip);
+        mic.clip = drawn.mic.as_ref().unwrap().clip;
+        assert_eq!(loud, drawn);
         // What is kept is stamped with the definition and the version.
         assert_eq!(stamp_for(None), None);
         assert_eq!(stamp_for(Some("clean")), None);
@@ -4419,6 +4443,7 @@ mod tests {
             format!("buttercandy capture living {digest}\n")
         );
         assert_ne!(stamp_for(Some("draw")), stamp_for(Some("living")));
+        assert_ne!(stamp_for(Some("draw")), stamp_for(Some("draw-loud")));
         // Where the app would say the music comes from.
         assert_eq!(named("system").unwrap().source(), Source::System);
         assert_eq!(named("blocks").unwrap().source(), Source::System);
