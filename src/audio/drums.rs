@@ -419,10 +419,11 @@ impl Word {
 ///
 /// The kick has another witness: its own detector, which listens to the
 /// bottom of the sound alone. It takes many a bass note for a kick, so what
-/// it tells counts as a part of a word: enough among the faint ones of a
-/// room, and not by itself where the net hears the kicks well.
-#[derive(Clone, Copy, Default)]
+/// it tells counts as a part of a word: a kick that is all bottom and no
+/// click needs little more, and one the net hears nothing of is none.
+#[derive(Clone, Copy)]
 struct Tally {
+    rule: Rule,
     said: [[f32; 3]; LOOKS],
     at: usize,
     /// For how many looks more the detector's last kick counts.
@@ -436,20 +437,46 @@ struct Tally {
 /// How many looks count together.
 const LOOKS: usize = 8;
 
-/// What they have to come to, drum by drum (a hit the net has no doubt of
-/// comes to 1 and more): this much at least, and this share of the most
-/// they have lately come to; and this much where the net tells of one hit a
-/// second, a quarter of it where it tells of two, and so on, but never more
-/// than 1.
-const ENOUGH: [f32; 3] = [0.1, 0.1, 0.1];
-const OF_MOST: [f32; 3] = [0.6, 0.3, 0.2];
-const ALONE: [f32; 3] = [0.6, 1.2, 1.2];
-
 /// How long what it said counts, in seconds: as the most, and for the pace.
 const LATELY: [f32; 2] = [6.0, 4.0];
 
-/// What the detector's word on a kick counts for, and for how many looks.
-const THUMP: (f32, usize) = (0.4, 4);
+/// For how many looks the detector's word on a kick counts.
+const THUMP: usize = 4;
+
+/// What the looks have to come to, drum by drum (a hit the net has no doubt
+/// of comes to 1 and more).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Rule {
+    /// This much at least.
+    enough: [f32; 3],
+    /// This share of the most they have lately come to.
+    of_most: [f32; 3],
+    /// And this much where the net tells of one hit a second, a quarter of
+    /// it where it tells of two, and so on, but never more than 1.
+    alone: [f32; 3],
+    /// What the detector's word on a kick counts for.
+    thump: f32,
+    /// And how hard a kick has to be beside the last, so soon after it (in
+    /// seconds): what is ducked under a kick swells back behind it.
+    soon: (f32, f32),
+}
+
+/// Today's net is sure of what it hears in a clean sound. The one for rooms
+/// is to go by fainter words.
+const CLEAN: Rule = Rule {
+    enough: [0.21, 0.1, 0.1],
+    of_most: [0.7, 0.4, 0.2],
+    alone: [0.0, 1.2, 3.5],
+    thump: 0.2,
+    soon: (0.0, 0.0),
+};
+const ROOMS: Rule = Rule {
+    enough: [0.1, 0.1, 0.1],
+    of_most: [0.4, 0.3, 0.2],
+    alone: [0.3, 1.2, 1.2],
+    thump: 0.4,
+    soon: (0.2, 0.8),
+};
 
 /// How many times as much a look with a hit counts in the net's lessons as
 /// one without (teach/teach_drums.py): it has learned to say too much by as
@@ -457,6 +484,17 @@ const THUMP: (f32, usize) = (0.4, 4);
 const DEAR: f32 = 4.0;
 
 impl Tally {
+    fn by(rule: Rule) -> Self {
+        Self {
+            rule,
+            said: [[0.0; 3]; LOOKS],
+            at: 0,
+            thump: 0,
+            most: [0.0; 3],
+            pace: 0.0,
+        }
+    }
+
     /// Hear what the net says of a look more, and whether the kick's own
     /// detector has just told of one. Returns what there is of each drum, as
     /// a share of what it takes to be a hit.
@@ -466,14 +504,15 @@ impl Tally {
         self.at += 1;
         let [most, pace] = LATELY.map(|long| (-dt / long).exp());
         self.pace = self.pace * pace + said.iter().sum::<f32>() / LATELY[1];
-        self.thump = if thump { THUMP.1 } else { self.thump.saturating_sub(1) };
-        let witness = [if self.thump > 0 { THUMP.0 } else { 0.0 }, 0.0, 0.0];
+        self.thump = if thump { THUMP } else { self.thump.saturating_sub(1) };
+        let rule = &self.rule;
+        let witness = [if self.thump > 0 { rule.thump } else { 0.0 }, 0.0, 0.0];
         std::array::from_fn(|c| {
             let sum: f32 = self.said.iter().map(|said| said[c]).sum();
             self.most[c] = (self.most[c] * most).max(sum);
-            let share = OF_MOST[c] * self.most[c].min(1.0);
-            let enough = ENOUGH[c].max(share).max(ALONE[c] / (self.pace * self.pace)).min(1.0);
-            (sum + witness[c]) / enough
+            let share = rule.of_most[c] * self.most[c].min(1.0);
+            let alone = rule.alone[c] / (self.pace * self.pace).max(1e-9);
+            (sum + witness[c]) / rule.enough[c].max(share).max(alone).min(1.0)
         })
     }
 }
@@ -555,8 +594,9 @@ pub struct Drums {
     tally: Tally,
     pub near: [f32; 3],
     since: [f32; 3],
-    /// The hardest each has lately been struck.
+    /// The hardest each has lately been struck, and how hard the last time.
     hardest: [f32; 3],
+    last: [f32; 3],
 }
 
 impl Drums {
@@ -576,10 +616,11 @@ impl Drums {
             work: [Vec::new(), Vec::new()],
             likely: [0.0; 3],
             word: Word::wanted(),
-            tally: Tally::default(),
+            tally: Tally::by(CLEAN),
             near: [0.0; 3],
             since: [f32::MAX; 3],
             hardest: [0.0; 3],
+            last: [0.0; 3],
         }
     }
 
@@ -590,11 +631,10 @@ impl Drums {
             return;
         }
         self.by_microphone = so;
-        self.tally = Tally::default();
-        self.word = if so && self.for_rooms.is_some() {
-            Word::Gathered
+        (self.word, self.tally) = if so && self.for_rooms.is_some() {
+            (Word::Gathered, Tally::by(ROOMS))
         } else {
-            Word::wanted()
+            (Word::wanted(), Tally::by(CLEAN))
         };
     }
 
@@ -648,6 +688,10 @@ impl Drums {
                 std::array::from_fn(|c| word[c] * SURE[c] / heed.sure[c])
             }
         };
+        let (soon, beside) = match self.word {
+            Word::Gathered => self.tally.rule.soon,
+            Word::ByLook => (0.0, 0.0),
+        };
         std::array::from_fn(|c| {
             self.since[c] += dt;
             self.hardest[c] *= (-dt * 0.25).exp();
@@ -666,10 +710,11 @@ impl Drums {
             self.hardest[c] = self.hardest[c].max(rise);
             let strength = rise / self.hardest[c].max(1e-6);
             // (A hit too soft to count keeps none after it from counting.)
-            if strength < heed.least[c] {
+            let follows = c == 0 && self.since[c] < soon;
+            if strength < heed.least[c] || (follows && rise < beside * self.last[c]) {
                 return None;
             }
-            self.since[c] = 0.0;
+            (self.since[c], self.last[c]) = (0.0, rise);
             Some(strength.clamp(0.2, 1.0))
         })
     }
@@ -714,7 +759,7 @@ mod tests {
             }
             told
         };
-        let mut tally = Tally::default();
+        let mut tally = Tally::by(ROOMS);
         assert_eq!(told(&mut tally, 1, 0.25, false), [0; 3], "one alone");
         assert_eq!(told(&mut tally, 1, 0.0, true), [0; 3], "a thump alone");
         told(&mut tally, 50, 0.25, false);
@@ -723,10 +768,15 @@ mod tests {
         // Sure ones first, and the same is a guess beside them.
         told(&mut tally, 10, 0.95, false);
         assert_eq!(told(&mut tally, 5, 0.1, false), [0; 3], "beside surer ones");
-        assert_eq!(told(&mut tally, 5, 0.1, true), [0; 3], "a thump beside surer ones");
         // And twenty seconds of nothing on, it is one alone again.
         told(&mut tally, 100, 0.0, false);
-        assert_eq!(told(&mut tally, 1, 0.25, true), [0; 3], "after a silence");
+        assert_eq!(told(&mut tally, 1, 0.25, false), [0; 3], "after a silence");
+        // In a clean sound the net and the detector have to agree on a lone
+        // kick, however little the one says of it.
+        let mut tally = Tally::by(CLEAN);
+        assert_eq!(told(&mut tally, 5, 0.1, false), [0; 3], "a guess");
+        assert_eq!(told(&mut tally, 5, 0.0, true), [0; 3], "a bass note");
+        assert_eq!(told(&mut tally, 5, 0.1, true), [5, 0, 0], "both");
     }
 
     /// What a microphone hears goes to the net for rooms, where there is

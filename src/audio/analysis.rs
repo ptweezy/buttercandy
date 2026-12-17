@@ -79,12 +79,8 @@ const HATS_APART: f32 = 0.07;
 /// 16 are still too soon whichever way the sum of them is rounded.)
 const KICKS_APART: f32 = 0.0801;
 
-/// And where the net tells the kicks: how soon after one another, and how
-/// hard one has to be beside the hardest of late. (What is ducked under a
-/// kick swells back a tenth of a second after it, and a bass note brings a
-/// little of what a kick does.)
+/// And how soon after one another where the net tells the kicks.
 const KICKS_TOLD_APART: f32 = 0.1;
-const KICKS_ACCENT: f32 = 0.2;
 /// How long after a kick the low end is still taken for the kick's swell,
 /// and no reading of the bass line is taken, in seconds: 0.1, and a hair
 /// over, as `KICKS_APART` is over 0.08 (here it is 20 looks).
@@ -2080,7 +2076,7 @@ impl Analysis {
                 SNARES_APART * (1.0 + 1.5 * reluctance),
                 HATS_APART * (1.0 + 1.5 * reluctance),
             ],
-            least: [KICKS_ACCENT, ACCENT * reluctance, ACCENT * reluctance],
+            least: [0.0, ACCENT * reluctance, ACCENT * reluctance],
             thump: gathered && self.deep.count > told,
         };
         let newest = &self.samples[n - self.drums.window()..];
