@@ -36,6 +36,10 @@ fn noted(audio: &[f32]) -> Vec<Noted> {
     let mut a = Analysis::new();
     a.reactivity = 0.5;
     let Some(c) = capture::for_teaching(audio) else {
+        // (`BUTTERCANDY_SOURCE=mic`: what a real microphone has recorded.)
+        if std::env::var("BUTTERCANDY_SOURCE").as_deref() == Ok("mic") {
+            a.heard_by(Source::Mic);
+        }
         let tap = Tap::new();
         for frame in audio.chunks(2 * RATE as usize / 60) {
             tap.push_interleaved(frame, 2);
