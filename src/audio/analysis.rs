@@ -137,6 +137,18 @@ const NOTE_LAG: f32 = 0.03;
 /// How fast the most that stood where a partial is falls away, in seconds.
 const NOTE_HOLD: f32 = 0.4;
 
+/// How many samples the spectrum is taken of at a time: the power of two
+/// nearest 85 ms. (With as many at every rate, a headset's microphone, which
+/// hands over 16,000 a second, was heard a quarter of a second at a time, and
+/// the beat told a tenth of a second late.)
+pub(super) fn window(rate: u32) -> usize {
+    1 << (0.085 * rate as f32).log2().round().max(8.0) as u32
+}
+
+/// How many samples are at hand at the least, however few the window takes:
+/// the scope looks for a place in them to begin (`show`).
+const AT_HAND: usize = 4096;
+
 fn bin_of(freq: f32) -> usize {
     let x = (freq / F_MIN).ln() / (F_MAX / F_MIN).ln();
     (x.clamp(0.0, 1.0) * BINS as f32) as usize
@@ -1638,29 +1650,25 @@ impl Analysis {
 
     fn configure(&mut self, rate: u32) {
         self.rate = rate;
-        // Keep the analysis window near 85 ms whatever the device rate is.
-        let n = match rate {
-            0..=50_000 => 4096,
-            50_001..=100_000 => 8192,
-            _ => 16384,
-        };
+        let n = window(rate);
+        let held = n.max(AT_HAND);
         if self.fft.len() != n {
             self.fft = Fft::new(n);
         }
         self.drums = Drums::new(rate);
         self.drums.by_microphone(self.source == super::Source::Mic);
         // Heard at its own pace: a whole number of samples at a time. The
-        // rings hold a window, and all that may arrive at once on top.
+        // rings hold what is at hand, and all that may arrive at once on top.
         self.hop = ((rate as f64 * PACE).round() as usize).max(1);
         self.pace = self.hop as f32 / rate as f32;
         self.reach = rate as usize / 5;
-        let ring = (n + self.reach + 2 * self.hop).next_power_of_two();
+        let ring = (held + self.reach + 2 * self.hop).next_power_of_two();
         self.past = vec![0.0; ring];
         self.past_side = vec![0.0; ring];
         (self.fed, self.heard, self.est, self.owed) = (0, 0, 0.0, 0.0);
-        self.samples = vec![0.0; n];
+        self.samples = vec![0.0; held];
         self.mags = vec![0.0; n / 2];
-        self.side = vec![0.0; n];
+        self.side = vec![0.0; held];
         for v in [
             &mut self.side_mags,
             &mut self.mid_re,
@@ -1943,19 +1951,27 @@ impl Analysis {
     fn step(&mut self) {
         let dt = self.pace;
         self.time += dt as f64;
-        let n = self.fft.len();
+        let (n, held) = (self.fft.len(), self.samples.len());
         let mask = self.past.len() - 1;
-        let from = self.heard.wrapping_sub(n as u64) as usize;
-        for i in 0..n {
+        let from = self.heard.wrapping_sub(held as u64) as usize;
+        for i in 0..held {
             let at = from.wrapping_add(i) & mask;
             (self.samples[i], self.side[i]) = (self.past[at], self.past_side[at]);
         }
 
         // ---- spectrum -------------------------------------------------------
-        self.fft
-            .spectrum(&self.samples, &mut self.mags, &mut self.mid_re, &mut self.mid_im);
-        self.fft
-            .spectrum(&self.side, &mut self.side_mags, &mut self.side_re, &mut self.side_im);
+        self.fft.spectrum(
+            &self.samples[held - n..],
+            &mut self.mags,
+            &mut self.mid_re,
+            &mut self.mid_im,
+        );
+        self.fft.spectrum(
+            &self.side[held - n..],
+            &mut self.side_mags,
+            &mut self.side_re,
+            &mut self.side_im,
+        );
         let bin_hz = self.rate as f32 / n as f32;
 
         // ---- silence --------------------------------------------------------
@@ -2159,7 +2175,7 @@ impl Analysis {
             least: [0.0, ACCENT * reluctance, ACCENT * reluctance],
             thump: (gathered && self.deep.count > told).then(|| lows * lows / all.max(1e-12)),
         };
-        let newest = &self.samples[n - self.drums.window()..];
+        let newest = &self.samples[held - self.drums.window()..];
         let mut struck = self.drums.hear(newest, &self.mags, bin_hz, dt, &heed);
         // (A kick that its own detector told of too is as hard as that says.)
         if self.drums.thumped() {
@@ -2846,7 +2862,7 @@ impl Analysis {
         // Start on a rising zero crossing so the scope holds still.
         let span = BINS * 2;
         let mut start = 0;
-        for i in 1..n.saturating_sub(span + 1) {
+        for i in 1..self.samples.len() - (span + 1) {
             if self.samples[i - 1] < 0.0 && self.samples[i] >= 0.0 {
                 start = i;
                 break;
@@ -3087,6 +3103,61 @@ pub(crate) mod tests {
         assert!(a.idle < 0.05);
         let peak_bin = (0..BINS).max_by_key(|&i| a.tex[i]).unwrap();
         assert!((peak_bin as i32 - bin_of(80.0) as i32).abs() < 12, "peak at {peak_bin}");
+    }
+
+    #[test]
+    fn the_window_is_about_as_long_at_every_rate() {
+        let windows = [
+            (8_000, 512),
+            (16_000, 1024),
+            (24_000, 2048),
+            (32_000, 2048),
+            (44_100, 4096),
+            (48_000, 4096),
+            (88_200, 8192),
+            (96_000, 8192),
+            (192_000, 16_384),
+        ];
+        for (rate, samples) in windows {
+            assert_eq!(window(rate), samples, "at {rate} Hz");
+        }
+    }
+
+    /// A headset's microphone hands over far fewer samples a second, and its
+    /// kicks are told as soon as any other's.
+    #[test]
+    fn a_slow_device_is_heard_as_soon() {
+        let thump = |t: f32| {
+            let p = t % 0.5;
+            0.8 * (TAU * 60.0 * p).sin() * (-p * 14.0).exp() * smoothstep(0.0, 0.008, p)
+        };
+        // The frames of the picture, 240 a second, at which a kick is new.
+        let kicks_told = |rate: u32| {
+            let (tap, mut a) = (Tap::new(), Analysis::new());
+            tap.set_rate(rate);
+            let (mut told, mut count, mut played) = (Vec::new(), 0.0, 0);
+            for frame in 1..=4 * 240 {
+                let until = (frame as f64 * rate as f64 / 240.0).round() as usize;
+                let chunk: Vec<f32> = (played..until).map(|i| thump(i as f32 / rate as f32)).collect();
+                played = until;
+                tap.push_interleaved(&chunk, 1);
+                a.update(Some(&tap), 1.0 / 240.0);
+                if a.beat.count > count {
+                    count = a.beat.count;
+                    told.push(frame as f32 / 240.0);
+                }
+            }
+            told
+        };
+        let fast = kicks_told(48_000);
+        assert!(fast.len() >= 6, "{fast:?}");
+        for rate in [8_000, 16_000, 24_000] {
+            let slow = kicks_told(rate);
+            assert_eq!(slow.len(), fast.len(), "at {rate} Hz: {slow:?}, at 48,000: {fast:?}");
+            for (slow, fast) in slow.iter().zip(&fast) {
+                assert!((slow - fast).abs() < 0.02, "at {rate} Hz {slow}, at 48,000 {fast}");
+            }
+        }
     }
 
     #[test]

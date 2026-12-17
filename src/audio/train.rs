@@ -40,19 +40,11 @@ const EITHER: u8 = 2;
 /// How much more a hit missed costs than one made up: hits are few.
 const DEAR: f32 = 4.0;
 
-/// The long spectrum's size at a sample rate, as the analyzer has it.
-pub fn long_len(rate: u32) -> usize {
-    match rate {
-        0..=50_000 => 4096,
-        50_001..=100_000 => 8192,
-        _ => 16384,
-    }
-}
-
 /// Every hop's look at a sound (one channel), as the analyzer would take
 /// them.
 pub fn looks(mono: &[f32], rate: u32) -> Vec<Frame> {
-    let n = long_len(rate);
+    // (The long spectrum is as long as the analyzer has it.)
+    let n = super::analysis::window(rate);
     let hop = ((rate as f64 * PACE).round() as usize).max(1);
     let mut ear = Ear::new(rate);
     let mut fft = Fft::new(n);
