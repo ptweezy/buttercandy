@@ -357,12 +357,19 @@ be:
   ```
 
 In a room the net no longer says to the look when a drum was struck: it
-says a little of several. `BUTTERCANDY_DRUMS=gathered` has the measures take
-its word on the last eight looks together (`Tally` in `src/audio/drums.rs`),
-the kicks' as well, and `BUTTERCANDY_NET_FILE` names the net to hear with.
-`real_drums` with `BUTTERCANDY_CAPTURE=living` (or any other condition) says
-how much of the drums is heard, and `hits_without_drums` what is told of
-them where there are none. The app itself does neither yet.
+says a little of several. So its word on the last eight looks is taken
+together (`Tally` in `src/audio/drums.rs`), and the kicks' as well, with
+their own detector for a second witness.
+
+Such a net is for microphones alone: where the sound is clean, today's
+hears electronic music better. `BUTTERCANDY_ROOM_NET` names the one to hear
+with whenever a microphone listens (`Analysis::heard_by`), and
+`BUTTERCANDY_DRUMS=gathered` takes today's net at its gathered word too,
+wherever it is the one that hears. `BUTTERCANDY_NET_FILE` still names a net
+to hear with in its place. `real_drums` with `BUTTERCANDY_CAPTURE=living`
+(or any other condition) says how much of the drums is heard, and
+`hits_without_drums` what is told of them where there are none. The app
+itself has neither yet.
 
 ## How the hold of the beat is fitted
 
