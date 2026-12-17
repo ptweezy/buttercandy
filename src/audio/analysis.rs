@@ -8,7 +8,7 @@ use std::f32::consts::{FRAC_PI_4, TAU};
 
 use super::again::{self, Again};
 use super::ahead::Ahead;
-use super::drums::{self, Drums, Heed};
+use super::drums::{self, Drums, Heed, LowEnd, Word};
 use super::feel::Feel;
 use super::fft::Fft;
 use super::form::Form;
@@ -1222,6 +1222,11 @@ pub struct Analysis {
     pub(super) partials: Vec<(f32, f32)>,
     /// The kick, the snare and the hats are heard by a net of their own.
     pub(super) drums: Drums,
+    /// Where the net tells the kicks too: the low end as it has lately
+    /// been, and their own detector, which then keeps its hits to itself
+    /// (how heavy they are is still learned from them).
+    low_end: LowEnd,
+    deep: Onset,
     /// What the grid was told at each hop since this was last emptied,
     /// where whoever hears a file through asks for it kept (survey.rs).
     pub hops: Option<Vec<grid::Hop>>,
@@ -1504,6 +1509,8 @@ impl Analysis {
             partials: Vec::with_capacity(64),
             note_pitch: [0.0; 4],
             drums: Drums::new(48_000),
+            low_end: LowEnd::default(),
+            deep: Onset::new(30.0, 150.0, KICKS_APART, 5.0),
             #[cfg(test)]
             told: None,
             looker: Looker::new(),
@@ -1577,6 +1584,7 @@ impl Analysis {
     /// for what is heard differently through a microphone.
     pub fn heard_by(&mut self, source: super::Source) {
         self.source = source;
+        self.drums.by_microphone(source == super::Source::Mic);
     }
 
     /// What whoever plays the music has said of it: where it comes from,
@@ -1640,6 +1648,7 @@ impl Analysis {
             self.fft = Fft::new(n);
         }
         self.drums = Drums::new(rate);
+        self.drums.by_microphone(self.source == super::Source::Mic);
         // Heard at its own pace: a whole number of samples at a time. The
         // rings hold a window, and all that may arrive at once on top.
         self.hop = ((rate as f64 * PACE).round() as usize).max(1);
@@ -2108,8 +2117,9 @@ impl Analysis {
         // all that is new is down there, and it is no bass note. (The drum
         // net below hears kicks too, but this is the better ear for them:
         // on recordings of real bands it is right more often.)
-        let kick = &mut self.onsets[0];
-        let before = (kick.since, kick.hardest);
+        let gathered = self.drums.word == Word::Gathered;
+        let kick = if gathered { &mut self.deep } else { &mut self.onsets[0] };
+        let (before, told) = ((kick.since, kick.hardest), kick.count);
         let fired = kick
             .probe(&self.mags, &self.rise, bin_hz, floor, 1.0, dt)
             .filter(|_| lows >= 0.5 * band(150.0, 14_000.0));
@@ -2138,25 +2148,60 @@ impl Analysis {
         // so a busy hi-hat line thins out to its accents.
         let reluctance = 1.0 - keen.clamp(0.0, 1.0);
         let wary = WARY * (reluctance - 0.5);
+        let all = lows * lows + band(150.0, 14_000.0).powi(2);
         let heed = Heed {
             sure: [drums::SURE[0], drums::SURE[1] + wary, drums::SURE[2] + wary],
             apart: [
-                drums::APART[0],
+                KICKS_APART,
                 SNARES_APART * (1.0 + 1.5 * reluctance),
                 HATS_APART * (1.0 + 1.5 * reluctance),
             ],
             least: [0.0, ACCENT * reluctance, ACCENT * reluctance],
+            thump: (gathered && self.deep.count > told).then(|| lows * lows / all.max(1e-12)),
         };
         let newest = &self.samples[n - self.drums.window()..];
-        let struck = self.drums.hear(newest, &self.mags, bin_hz, dt, &heed);
-        // (Nothing is struck in a silence, whatever its hiss does.)
-        let sounding = self.silent_for == 0.0;
-        for (c, onset) in self.onsets.iter_mut().enumerate().skip(1) {
+        let mut struck = self.drums.hear(newest, &self.mags, bin_hz, dt, &heed);
+        // (A kick that its own detector told of too is as hard as that says.)
+        if self.drums.thumped() {
+            struck[0] = struck[0].map(|_| self.deep.hits[0]);
+        }
+        // (Nothing is struck in a silence, whatever its hiss does. A soft hat
+        // between two kicks counts as one itself, as no part of its spectrum
+        // stands out: gathered, the net is heard until the music has
+        // stopped.)
+        let sounding = self.silent_for == 0.0 || gathered && self.silent_for <= 1.0;
+        let nets = if gathered { 0 } else { 1 };
+        for (c, onset) in self.onsets.iter_mut().enumerate().skip(nets) {
             onset.tick(dt);
-            onset.near(self.drums.likely[c] / heed.sure[c]);
+            onset.near(self.drums.near[c]);
             if let Some(strength) = struck[c].filter(|_| sounding) {
                 onset.strike(strength);
             }
+        }
+        // What pulses with the low end goes by the kicks where a small
+        // speaker or a microphone has left nothing of it.
+        if gathered {
+            self.low_end.hear(lows, band(150.0, 14_000.0), dt);
+            let kick = struck[0].filter(|_| sounding && self.low_end.gone());
+            if let Some(strength) = kick.filter(|_| self.beat.heard[0] > self.beat.gap) {
+                self.beat.since = 0.0;
+                self.beat.strike(strength);
+            }
+        }
+        #[cfg(test)]
+        {
+            let within = |v: &[f32], lo: f32, hi: f32| {
+                let k0 = ((lo / bin_hz).round() as usize).clamp(1, last);
+                let k1 = ((hi / bin_hz).round() as usize).clamp(k0 + 1, last);
+                v[k0..k1].iter().map(|m| m * m).sum::<f32>().sqrt()
+            };
+            self.drums.note(
+                self.heard as f64 / self.rate as f64,
+                std::array::from_fn(|v| self.onsets[v].count > counted[v]),
+                self.onsets[0].nearness(),
+                |lo, hi| within(&self.rise, lo, hi),
+                |lo, hi| within(&self.mags, lo, hi),
+            );
         }
 
         // A note: partials arriving in the mids, more than lately. (The
@@ -3063,6 +3108,48 @@ pub(crate) mod tests {
         let ages = a.beat.ages;
         assert!(ages[0] < 0.5 && ages[0] < ages[1] && ages[1] < ages[2], "ages {ages:?}");
         assert!((ages[1] - ages[0] - 0.5).abs() < 0.05, "ages {ages:?}");
+    }
+
+    /// Where a speaker or a microphone has left nothing of the low end, the
+    /// net tells the kicks, if its word is taken for them, and what pulses
+    /// with the low end goes by them.
+    #[test]
+    fn kicks_without_a_low_end_are_told_by_the_net() {
+        use super::super::drums::{INPUTS, Layer, Net, SHORT};
+        // A net that takes whatever rises between 300 and 400 Hz for a kick.
+        let net = || {
+            let mut weights = vec![0.0; 3 * INPUTS];
+            (weights[5], weights[4 * SHORT + 5]) = (4.0, -4.0);
+            let bias = vec![-4.0, -20.0, -20.0];
+            Net(vec![Layer {
+                ins: INPUTS,
+                outs: 3,
+                weights,
+                bias,
+            }])
+        };
+        // A thump every half second, every other one softer.
+        let heard = |word: Word, hz: f32| {
+            let (tap, mut a) = (Tap::new(), Analysis::new());
+            a.drums = Drums::with(net(), 48_000);
+            a.drums.word = word;
+            feed(&tap, &mut a, 4.0, |t| {
+                let (p, loud) = (t % 0.5, if t % 1.0 < 0.5 { 0.8 } else { 0.5 });
+                loud * (TAU * hz * p).sin() * (-p * 14.0).exp() * smoothstep(0.0, 0.008, p)
+            });
+            let kick = &a.onsets[0];
+            (kick.count, a.beat.count, kick.ages, kick.hits)
+        };
+        let (kicks, _, _, hard) = heard(Word::ByLook, 60.0);
+        assert!((7.0..=8.0).contains(&kicks), "{kicks} kicks in the low end");
+        // (Once the detector is trusted with them, they are as hard as ever.)
+        assert_eq!(heard(Word::Gathered, 60.0).3[..2], hard[..2]);
+        let (kicks, beats, _, _) = heard(Word::ByLook, 350.0);
+        assert_eq!((kicks, beats), (0.0, 0.0));
+        let (kicks, beats, ages, _) = heard(Word::Gathered, 350.0);
+        assert!((7.0..=8.0).contains(&kicks), "{kicks} kicks above it");
+        assert_eq!(beats, kicks);
+        assert!((ages[1] - ages[0] - 0.5).abs() < 0.02, "{ages:?}");
     }
 
     /// White noise from a small linear congruential generator, -1..1.

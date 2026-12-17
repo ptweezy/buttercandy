@@ -115,16 +115,18 @@ pub const BATTERY: [&str; 12] = [
 /// late, `system` with a stopped player's silence handed over as zeros
 /// (loopback that does not stall), and `living` through the strong noise
 /// suppression some systems put on a microphone. Each rolls its twin's
-/// dice, so that only what sets it apart differs.
-pub const APART: [&str; 3] = ["blocks-smooth", "system-zeros", "suppressed"];
+/// dice, so that only what sets it apart differs. And `laptop`, one that
+/// hears its own speakers, which have no low end.
+pub const APART: [&str; 4] = ["blocks-smooth", "system-zeros", "suppressed", "laptop"];
 
-/// Whose dice a condition rolls: its own, or its twin's.
+/// Whose dice a condition rolls: its own, or its twin's (one without some
+/// of its parts, the whole one's).
 fn twin(name: &str) -> &str {
-    match name {
+    match name.split("-no-").next().unwrap_or(name) {
         "blocks-smooth" => "blocks",
         "system-zeros" => "system",
         "suppressed" => "living",
-        _ => name,
+        name => name,
     }
 }
 
@@ -147,8 +149,56 @@ pub fn clean() -> Condition {
     }
 }
 
-/// A named condition (the battery's, or one reported apart).
+/// A named condition with some of its parts turned off, to tell which of
+/// them costs what: "living-no-agc", "living-no-room-no-noise". The others
+/// are as they were, and so are its dice (`twin`). The parts:
+/// - `speaker`: it plays the music as it is, from where it stood;
+/// - `limiter`: the speaker's, or its compressor;
+/// - `room`: the speaker is heard with nothing around it;
+/// - `noise`: what else sounds, and the microphone's own hiss;
+/// - `agc`: the gain control;
+/// - `clip`: what is too loud for the microphone;
+/// - `mic`: what the microphone's response takes from the sound;
+/// - `lowcut` and `topcut`: what the speaker and the microphone take from
+///   the low end and from the top.
+fn without(name: &str) -> Option<Condition> {
+    let (whole, parts) = name.split_once("-no-")?;
+    let mut c = Condition {
+        name: name.into(),
+        ..named(whole)?
+    };
+    for part in parts.split("-no-") {
+        let (speaker, mic) = (c.speaker.as_mut(), c.mic.as_mut());
+        match part {
+            "speaker" => speaker.map(|s| (s.curve, s.squeeze) = (Vec::new(), None)),
+            "limiter" => speaker.map(|s| s.squeeze = None),
+            "room" => c.room.take().map(|_| ()),
+            "noise" => {
+                c.noise.clear();
+                mic.map(|m| m.hiss = -200.0)
+            }
+            "agc" => mic.map(|m| m.agc = None),
+            "clip" => mic.map(|m| m.clip = 0.0),
+            "mic" => mic.map(|m| m.curve.clear()),
+            "lowcut" | "topcut" => {
+                let cut = if part == "lowcut" { Shape::High } else { Shape::Low };
+                for curve in [speaker.map(|s| &mut s.curve), mic.map(|m| &mut m.curve)] {
+                    curve?.retain(|f| f.shape != cut);
+                }
+                Some(())
+            }
+            _ => None,
+        }?;
+    }
+    Some(c)
+}
+
+/// A named condition (the battery's, or one reported apart), or one of
+/// them without some of its parts (`without`).
 pub fn named(name: &str) -> Option<Condition> {
+    if name.contains("-no-") {
+        return without(name);
+    }
     let blocks = Deliver {
         blocks: Blocks::Drawn,
         jitter: 0.3,
@@ -201,6 +251,17 @@ pub fn named(name: &str) -> Option<Condition> {
                 ..Mic::named("laptop")?
             });
             c.noise = vec![Noise::Fan(Level::Snr(35.0))];
+        }
+        // (As loud, and as far over the noise, as a real one recorded itself
+        // on 2026-12-16. Its speaker and microphone together took as much of
+        // the low end as this speaker alone, `laptop-no-mic`: 21 dB at 100 Hz.)
+        "laptop" => {
+            (c.speaker, c.room, c.distance) = (Speaker::named("laptop"), Room::named("living"), 0.5);
+            c.mic = Some(Mic {
+                level: -25.0,
+                ..Mic::named("laptop")?
+            });
+            c.noise = vec![Noise::Fan(Level::Snr(28.0))];
         }
         "phone" => {
             (c.speaker, c.room, c.distance) = (Speaker::named("phone"), Room::named("bedroom"), 1.0);
@@ -279,11 +340,14 @@ pub fn from_env() -> Option<Condition> {
 
 /// The condition a value of `BUTTERCANDY_CAPTURE` names: none when it is
 /// unset, empty or `clean` (the measures then hear as they always have).
-/// `draw` is for teaching only, where each song draws its own.
+/// `draw` and `draw-loud` are for teaching only, where each song draws its
+/// own.
 pub fn wanted(value: Option<&str>) -> Option<Condition> {
     match value.map(str::trim) {
         None | Some("" | "clean") => None,
-        Some("draw") => panic!("BUTTERCANDY_CAPTURE=draw is for teaching, which draws a condition for each song"),
+        Some(name @ ("draw" | "draw-loud")) => {
+            panic!("BUTTERCANDY_CAPTURE={name} is for teaching, which draws a condition for each song")
+        }
         Some(name) if name.starts_with("life") => panic!(
             "BUTTERCANDY_CAPTURE={name} is a stream of songs: only the measures of streams hear one (trials/capture.rs)"
         ),
@@ -298,7 +362,7 @@ pub fn wanted(value: Option<&str>) -> Option<Condition> {
 
 /// The condition a song is taught through: as `wanted` reads
 /// `BUTTERCANDY_CAPTURE`, or with `draw`, one drawn for the song from its
-/// own seed (`Condition::draw`).
+/// own seed (`Condition::draw`; with `draw-loud`, `Condition::draw_loud`).
 pub fn for_teaching(music: &[f32]) -> Option<Condition> {
     taught(std::env::var("BUTTERCANDY_CAPTURE").ok().as_deref(), music)
 }
@@ -307,6 +371,7 @@ pub fn for_teaching(music: &[f32]) -> Option<Condition> {
 pub fn taught(value: Option<&str>, music: &[f32]) -> Option<Condition> {
     match value.map(str::trim) {
         Some("draw") => Some(Condition::draw(seed_of(music))),
+        Some("draw-loud") => Some(Condition::draw_loud(seed_of(music))),
         value => wanted(value),
     }
 }
@@ -322,9 +387,9 @@ pub fn kept_as() -> Option<(String, Vec<u8>)> {
 /// `kept_as`, for a value of `BUTTERCANDY_CAPTURE`.
 pub fn stamp_for(value: Option<&str>) -> Option<(String, Vec<u8>)> {
     let (name, digest) = match value.map(str::trim) {
-        Some("draw") => (
-            "draw".to_string(),
-            fnv(format!("{VERSION}:draw:{TEACH_SALT}").as_bytes()),
+        Some(name @ ("draw" | "draw-loud")) => (
+            name.to_string(),
+            fnv(format!("{VERSION}:{name}:{TEACH_SALT}").as_bytes()),
         ),
         value => {
             let c = wanted(value)?;
@@ -578,6 +643,17 @@ impl Condition {
                 return c;
             }
         }
+    }
+
+    /// `draw`, with the microphone driven to its limit as it is close to
+    /// loud music: one in two hundred to one in sixteen of the samples it
+    /// hears is clipped.
+    pub fn draw_loud(seed: u64) -> Self {
+        let mut drawn = Self::draw(seed);
+        if let Some(mic) = &mut drawn.mic {
+            mic.clip = dice("draw", "limit", seed, TEACH_SALT).ratio(0.005, 0.06);
+        }
+        drawn
     }
 
     /// Whether its speaker, room or microphone comes close to a named one:
@@ -3397,6 +3473,7 @@ mod tests {
                 "room",
                 "living",
                 "suppressed",
+                "laptop",
                 "phone",
                 "desk",
                 "party",
@@ -4220,6 +4297,11 @@ mod tests {
         assert_eq!(c("headset").mic.unwrap().name, "headset");
         assert_eq!(c("desk").mic.unwrap().suppress, Suppress::Mild);
         assert_eq!(c("suppressed").mic.unwrap().suppress, Suppress::Strong);
+        let laptop = c("laptop");
+        assert_eq!(
+            (laptop.speaker.unwrap().name, laptop.mic.unwrap().name),
+            ("laptop".into(), "laptop".into())
+        );
         let system = c("system");
         assert!(system.codec.is_some() && system.deliver.stall && system.deliver.rate == 44_100);
         assert!(!c("system-zeros").deliver.stall);
@@ -4254,6 +4336,45 @@ mod tests {
         moved.distance += 0.01;
         assert_ne!(moved.digest(), c("living").digest());
         assert_eq!(c("living").digest(), c("living").digest());
+    }
+
+    #[test]
+    fn a_condition_is_heard_without_some_of_its_parts() {
+        let c = |name: &str| named(name).unwrap();
+        let living = c("living");
+        let mut plain = living.clone();
+        plain.name = "living-no-agc".into();
+        plain.mic.as_mut().unwrap().agc = None;
+        assert_eq!(c("living-no-agc"), plain);
+        plain.name = "living-no-agc-no-room".into();
+        plain.room = None;
+        assert_eq!(c("living-no-agc-no-room"), plain);
+        // The cuts are the passes of the speaker and the microphone, and a
+        // speaker that takes nothing from the sound still stands there.
+        let curves = |c: &Condition| [c.speaker.clone().unwrap().curve, c.mic.clone().unwrap().curve].concat();
+        assert!(curves(&c("living-no-lowcut")).iter().all(|f| f.shape != Shape::High));
+        assert!(curves(&c("living-no-topcut")).iter().all(|f| f.shape != Shape::Low));
+        assert_eq!(curves(&c("living-no-lowcut-no-topcut")).len(), 2);
+        let bare = c("living-no-speaker").speaker.unwrap();
+        assert!(bare.curve.is_empty() && bare.squeeze.is_none() && bare.mono);
+        assert!(c("living-no-noise").noise.is_empty() && c("living-no-mic").mic.unwrap().curve.is_empty());
+        // Its dice are the whole one's: with the gain control off, the rest
+        // is the same to the bit.
+        let music = excerpt("rock", 4.0);
+        let mut off = living.clone();
+        off.mic.as_mut().unwrap().agc = None;
+        let (a, b) = (off.apply(&music, RATE, 2), c("living-no-agc").apply(&music, RATE, 2));
+        assert_eq!(bits(&a.audio), bits(&b.audio));
+        // What is no part of one names nothing, nor what it does not have.
+        for name in [
+            "living-no-",
+            "living-no-window",
+            "system-no-room",
+            "clean-no-speaker",
+            "nowhere-no-agc",
+        ] {
+            assert!(named(name).is_none(), "{name}");
+        }
     }
 
     #[test]
@@ -4302,6 +4423,15 @@ mod tests {
         assert_eq!(taught(None, &house), None);
         assert_eq!(taught(Some("draw"), &house), Some(Condition::draw(seed_of(&house))));
         assert_ne!(taught(Some("draw"), &house), taught(Some("draw"), &rock));
+        // (The same one, its microphone at its limit.)
+        let (drawn, mut loud) = (
+            Condition::draw(seed_of(&house)),
+            taught(Some("draw-loud"), &house).unwrap(),
+        );
+        let mic = loud.mic.as_mut().unwrap();
+        assert!((0.005..=0.06).contains(&mic.clip), "{}", mic.clip);
+        mic.clip = drawn.mic.as_ref().unwrap().clip;
+        assert_eq!(loud, drawn);
         // What is kept is stamped with the definition and the version.
         assert_eq!(stamp_for(None), None);
         assert_eq!(stamp_for(Some("clean")), None);
@@ -4313,6 +4443,7 @@ mod tests {
             format!("buttercandy capture living {digest}\n")
         );
         assert_ne!(stamp_for(Some("draw")), stamp_for(Some("living")));
+        assert_ne!(stamp_for(Some("draw")), stamp_for(Some("draw-loud")));
         // Where the app would say the music comes from.
         assert_eq!(named("system").unwrap().source(), Source::System);
         assert_eq!(named("blocks").unwrap().source(), Source::System);

@@ -8,6 +8,7 @@
 mod arc;
 mod capture;
 mod changes;
+mod drums;
 mod grid;
 mod level;
 mod phrase;

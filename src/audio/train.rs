@@ -130,7 +130,7 @@ fn lesson(seed: u32) -> (Lesson, kit::Clip) {
     let rate = rate_of(seed);
     let mut audio = Vec::new();
     Resampler::new(RATE, rate).process(&clip.audio, &mut audio);
-    let looks = looks(&mono(&audio), rate);
+    let looks = looks(&super::teach::one_channel(&audio, rate), rate);
     let marks = marks(&clip, looks.len(), rate);
     (Lesson { looks, marks }, clip)
 }
@@ -597,11 +597,13 @@ fn teach_the_drums() {
 /// each piece's looks (a `.frames` file, see teach.rs) and beside it what
 /// each look should be taken for (`.marks`: three bytes a look, one for
 /// each drum; 0 no, 1 yes, 2 either). `BUTTERCANDY_TO` names the folder,
-/// `BUTTERCANDY_CLIPS` and `BUTTERCANDY_FIRST` the pieces, as above.
+/// `BUTTERCANDY_CLIPS` and `BUTTERCANDY_FIRST` the pieces, as above, and
+/// `BUTTERCANDY_CAPTURE` what they are heard through (teach.rs).
 #[test]
 #[ignore = "writes what the nets are taught on; needs BUTTERCANDY_TO"]
 fn write_made_up_lessons() {
     let to = std::path::PathBuf::from(std::env::var("BUTTERCANDY_TO").expect("BUTTERCANDY_TO names a folder"));
+    super::teach::stamped(&to);
     std::fs::create_dir_all(&to).expect("a folder to write to");
     let first: u32 = number("BUTTERCANDY_FIRST", 0);
     let seeds: Vec<u32> = (first..first + number("BUTTERCANDY_CLIPS", 2400)).collect();
