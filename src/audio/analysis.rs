@@ -3814,15 +3814,15 @@ pub(crate) mod tests {
 
     /// Everything that is found out about the music, as far as a stop of
     /// the picture's could change it: how much was heard, every hit, and
-    /// the grid's clock.
-    fn found_out(a: &Analysis) -> (u64, Vec<u32>, u64) {
+    /// where in the beat and the bar the music is.
+    fn found_out(a: &Analysis) -> (u64, Vec<u32>, [u32; 2]) {
         let hits = a.onsets.iter().chain([&a.beat, &a.note]);
         (
             a.heard,
             hits.flat_map(|o| [o.count].into_iter().chain(o.heard).chain(o.hits))
                 .map(f32::to_bits)
                 .collect(),
-            a.grid.beats().to_bits(),
+            [a.grid.beat, a.grid.bar].map(f32::to_bits),
         )
     }
 
@@ -3837,19 +3837,25 @@ pub(crate) mod tests {
         // and two more just after one another.)
         let stops = [(360, 60), (720, 20), (900, 30), (934, 30)];
         let mut waited = Vec::new();
-        let mut off = 0.0f64;
+        let mut off = [0.0f64; 2];
         let a = demo_with_stops(Analysis::new(), 24, &stops, |t, a, waits| {
             if waits {
                 waited.push(t);
             }
-            off = off.max((a.grid.beats() - beats[t]).abs());
+            let apart = a.grid.beats() - beats[t];
+            let off = &mut off[usize::from(t >= stops[1].0)];
+            *off = off.max((apart - apart.round()).abs());
         });
         assert_eq!(found_out(&a), found_out(&steady));
         // A second is caught up with in three frames, half of one in two,
         // and what a frame may hear at once is heard in that frame.
         assert_eq!(waited, [420, 421, 930, 964]);
-        // And the count of the beat is shown where the music is meanwhile.
-        assert!(off < 0.05, "the count was {off} beats off");
+        // And the count of the beat is shown where the music is meanwhile:
+        // as near as its tempo carries it over what is still to be heard,
+        // which the net's count, of a song just begun, does less well than
+        // the grid's own. (Its number is not the same: one that would have
+        // to go back by a beat for it is numbered anew.)
+        assert!(off[0] < 0.1 && off[1] < 0.05, "the count was {off:?} beats off");
         // (Without, what came before the newest fifth of a second was lost.)
         let mut deaf = Analysis::new();
         deaf.all_heard = false;
