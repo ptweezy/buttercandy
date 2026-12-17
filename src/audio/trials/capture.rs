@@ -43,6 +43,9 @@
 //! `BUTTERCANDY_SPEECH=<folder>` hears other recordings of talk between the
 //! songs, and nothing else: what there is of it on one machine, and not for
 //! the repository to list. Half of each recording is the held half's.
+//!
+//! `BUTTERCANDY_ROOM=1` has a pause through a microphone heard as one
+//! (hearing.rs), which the app does not do for now.
 
 use std::collections::HashSet;
 use std::panic::AssertUnwindSafe;

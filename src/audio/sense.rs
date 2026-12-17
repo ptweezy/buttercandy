@@ -22,11 +22,11 @@
 //!   one did); `hear_note` of each note, where there is a mind.
 //! - Hops and looks go on through silences and pauses, as silence. Music
 //!   is taken to have stopped a second and a half after its last sound
-//!   (through a microphone, which goes on hearing the room, up to half a
-//!   second later: hearing.rs), but from the next hop on where it is paused
-//!   or its source sends nothing at all; and to play again a tenth of a
-//!   second after its first sound (`music`, as the grid and the chords are
-//!   told).
+//!   (through a microphone, which goes on hearing the room, only where that
+//!   is told, and up to half a second later: hearing.rs), but from the next
+//!   hop on where it is paused or its source sends nothing at all; and to
+//!   play again a tenth of a second after its first sound (`music`, as the
+//!   grid and the chords are told).
 //! - How long it has been silent as the mind hears it (`hushed`) is
 //!   counted only where there is a mind. Without one it stays at `FORGET`,
 //!   as in a long silence.

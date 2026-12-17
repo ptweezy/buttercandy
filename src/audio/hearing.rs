@@ -6,9 +6,10 @@
 //! **The room.** A microphone never hears nothing. Where the music stops,
 //! it goes on hearing the room it stands in (a fan, the street) and its own
 //! hiss and hum; and many turn themselves up then, until that is nearly as
-//! loud as the music was. None of it is music, and the analyzer takes it
-//! for a silence (`Analysis::hear_room`): the picture comes to rest,
-//! nothing is struck, and what comes after it is heard afresh.
+//! loud as the music was. None of it is music, and the analyzer can take it
+//! for a silence (`Analysis::hear_room`; it does not for now, see `TOLD`):
+//! the picture comes to rest, nothing is struck, and what comes after it is
+//! heard afresh.
 //!
 //! The room is told by what it is not. No tone stands out of the sound, and
 //! it stays as it is: no part of the spectrum comes or goes by itself,
@@ -23,6 +24,11 @@ use super::analysis::Analysis;
 use super::grid::BANDS;
 use std::collections::VecDeque;
 
+/// Whether the room is told at all. Not for now: the song after a pause is
+/// still told less often through a microphone than was asked of this. (A
+/// test may turn it on or off, `BUTTERCANDY_ROOM=1` or `=0`, or hear a room
+/// whatever the sound comes through, `=all`.)
+const TOLD: bool = false;
 /// The sound is weighed a block at a time, so many hops long (a tenth of a
 /// second); and so many blocks, a second, say how loud the music is.
 const BLOCK: usize = 20;
@@ -93,12 +99,10 @@ const LEVEL: f32 = 3.0;
 /// In which sound a room is heard.
 #[derive(Clone, Copy, PartialEq)]
 enum Rooms {
+    No,
     /// What comes through a microphone.
     Microphones,
-    /// None, or any, whatever it comes through: for a test to try
-    /// (`BUTTERCANDY_ROOM=0`, `=all`).
-    #[cfg(test)]
-    No,
+    /// Any, whatever it comes through: for a test to try.
     #[cfg(test)]
     All,
 }
@@ -118,17 +122,17 @@ impl Rooms {
         #[cfg(test)]
         match std::env::var("BUTTERCANDY_ROOM").as_deref() {
             Ok("0") => return Rooms::No,
+            Ok("1") => return Rooms::Microphones,
             Ok("all") => return Rooms::All,
             _ => {}
         }
-        Rooms::Microphones
+        if TOLD { Rooms::Microphones } else { Rooms::No }
     }
 
     fn heard_in(self, source: Source) -> bool {
         match self {
-            Rooms::Microphones => source == Source::Mic,
-            #[cfg(test)]
             Rooms::No => false,
+            Rooms::Microphones => source == Source::Mic,
             #[cfg(test)]
             Rooms::All => true,
         }
@@ -491,9 +495,16 @@ mod tests {
         c.apply(audio, band::RATE, capture::seed_of(audio))
     }
 
+    /// An analyzer that tells the room where it hears through a microphone.
+    fn teller() -> Analysis {
+        let mut a = Analysis::new();
+        a.hearing.rooms = Rooms::Microphones;
+        a
+    }
+
     /// What comes through a microphone, heard at 60 frames a second.
     fn hear(caught: &Captured, mut each: impl FnMut(&Analysis, f64)) -> Analysis {
-        let mut a = Analysis::new();
+        let mut a = teller();
         a.heard_by(Source::Mic);
         capture::feed(caught, &mut a, 60.0, |a, t| each(a, t));
         a
@@ -624,7 +635,7 @@ mod tests {
             frame.iter_mut().for_each(|v| *v += room);
         }
         for lines in [false, true] {
-            let mut a = Analysis::new();
+            let mut a = teller();
             a.hearing.lines = lines;
             a.heard_by(Source::Mic);
             let (mut most, mut pause) = (0.0f32, [1.0f32, 0.0]);
@@ -759,7 +770,7 @@ mod tests {
     fn through_a_cable_there_is_no_room() {
         // (A room is as loud as the music in it asks for: there is some.)
         let caught = caught("living", &[song("pop", 8, 3), nothing(6)].concat());
-        let mut a = Analysis::new();
+        let mut a = teller();
         a.heard_by(Source::System);
         capture::feed(&caught, &mut a, 60.0, |a, t| {
             assert!(t < 1.0 || a.idle < 0.1, "{} idle at {t} s", a.idle)
