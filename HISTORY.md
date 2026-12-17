@@ -25,6 +25,7 @@
 - Music from system audio or a microphone is no longer missed when the computer is briefly busy.
 - Snares and hi-hats are heard far better in real music, even under a whole band.
 - Drums are heard far better through a microphone, the snares and hi-hats above all.
+- Music heard through a Bluetooth headset's microphone is followed far better, and no longer late.
 - In Marcus's Duel, the fighters bow to each other when a new song begins.
 - Pictures taken from the command line (`--shot`) can hear the music as if from system audio, a microphone or a file (`--hear`), and write down what was heard (`--trace`).
 
