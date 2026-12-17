@@ -181,8 +181,7 @@ const STORIES: &[About] = &[
         id: "duel",
         what: "Two stick figures of light fight in a dark cube walled with facets. Every blow \
                lands as its drum sounds, and every eight bars the room rolls a quarter turn \
-               while the two are in the air. When a song begins, they stop and bow to each other \
-               before they fight on.",
+               while the two are in the air.",
         from: "Made with Marcus: the first of the Collaboration presets, which are made with \
                friends and named for them. A blow has to be wound up before its drum sounds, so \
                the fight is planned ahead. A song played here is heard three seconds early; \

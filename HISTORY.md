@@ -26,7 +26,6 @@
 - Snares and hi-hats are heard far better in real music, even under a whole band.
 - Drums are heard far better through a microphone, the snares and hi-hats above all.
 - Music heard through a Bluetooth headset's microphone is followed far better, and no longer late.
-- In Marcus's Duel, the fighters bow to each other when a new song begins.
 - Pictures taken from the command line (`--shot`) can hear the music as if from system audio, a microphone or a file (`--hear`), and write down what was heard (`--trace`).
 
 ## 1.0.4
@@ -36,16 +35,14 @@
 ## 1.0.3
 
 - A fifth genre, Collaboration, for presets made with friends, each named for its friend.
-  - Marcus's Duel, made with Marcus, is two stick figures of light fighting in a dark cube. Every blow lands as its drum sounds, and the room rolls a quarter turn every eight bars. When another song begins, the two stop and bow to each other before they fight on.
+  - Marcus's Duel, made with Marcus, is two stick figures of light fighting in a dark cube. Every blow lands as its drum sounds, and the room rolls a quarter turn every eight bars.
 - The analyzer hears much more of the music, and hears the same on every display, whatever its refresh rate.
   - The tune's notes, each with its pitch, even under a held chord.
   - Far more of the snares and hi-hats, told by a small net taught on drums buttercandy makes up itself.
   - The beat as it sounds, bars of three as well as of four, and the first beat of the bar more often.
-  - The beat at the level the kick and the snare take turns at: drum and bass at 174 beats a minute is counted at 174, not 87.
   - The form of a song: which part is playing, whether it has come before, a build-up, and the beat coming back after a break.
-  - A new song beginning: every preset is shown it, and the analyzer lets go of the last song and finds the new one's beat sooner.
-  - A music file is heard through as it loads, and its beat and bars are found in the whole song, so they are known from its first second and are right more often.
-  - No preset draws the pitch of the notes or the parts of a song yet: both are there for presets to come.
+  - A music file is heard through as it loads, so its beat and bars are known from its first second.
+  - No preset draws the pitch of the notes or the form of the song yet: both are there for presets to come.
 
 ## 1.0.2
 
