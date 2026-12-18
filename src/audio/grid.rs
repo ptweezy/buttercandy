@@ -456,13 +456,14 @@ const BEAT_WORD: f32 = 3.0;
 /// song just begun is too little for the grid to find the beat in, and the
 /// net, which has heard a great many, finds it sooner. The grid's own
 /// clock goes on all the while as it would alone, and is shown from when
-/// it has hold. (Before the net has said anything, the count stands
-/// still.) Measured on real recordings, of the beats in a song's first ten
-/// seconds this counts 77 in a hundred, of ballroom dances and of pop songs
-/// alike, where handing over a third as sure (0.3) counted 74 of either;
-/// and after those ten seconds 89 of the dances' beats for 87. Never
-/// handing over added a point to the first, and began more of the pop
-/// songs' bars on the wrong beat.
+/// it has hold. (Before the net has said anything of a sound, the count
+/// stands still; and through a silence, where the net has nothing to hear,
+/// it runs on at the tempo it had.) Measured on real recordings, of the
+/// beats in a song's first ten seconds this counts 77 in a hundred, of
+/// ballroom dances and of pop songs alike, where handing over a third as
+/// sure (0.3) counted 74 of either; and after those ten seconds 89 of the
+/// dances' beats for 87. Never handing over added a point to the first,
+/// and began more of the pop songs' bars on the wrong beat.
 const LEADS: f32 = 0.0;
 const HELD: f32 = 0.9;
 /// How sure of the bar the net must be for its word to set the bars
@@ -739,11 +740,12 @@ pub struct Grid {
     /// beat apart, a beat apart and two; the beat period they have
     /// settled the level at, in samples (0 where they have settled none);
     /// for how long they have said another since, and for how long there
-    /// has been no music, in seconds.
+    /// has been no music, in seconds; and whether anything has sounded yet.
     taking: [f32; 3],
     settled: f32,
     against: f32,
     quiet: f32,
+    sounded: bool,
     after_silence: bool,
     /// Whether those that hear the music over time are to begin again at
     /// this look, and whether they have in the silence there is now.
@@ -845,7 +847,8 @@ pub struct Grid {
     on_beat: [f32; SPAN],
     /// Whether the grid has hold of the music (see `HELD`); the count the
     /// net leads (see `LEADS`) and the seconds a beat takes by it (0 until
-    /// the net has said where the beat is), and whether it was shown last;
+    /// the net has said where the beat is, or a silence has set it going),
+    /// and whether it was shown last;
     /// and how sure the net and the grid must be, and how unsure the grid
     /// may grow before the net leads again (0: never), as a test may try
     /// others.
@@ -1065,6 +1068,7 @@ impl Grid {
             settled: 0.0,
             against: 0.0,
             quiet: 0.0,
+            sounded: false,
             after_silence: false,
             hear_anew: false,
             begun_in_silence: false,
@@ -1256,7 +1260,9 @@ impl Grid {
         // After a silence, what sounds is heard afresh.
         self.after_silence = false;
         self.hear_anew = false;
-        let hush = !live || level.iter().zip(&self.peaks).all(|(level, peak)| *level <= HUSH * peak);
+        let still = level.iter().zip(&self.peaks).all(|(level, peak)| *level <= HUSH * peak);
+        self.sounded |= !still;
+        let hush = !live || still;
         if hush {
             self.quiet += dt;
             // (Those that hear the music over time begin again as soon as
@@ -1355,10 +1361,21 @@ impl Grid {
         // the clock is, `LATE` behind that); between its words, and while it
         // is unsure, running at the tempo it named. From when the grid has
         // hold, the grid's own.
+        // (Not in a silence, nor before anything has sounded: the net has
+        // nothing to hear then, and still names a beat. Measured where
+        // there was no sound at all, some 73 to the minute at a place that
+        // hardly moves, and a count that followed it crept on at a quarter
+        // of its pace and then leapt, over and over: a picture drawn by the
+        // count stuttered. Through a silence the count runs on as the
+        // clock does, at the tempo the net named last, or the grid's own
+        // where it has named none. Before anything has sounded it stands
+        // still until that has been a silence: a song's first moments may
+        // be without sound, and none of its beats are in them.)
         let said = self.said;
+        let silent = self.quiet >= LET_GO;
         if self.held {
             (self.led, self.led_period) = (self.clock, self.period);
-        } else if said.tempo > 0.0 && said.beat_sure >= self.lead.0 {
+        } else if !silent && self.sounded && said.tempo > 0.0 && said.beat_sure >= self.lead.0 {
             self.led_period = said.period().clamp(FASTEST as f64 / RATE, LONGEST as f64 / RATE);
             let step = dt as f64 / self.led_period;
             let at = said.beat as f64 + (self.said_for - LATE) as f64 / self.led_period;
@@ -1368,8 +1385,13 @@ impl Grid {
             if self.lead_bars && self.led.floor() > was.floor() {
                 self.bar_led(said);
             }
-        } else if self.led_period > 0.0 {
-            self.led += dt as f64 / self.led_period;
+        } else {
+            if silent && self.led_period <= 0.0 {
+                self.led_period = self.period;
+            }
+            if self.led_period > 0.0 {
+                self.led += dt as f64 / self.led_period;
+            }
         }
 
         // ---- looking for the beat ---------------------------------------------

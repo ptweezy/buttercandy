@@ -3784,6 +3784,81 @@ pub(crate) mod tests {
         }
     }
 
+    /// With nothing playing, the count shown runs on evenly at the pace of
+    /// the picture and never back: where nothing has sounded yet, at the
+    /// grid's own tempo, and after music the grid had no hold of yet, at
+    /// the tempo the net named. (The net names a beat in a silence too, at
+    /// a place that hardly moves: a count that followed it crept and leapt,
+    /// and a picture drawn by the count stuttered.) Whether the silence
+    /// comes as sound with nothing in it, as a sound server hands it over,
+    /// or as no sound at all. And until the first silence of all has
+    /// lasted a second the count stands still: it may be a song's first
+    /// moments, with none of its beats in them.
+    #[test]
+    fn the_count_runs_evenly_through_a_silence() {
+        const FPS: usize = 240;
+        const PIECE: usize = 480;
+        for (music, comes) in [(0, true), (0, false), (3, true), (3, false)] {
+            let audio = crate::audio::ahead::tests::demo_audio(None, music.max(1) as f64);
+            let tap = Tap::new();
+            let mut a = Analysis::new();
+            a.songs_by_ear(true);
+            a.heard_by(crate::audio::Source::System);
+            let (mut owed, mut sent, mut was) = (0, 0, 0.0);
+            let (mut went, mut even) = (0.0, 0.0);
+            for frame in 0..FPS * (music + 8) {
+                owed += 48_000 / FPS;
+                while owed >= PIECE {
+                    owed -= PIECE;
+                    if sent < music * 48_000 {
+                        tap.push_interleaved(&audio[2 * sent..2 * (sent + PIECE)], 2);
+                    } else if comes {
+                        tap.push_interleaved(&[0.0; 2 * PIECE], 2);
+                    }
+                    sent += PIECE;
+                }
+                a.update(Some(&tap), 1.0 / FPS as f32);
+                let beats = a.grid.beats();
+                if frame == FPS * music {
+                    assert!(
+                        a.grid.led(),
+                        "after {music} s the grid has hold, and the count is its own"
+                    );
+                }
+                if music == 0 && frame < FPS * 9 / 10 {
+                    assert_eq!(
+                        beats, 0.0,
+                        "the count went on at frame {frame}, before anything sounded"
+                    );
+                }
+                // (From two seconds into it: for the first of them the net
+                // still has the music it heard, and is followed.)
+                if frame >= FPS * (music + 2) {
+                    let step = 1.0 / FPS as f64 / a.grid.period() as f64;
+                    let off = (beats - was) / step - 1.0;
+                    assert!(
+                        off.abs() < 0.5,
+                        "{music} s of music, then silence (sound comes: {comes}): at frame {frame} the count went on by {:.2} frames' worth",
+                        off + 1.0
+                    );
+                    went += beats - was;
+                    even += step;
+                }
+                was = beats;
+            }
+            // (The picture's clock runs a fiftieth slow where it is ahead
+            // of the sound, as it is after sound that stopped coming.)
+            assert!(
+                (went / even - 1.0).abs() < 0.03,
+                "{music} s of music, then silence (sound comes: {comes}): the count ran at {:.3} of its tempo",
+                went / even
+            );
+            if music == 0 {
+                assert_eq!(a.grid.tempo.round(), 120.0, "before anything has sounded");
+            }
+        }
+    }
+
     /// The demo track heard by a picture that stands still now and then:
     /// 60 frames a second, but for those of `stops` (each the sixtieth it
     /// begins at and how many it lasts). `each` sees the analyzer after
