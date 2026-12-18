@@ -2992,6 +2992,279 @@ fn after_another() {
     }
 }
 
+/// How evenly a count ran between two times (seconds), from where it
+/// stood after every hop. Of the frames of a picture drawn 240 times a
+/// second to sound that comes ten milliseconds at a time, as most sound
+/// cards hand it over: how many, and in how many of them the count shown
+/// went back (between one arrival and the next the picture runs the count
+/// on at its tempo, as the analyzer has it do, and each arrival puts it
+/// where the count is). Of the twentieths of a second: how many, and in
+/// how many the count ran more than a quarter off its own pace, the middle
+/// one of the second about them. And of the hops: how many, and at how
+/// many the count shown was the pulse net's.
+fn evenness(frames: &[judge::Frame], from: f64, to: f64) -> [usize; 6] {
+    const FPS: f64 = 240.0;
+    const ARRIVES: f64 = 2.0 * PACE;
+    const SPAN: usize = 10;
+    let to = to.min(frames.len() as f64 * PACE);
+    let mut out = [0; 6];
+    // The picture.
+    let mut last = None;
+    for i in (from * FPS).ceil() as usize.. {
+        let t = i as f64 / FPS;
+        if t >= to {
+            break;
+        }
+        let arrival = (t / ARRIVES).floor();
+        let Some(f) = frames.get((2 * arrival as usize).wrapping_sub(1)) else {
+            continue;
+        };
+        let shown = f.beats + 0.98 * (t - arrival * ARRIVES) * f.tempo as f64 / 60.0;
+        if let Some(last) = last {
+            out[0] += 1;
+            out[1] += (shown < last - 1e-9) as usize;
+        }
+        last = Some(shown);
+    }
+    // The count's own pace.
+    let at = |span: usize| frames[span * SPAN].beats;
+    let spans = ((from / PACE).ceil() as usize).div_ceil(SPAN)..((to / PACE) as usize).saturating_sub(1) / SPAN;
+    let steps: Vec<f64> = spans.map(|j| at(j + 1) - at(j)).collect();
+    for (j, step) in steps.iter().enumerate() {
+        let mut about = steps[j.saturating_sub(10)..(j + 11).min(steps.len())].to_vec();
+        about.sort_by(f64::total_cmp);
+        let pace = about[about.len() / 2];
+        out[2] += 1;
+        out[3] += ((step - pace).abs() > 0.25 * pace) as usize;
+    }
+    // Whose count.
+    for f in frames.iter().filter(|f| f.t >= from && f.t < to) {
+        out[4] += 1;
+        out[5] += f.led as usize;
+    }
+    out
+}
+
+/// How evenly the count shown runs where there is no music to count:
+/// where people talk, each recording heard by itself (the singers saying
+/// their words and the interviews of `capture::real_talk`, or the talk
+/// `BUTTERCANDY_SPEECH` names); where nothing plays at all, which through
+/// a microphone is the room; and where the talk comes straight after
+/// music, a minute of it after forty seconds of a piece. There is no beat
+/// in any of it, so a count can do no better than run on; one that follows
+/// what is no beat creeps and leaps, and a picture drawn by it stutters.
+/// `evenness` says what is counted. Beside it, the same of the recordings
+/// with marked beats, where they are there: their first ten seconds, in
+/// which the count finds the beat, and the rest.
+///
+/// And what the talk costs the music that comes after it: each piece heard
+/// straight after a minute of talk, how many of its beats are counted in
+/// its first ten seconds and how many after that (F, as `after_another`
+/// has them for a piece that comes after another), and how evenly the
+/// count runs in those ten seconds.
+///
+/// `BUTTERCANDY_HELD` hears the other people and the other pieces.
+#[test]
+#[ignore = "needs the recordings; prints a table"]
+fn count_in_talk() {
+    /// No more of one recording than this is heard, and nothing for so
+    /// long (seconds); and the count is watched from so far in, where it
+    /// is not a piece of music.
+    const LONG: f64 = 300.0;
+    const NOTHING: f64 = 60.0;
+    const FROM: f64 = 2.0;
+    /// How much of a piece is played before talk, and how much talk
+    /// before a piece or after one (seconds).
+    const BEFORE: f64 = 40.0;
+    const TALKED: f64 = 60.0;
+    let held = std::env::var_os("BUTTERCANDY_HELD").is_some();
+    let who = if held { capture::Who::Held } else { capture::Who::Chosen };
+    let half = if held { "-held" } else { "" };
+    let mut sets: Vec<(String, String, Vec<capture::Take>)> = match capture::given_talk(who) {
+        Some(takes) => {
+            let dir = PathBuf::from(std::env::var_os("BUTTERCANDY_SPEECH").unwrap_or_default());
+            let named = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            vec![("given talk".into(), format!("talk-given-{named}{half}.told"), takes)]
+        }
+        None => {
+            let [singers, interviews] = capture::real_talk(who);
+            vec![
+                ("singers talking".into(), format!("talk-singers{half}.told"), singers),
+                ("interviews".into(), format!("talk-interviews{half}.told"), interviews),
+            ]
+        }
+    };
+    sets.retain(|(name, _, takes)| {
+        if takes.is_empty() {
+            println!("{name}: not there (looked in {})", capture::teaching_sets().display());
+        }
+        !takes.is_empty()
+    });
+    let mut rows: Vec<(String, usize, f64, [usize; 6])> = Vec::new();
+    let mut add = |name: &str, heard: &[Vec<Told>], from: f64, to: f64| {
+        let all = each(heard, |told| {
+            let (frames, _) = replay(told);
+            (evenness(&frames, from, to), (frames.len() as f64 * PACE).min(to) - from)
+        });
+        let mut sum = [0; 6];
+        let mut seconds = 0.0;
+        for (one, long) in &all {
+            for (sum, one) in sum.iter_mut().zip(one) {
+                *sum += one;
+            }
+            seconds += long.max(0.0);
+        }
+        rows.push((name.to_owned(), heard.len(), seconds / 60.0, sum));
+    };
+    let mut talks: Vec<Vec<Told>> = Vec::new();
+    for (name, kept, takes) in &sets {
+        let heard = all_told(kept, takes, |take| {
+            let said = capture::said_in(take);
+            let most = (LONG * RATE as f64) as usize;
+            said.iter().take(most).flat_map(|&m| [m, m]).collect()
+        });
+        if std::env::var_os("BUTTERCANDY_EACH").is_some() {
+            for (take, told) in takes.iter().zip(&heard) {
+                let (frames, _) = replay(told);
+                let e = evenness(&frames, FROM, f64::INFINITY);
+                println!(
+                    "  {:24} {:5.0} s | back {:5.1}% | off {:5.1}%",
+                    take.name,
+                    told.len() as f64 * PACE,
+                    100.0 * e[1] as f64 / e[0].max(1) as f64,
+                    100.0 * e[3] as f64 / e[2].max(1) as f64,
+                );
+            }
+        }
+        add(name, &heard, FROM, f64::INFINITY);
+        talks.extend(heard);
+    }
+    let nothing = all_told("talk-nothing.told", &[()], |_| {
+        vec![0.0; 2 * (NOTHING * RATE as f64) as usize]
+    });
+    add("nothing playing", &nothing, FROM, f64::INFINITY);
+    let pieces = chosen();
+    for (rwc, set) in [(false, "ballroom"), (true, "rwc-p")] {
+        let heard: Vec<Vec<Told>> = pieces
+            .iter()
+            .filter(|p| (p.0 == "rwc-p") == rwc)
+            .map(|p| p.4.clone())
+            .collect();
+        if !heard.is_empty() {
+            add(&format!("{set}, first ten seconds"), &heard, 0.0, 10.0);
+            add(&format!("{set}, after them"), &heard, 10.0, f64::INFINITY);
+        }
+    }
+    // Talk after music, and music after talk: of the longer recordings,
+    // a minute from here and a minute from there.
+    let long: Vec<&Vec<Told>> = talks.iter().filter(|t| t.len() as f64 * PACE >= 1.5 * TALKED).collect();
+    let mut after_talk: Vec<(String, usize, f64, f64)> = Vec::new();
+    if !long.is_empty() && !pieces.is_empty() {
+        let most = (TALKED / PACE) as usize;
+        let part = |i: usize| -> &[Told] {
+            let talk = long[i % long.len()];
+            let at = (i / long.len() * (20.0 / PACE) as usize) % (talk.len() - most);
+            &talk[at..at + most]
+        };
+        let jobs: Vec<usize> = (0..(8 * long.len()).min(pieces.len())).collect();
+        let all = each(&jobs, |&k| {
+            let before = &pieces[(k * 37 + 5) % pieces.len()].4;
+            let before = &before[..before.len().min((BEFORE / PACE) as usize)];
+            let told: Vec<Told> = before.iter().chain(part(k)).copied().collect();
+            let (frames, _) = replay(&told);
+            let from = before.len() as f64 * PACE + FROM;
+            (
+                evenness(&frames, from, f64::INFINITY),
+                frames.len() as f64 * PACE - from,
+            )
+        });
+        let mut sum = [0; 6];
+        let mut seconds = 0.0;
+        for (one, long) in &all {
+            for (sum, one) in sum.iter_mut().zip(one) {
+                *sum += one;
+            }
+            seconds += long.max(0.0);
+        }
+        rows.push(("talk after a piece".to_owned(), all.len(), seconds / 60.0, sum));
+        let jobs: Vec<usize> = (0..pieces.len()).collect();
+        let scores = each(&jobs, |&i| {
+            let (_, beats, firsts, meter, told) = &pieces[i];
+            let mut all: Vec<Told> = part(i).to_vec();
+            let from = all.len();
+            all.extend_from_slice(told);
+            let (frames, _) = replay(&all);
+            let frames: Vec<judge::Frame> = frames[from..]
+                .iter()
+                .map(|f| judge::Frame {
+                    t: f.t - from as f64 * PACE,
+                    ..*f
+                })
+                .collect();
+            let truth = Truth {
+                seconds: told.len() as f64 * PACE,
+                beats: beats.clone(),
+                downbeats: firsts.clone(),
+                meter: *meter,
+                ..Truth::default()
+            };
+            (
+                early(&truth, &frames),
+                judge::time(&truth, &frames).beats,
+                evenness(&frames, 0.0, 10.0),
+            )
+        });
+        for (rwc, set) in [(false, "ballroom"), (true, "rwc-p")] {
+            let of: Vec<_> = pieces
+                .iter()
+                .zip(&scores)
+                .filter(|(p, _)| (p.0 == "rwc-p") == rwc)
+                .map(|(_, s)| s)
+                .collect();
+            if of.is_empty() {
+                continue;
+            }
+            let m = of.len() as f64;
+            after_talk.push((
+                format!("{set} after talk"),
+                of.len(),
+                100.0 * of.iter().map(|s| s.0).sum::<f64>() / m,
+                100.0 * of.iter().map(|s| s.1).sum::<f64>() / m,
+            ));
+            let mut sum = [0; 6];
+            for s in &of {
+                for (sum, one) in sum.iter_mut().zip(s.2) {
+                    *sum += one;
+                }
+            }
+            rows.push((format!("{set} after talk, first ten"), of.len(), m * 10.0 / 60.0, sum));
+        }
+    }
+    println!("heard after a minute of talk  pieces | beats F: first 10 s  after");
+    for (name, n, first, after) in &after_talk {
+        println!("{name:29} {n:6} |          {first:5.1}      {after:5.1}");
+        scores::row("count_in_talk", name, "first 10 s F", *first);
+        scores::row("count_in_talk", name, "after F", *after);
+    }
+    println!("what is heard                 pieces minutes | goes back | off its pace | the net's count");
+    for (name, pieces, minutes, e) in &rows {
+        let share = |k: usize| 100.0 * e[k + 1] as f64 / e[k].max(1) as f64;
+        println!(
+            "{name:29} {pieces:6} {minutes:7.1} | {:7.2}%  | {:9.2}%   | {:8.1}%",
+            share(0),
+            share(2),
+            share(4)
+        );
+        for (score, k) in [
+            ("picture goes back %", 0),
+            ("off its pace %", 2),
+            ("the net's count %", 4),
+        ] {
+            scores::row("count_in_talk", name, score, share(k));
+        }
+    }
+}
+
 /// How long finding a song's beats in the whole of it takes (whole.rs),
 /// on one thread: for the longest of the RWC popular songs, and for an
 /// hour made of it over and over, as a long mix would be.

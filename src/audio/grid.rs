@@ -31,6 +31,12 @@
 //! count was. So again after a silence (but a pause that whoever plays the
 //! music has told of), from which the net hears afresh as the grid does.
 //!
+//! Where what sounds is no music, the net names a beat all the same and
+//! is unsure of it: in talk, or in a room with nothing playing. There it
+//! is followed for a few seconds only (`Trust`), and after them the count
+//! runs on evenly, as it does through a silence, until the net is sure of
+//! a beat again.
+//!
 //! Music repeats at half and at twice its beat as well, and which of them
 //! is the beat the preference for usual tempos only guesses. Where the
 //! kick and the snare plainly take turns, the beat is the level they take
@@ -452,20 +458,71 @@ const BEAT_WORD: f32 = 3.0;
 /// beat shown is the pulse net's: a count set to where the net has the
 /// beat at every word it says, however unsure it is (`LEADS`: measured, a
 /// count that ran on at the net's tempo while it was unsure counted fewer
-/// of a song's first beats), and that runs at the tempo the net names. A
-/// song just begun is too little for the grid to find the beat in, and the
-/// net, which has heard a great many, finds it sooner. The grid's own
-/// clock goes on all the while as it would alone, and is shown from when
-/// it has hold. (Before the net has said anything of a sound, the count
-/// stands still; and through a silence, where the net has nothing to hear,
-/// it runs on at the tempo it had.) Measured on real recordings, of the
-/// beats in a song's first ten seconds this counts 77 in a hundred, of
-/// ballroom dances and of pop songs alike, where handing over a third as
-/// sure (0.3) counted 74 of either; and after those ten seconds 89 of the
-/// dances' beats for 87. Never handing over added a point to the first,
-/// and began more of the pop songs' bars on the wrong beat.
+/// of a song's first beats; but see `Trust`, for where there is no
+/// music), and that runs at the tempo the net names. A song just begun is
+/// too little for the grid to find the beat in, and the net, which has
+/// heard a great many, finds it sooner. The grid's own clock goes on all
+/// the while as it would alone, and is shown from when it has hold.
+/// (Before the net has said anything of a sound, the count stands still;
+/// and through a silence, where the net has nothing to hear, it runs on
+/// at the tempo it had.) Measured on real recordings, of the beats in a
+/// song's first ten seconds this counts 77 in a hundred, of ballroom
+/// dances and of pop songs alike, where handing over a third as sure (0.3)
+/// counted 74 of either; and after those ten seconds 89 of the dances'
+/// beats for 87. Never handing over added a point to the first, and began
+/// more of the pop songs' bars on the wrong beat.
 const LEADS: f32 = 0.0;
 const HELD: f32 = 0.9;
+/// The net names a beat in whatever sounds, and where there is none too:
+/// in talk, or in a room with nothing playing. It is unsure of that one
+/// (a fifth sure of talk at the middle, where of music it is three
+/// quarters sure from two seconds in) and has it now here, now there. A
+/// count set to it at every word crept and leapt, and a picture drawn by
+/// the count stuttered. So the net is followed however unsure it is only
+/// while it is trusted. How sure of the beat it is is eased over some
+/// `over` of its words (a second of them). Each second of sound in which
+/// that is under `unsure` is a second of doubt, and each in which it is
+/// `sure` or more takes `mends` of them back; at `doubt` seconds of it the
+/// trust is gone, and it is back at half as many. So music the net has
+/// been sure of is followed on through a few bars it is unsure of, and
+/// talk is not for long.
+///
+/// Without trust a word is taken only where the net is `word` sure of the
+/// beat, and with it the tempo it names; between two such the count runs
+/// on as it does through a silence. Music that begins after talk is taken
+/// up at its first such word.
+///
+/// Measured on talk that had no part in choosing these numbers (three
+/// interviews, and meetings recorded from across a table), heard clean, as
+/// a computer plays it and across a living room: of the frames of a
+/// picture drawn 240 times a second, 17 to 21 in a hundred went back, and
+/// 2 to 4 do now; of the twentieths of a second, the count ran more than a
+/// quarter off its own pace in 6 of 10, and does in 1 (5 to 15 in a
+/// hundred). Through a microphone with nothing playing, 31 frames in a
+/// hundred went back for 2. The marked recordings kept back are counted
+/// as before, but that the dances lose a quarter of a point at most (F
+/// 82.95 to 82.72 across a living room, their first ten seconds within
+/// 0.2). And a piece that begins straight after a minute of talk has 1
+/// to 4 fewer in a hundred of its first ten seconds' beats (clean, the
+/// dances' F 77.6 to 75.8 and the pop songs' 86.0 to 84.2), and of those
+/// after them as many as before.
+#[derive(Clone, Copy)]
+struct Trust {
+    unsure: f32,
+    sure: f32,
+    over: f32,
+    doubt: f32,
+    mends: f32,
+    word: f32,
+}
+const TRUST: Trust = Trust {
+    unsure: 0.3,
+    sure: 0.4,
+    over: 20.0,
+    doubt: 6.0,
+    mends: 4.0,
+    word: 0.5,
+};
 /// How sure of the bar the net must be for its word to set the bars
 /// (`lead_bars`): measured on the marked recordings' first ten seconds,
 /// the net before this one had the bar right at 64 to 83 in a hundred of
@@ -858,6 +915,17 @@ pub struct Grid {
     led_first: usize,
     was_led: bool,
     lead: (f32, f32, bool),
+    /// Whether the net is followed where it is unsure of the beat too (see
+    /// `Trust`): how sure of it the net has been lately, the seconds of
+    /// doubt that stand against it, and whether it is trusted; the word it
+    /// said last, with how long ago that was at the last hop, by which a
+    /// new word is known for one; and the numbers all that goes by, as a
+    /// test may try others.
+    lately: f32,
+    doubt: f32,
+    trusted: bool,
+    word: (Said, f32),
+    trust: Trust,
     /// Whether the net leads again, too, where a song is told with no
     /// silence before it (see `lead_anew`).
     lead_song: bool,
@@ -958,6 +1026,25 @@ impl Grid {
         }
         #[cfg(not(test))]
         (LEADS, HELD, true)
+    }
+
+    /// What the net's trust goes by (a test may try other numbers: the six
+    /// of `Trust` in their order, with a `doubt` of 0 for a net that is
+    /// always trusted).
+    fn trust() -> Trust {
+        let Some(numbers) = Self::tried::<String>("BUTTERCANDY_TRUST") else {
+            return TRUST;
+        };
+        let mut numbers = numbers.split([' ', ',']).map(|n| n.parse().expect("a number"));
+        let mut next = || numbers.next().expect("as many numbers as a Trust has");
+        Trust {
+            unsure: next(),
+            sure: next(),
+            over: next(),
+            doubt: next(),
+            mends: next(),
+            word: next(),
+        }
     }
 
     /// Whether the net leads again where a song is told with no silence
@@ -1122,6 +1209,11 @@ impl Grid {
             led_first: 0,
             was_led: false,
             lead: Self::lead(),
+            lately: 0.0,
+            doubt: 0.0,
+            trusted: true,
+            word: (Said::default(), 0.0),
+            trust: Self::trust(),
             lead_song: Self::lead_song(),
             lead_bars: Self::lead_bars(),
             bar_sure: Self::tried("BUTTERCANDY_BAR_SURE").unwrap_or(BAR_SURE),
@@ -1358,9 +1450,8 @@ impl Grid {
         // Until the grid has hold: at every moment where the net has the
         // beat, as near as the count can be put there without going back
         // (its word is of the music as it sounds, and the count is kept as
-        // the clock is, `LATE` behind that); between its words, and while it
-        // is unsure, running at the tempo it named. From when the grid has
-        // hold, the grid's own.
+        // the clock is, `LATE` behind that); between its words running at
+        // the tempo it named. From when the grid has hold, the grid's own.
         // (Not in a silence, nor before anything has sounded: the net has
         // nothing to hear then, and still names a beat. Measured where
         // there was no sound at all, some 73 to the minute at a place that
@@ -1371,11 +1462,31 @@ impl Grid {
         // where it has named none. Before anything has sounded it stands
         // still until that has been a silence: a song's first moments may
         // be without sound, and none of its beats are in them.)
+        // (And only while the net is trusted, or sure of this beat: see
+        // `Trust`. That is weighed at each new word it says of a sound.)
         let said = self.said;
         let silent = self.quiet >= LET_GO;
+        let (before, ago) = std::mem::replace(&mut self.word, (said, self.said_for));
+        if (said != before || self.said_for < ago) && said.tempo > 0.0 && !hush {
+            let trust = self.trust;
+            let since = (ago + dt - self.said_for).clamp(0.0, 0.1);
+            self.lately += (said.beat_sure - self.lately) / trust.over;
+            if self.lately >= trust.sure {
+                self.doubt = (self.doubt - trust.mends * since).max(0.0);
+            } else if self.lately < trust.unsure {
+                self.doubt = (self.doubt + since).min(trust.doubt);
+            }
+            let most = if self.trusted { trust.doubt } else { 0.5 * trust.doubt };
+            self.trusted = trust.doubt <= 0.0 || self.doubt < most;
+        }
+        let must = if self.trusted {
+            self.lead.0
+        } else {
+            self.lead.0.max(self.trust.word)
+        };
         if self.held {
             (self.led, self.led_period) = (self.clock, self.period);
-        } else if !silent && self.sounded && said.tempo > 0.0 && said.beat_sure >= self.lead.0 {
+        } else if !silent && self.sounded && said.tempo > 0.0 && said.beat_sure >= must {
             self.led_period = said.period().clamp(FASTEST as f64 / RATE, LONGEST as f64 / RATE);
             let step = dt as f64 / self.led_period;
             let at = said.beat as f64 + (self.said_for - LATE) as f64 / self.led_period;
@@ -2784,6 +2895,13 @@ mod made_up {
             .fold(0.0, f32::max)
     }
 
+    /// Anything from 0 to 1, for a hop.
+    pub fn noise(hop: usize) -> f32 {
+        let x = (hop as u32).wrapping_mul(747_796_405).wrapping_add(2_891_336_453);
+        let x = ((x >> ((x >> 28) + 4)) ^ x).wrapping_mul(277_803_737);
+        ((x >> 22) ^ x) as f32 / u32::MAX as f32
+    }
+
     /// A hop of it, with the pulse net's word: the tempo and how sure of
     /// it, and the hop it has its beats from and how sure of those.
     pub fn play(grid: &mut Grid, hop: usize, starts: impl Fn(usize) -> f32, tempo: (f32, f32), beats: (usize, f32)) {
@@ -2852,7 +2970,7 @@ mod levels {
 
 #[cfg(test)]
 mod holds {
-    use super::made_up::{SECOND, play};
+    use super::made_up::{SECOND, noise, play};
     use super::*;
 
     /// Where the Duel takes the beat for lost today (duel.rs).
@@ -2883,13 +3001,6 @@ mod holds {
             }
         }
         (grid, lock, hold, out as f32 / SECOND as f32)
-    }
-
-    /// Anything from 0 to 1, for a hop.
-    fn noise(hop: usize) -> f32 {
-        let x = (hop as u32).wrapping_mul(747_796_405).wrapping_add(2_891_336_453);
-        let x = ((x >> ((x >> 28) + 4)) ^ x).wrapping_mul(277_803_737);
-        ((x >> 22) ^ x) as f32 / u32::MAX as f32
     }
 
     #[test]
@@ -2994,5 +3105,106 @@ mod afresh {
         // any other.
         let at = begun(&[Sound(3.0), Silence(2.0), Same, Sound(1.0)]);
         assert!(near(&at, 3.0 + LET_GO as f64), "{at:?}");
+    }
+}
+
+#[cfg(test)]
+mod trusted {
+    use super::made_up::{SECOND, noise};
+    use super::*;
+
+    /// The net's tempo, and how many hops lie between two of its words.
+    const TEMPO: f32 = 100.0;
+    const WORD: usize = SECOND / 20;
+
+    /// A sound with no beat in it for the grid to find, and the net's
+    /// words on it, twenty a second: `sure` says for each hop how sure of
+    /// the beat the net is, and how far from the beats of a steady hundred
+    /// a minute it has them (in beats; none for somewhere else at every
+    /// word). Where the count shown stood after each hop.
+    fn counted(hops: usize, sure: impl Fn(usize) -> (f32, Option<f32>)) -> Vec<f64> {
+        let mut grid = Grid::new();
+        let mut hop = Told::of(&[0.0; Told::NUMBERS]);
+        (hop.kick, hop.snare, hop.hat, hop.note, hop.chord) = (None, None, None, None, None);
+        (hop.live, hop.level) = (true, [0.1; 5]);
+        let beat = SECOND as f32 * 60.0 / TEMPO;
+        (0..hops)
+            .map(|at| {
+                let said = at - at % WORD;
+                let (beat_sure, off) = sure(said);
+                hop.said = Said {
+                    tempo: TEMPO,
+                    tempo_sure: beat_sure,
+                    beat: (said as f32 / beat + off.unwrap_or_else(|| noise(said))).fract(),
+                    beat_sure,
+                    ..Said::default()
+                };
+                hop.said_for = (at - said) as f32 / SECOND as f32;
+                grid.tell(&hop, 1.0 / SECOND as f32);
+                assert!(grid.led(), "the grid has hold of a sound with no beat in it");
+                grid.beats()
+            })
+            .collect()
+    }
+
+    /// How far the count is from the beats of the steady hundred a minute,
+    /// moved `off` beats on, at the end of a hop (in beats).
+    fn from_beat(count: &[f64], hop: usize, off: f64) -> f64 {
+        let on = (hop + 1) as f64 / SECOND as f64 * TEMPO as f64 / 60.0 + off;
+        (count[hop] - on + 0.5).rem_euclid(1.0) - 0.5
+    }
+
+    /// The hops among `hops` at which the count went on by something other
+    /// than a hop's worth of the tempo.
+    fn uneven(count: &[f64], hops: std::ops::Range<usize>) -> usize {
+        let even = TEMPO as f64 / 60.0 / SECOND as f64;
+        hops.filter(|&hop| ((count[hop] - count[hop - 1]) / even - 1.0).abs() > 0.01)
+            .count()
+    }
+
+    #[test]
+    fn an_unsure_net_only_for_a_few_seconds() {
+        // Unsure, with the beat somewhere else at every word, as in talk;
+        // then, from 14 s, sure of a steady one.
+        let count = counted(18 * SECOND, |hop| {
+            if hop < 14 * SECOND {
+                (0.2, None)
+            } else {
+                (0.8, Some(0.0))
+            }
+        });
+        // It is followed at first: the count creeps and leaps.
+        let first = uneven(&count, SECOND..5 * SECOND);
+        assert!(first > 2 * SECOND, "uneven at only {first} hops of the first seconds");
+        // Then no longer: the count runs on evenly.
+        let from = ((TRUST.doubt + 1.5) * SECOND as f32) as usize;
+        let then = uneven(&count, from..14 * SECOND);
+        assert_eq!(then, 0, "followed still, {} s in", from / SECOND);
+        // A beat it is sure of is taken at once (the count may have to
+        // wait for it, never going back).
+        for hop in 14 * SECOND + 3 * SECOND / 4..18 * SECOND {
+            let off = from_beat(&count, hop, 0.0);
+            assert!(off.abs() < 0.03, "{off:.3} of a beat from the net's, at hop {hop}");
+        }
+    }
+
+    #[test]
+    fn through_a_few_bars_it_is_unsure_of() {
+        // Sure of a steady beat; then unsure for 4 s, as where the music
+        // thins, and for the last of them it has the beat a quarter of
+        // one later.
+        let count = counted(10 * SECOND, |hop| {
+            if hop < 6 * SECOND {
+                (0.8, Some(0.0))
+            } else if hop < 9 * SECOND {
+                (0.2, Some(0.0))
+            } else {
+                (0.2, Some(0.25))
+            }
+        });
+        for hop in 9 * SECOND + 3 * SECOND / 4..10 * SECOND {
+            let off = from_beat(&count, hop, 0.25);
+            assert!(off.abs() < 0.03, "{off:.3} of a beat from the net's, at hop {hop}");
+        }
     }
 }

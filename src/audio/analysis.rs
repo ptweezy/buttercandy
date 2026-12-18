@@ -3859,6 +3859,56 @@ pub(crate) mod tests {
         }
     }
 
+    /// Talk is no music, and once the net has been unsure of a beat in it
+    /// for a few seconds, the count shown runs on evenly through it: here
+    /// as system audio hands it over, to a picture drawn 240 times a
+    /// second. (The net names a beat in talk too, now here and now there.
+    /// A count that followed it all the while went back in one frame of
+    /// five, and a picture drawn by the count stuttered.) Not at every
+    /// frame: a word the net is sure of is taken still.
+    #[test]
+    fn the_count_runs_evenly_through_talk() {
+        const FPS: usize = 240;
+        const PIECE: usize = 480;
+        const LONG: usize = 30;
+        const FROM: usize = 12;
+        for seed in [2, 3] {
+            let voice = crate::audio::capture::Voice::of(seed);
+            let said = crate::audio::capture::talk(LONG as f32, &voice, 48_000, seed).audio;
+            let tap = Tap::new();
+            let mut a = Analysis::new();
+            a.songs_by_ear(true);
+            a.heard_by(crate::audio::Source::System);
+            let (mut owed, mut sent, mut was) = (0, 0, 0.0);
+            let (mut frames, mut back, mut off) = (0, 0, 0);
+            for frame in 0..FPS * LONG {
+                owed += 48_000 / FPS;
+                while owed >= PIECE {
+                    owed -= PIECE;
+                    let piece: Vec<f32> = said[sent..sent + PIECE].iter().flat_map(|&m| [m, m]).collect();
+                    tap.push_interleaved(&piece, 2);
+                    sent += PIECE;
+                }
+                a.update(Some(&tap), 1.0 / FPS as f32);
+                let beats = a.grid.beats();
+                if frame >= FPS * FROM {
+                    let step = 1.0 / FPS as f64 / a.grid.period() as f64;
+                    frames += 1;
+                    back += (beats < was - 1e-9) as usize;
+                    off += (((beats - was) / step - 1.0).abs() > 0.5) as usize;
+                }
+                was = beats;
+            }
+            let share = |n: usize| 100.0 * n as f64 / frames as f64;
+            assert!(
+                share(back) < 2.0 && share(off) < 3.0,
+                "voice {seed}: from {FROM} s on the count went back in {:.1}% of the frames, and on by half as much again as its pace or half as little in {:.1}%",
+                share(back),
+                share(off)
+            );
+        }
+    }
+
     /// The demo track heard by a picture that stands still now and then:
     /// 60 frames a second, but for those of `stops` (each the sixtieth it
     /// begins at and how many it lasts). `each` sees the analyzer after
