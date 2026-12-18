@@ -314,9 +314,11 @@ impl Hearing {
         // (Of the room, there may be less than a second yet.)
         let second = self.blocks.len().min(SECOND);
         if self.alone || second == SECOND {
-            let tone = self.plainest(second);
+            // (A tone is looked for in as much of it as the room is told by,
+            // half a second: in less, as just after a microphone was muted,
+            // the noise alone stands out as far by chance.)
+            let plain = second >= TOLD_BY[0].0 && self.plainest(second) >= if self.alone { self.tone } else { TONE };
             let level = db(self.lately(second, |block| block.all));
-            let plain = tone >= if self.alone { self.tone } else { TONE };
             if plain && second == SECOND {
                 self.music = level.max(self.music - FORGETS * BLOCK as f32 * pace);
             }
@@ -367,8 +369,11 @@ impl Hearing {
         self.blocks.iter().skip(self.blocks.len().saturating_sub(n))
     }
 
-    /// The mean of something over the last `n` blocks.
+    /// The mean of something over the last `n` blocks (over as many as
+    /// there are, where there are fewer, as just after a microphone was
+    /// muted).
     fn lately(&self, n: usize, of: impl Fn(&Block) -> f32) -> f32 {
+        let n = n.min(self.blocks.len()).max(1);
         self.last(n).map(of).sum::<f32>() / n as f32
     }
 
@@ -515,23 +520,32 @@ mod tests {
     }
 
     /// A pause heard from across a living room, whose noise goes on: a
-    /// silence, as it would be through a cable.
+    /// silence, as it would be through a cable. (The room is told half a
+    /// second after the music's echo has died away in it, and a quieter room
+    /// hears the echo for longer: within a second and a quarter.)
     #[test]
     fn a_pause_through_a_microphone_is_a_silence() {
         let stream = [song("pop", 8, 10), nothing(7), song("pop", 18, 5)].concat();
         let caught = caught("living", &stream);
         let (mut most, mut least, mut hits) = (0.0f32, 1.0f32, [0.0f32; 2]);
-        let (mut begun, mut told) = ([0; 2], false);
-        let a = hear(&caught, |a, t| match t {
-            2.0..10.0 => (most, begun[0]) = (most.max(a.idle), a.grid.begun()),
-            10.0..11.0 => told |= a.hearing.alone,
-            11.8..12.2 => hits[0] = struck(a),
-            12.2..16.9 => (least, hits[1]) = (least.min(a.idle), struck(a)),
-            18.0.. => (most, begun[1]) = (most.max(a.idle), a.grid.begun()),
-            _ => {}
+        let (mut begun, mut told) = ([0; 2], None);
+        let a = hear(&caught, |a, t| {
+            if t >= 10.0 && told.is_none() && a.hearing.alone {
+                told = Some(t - 10.0);
+            }
+            match t {
+                2.0..10.0 => (most, begun[0]) = (most.max(a.idle), a.grid.begun()),
+                11.8..12.2 => hits[0] = struck(a),
+                12.2..16.9 => (least, hits[1]) = (least.min(a.idle), struck(a)),
+                18.0.. => (most, begun[1]) = (most.max(a.idle), a.grid.begun()),
+                _ => {}
+            }
         });
         assert!(most < 0.05, "the music was {most} idled through");
-        assert!(told, "the room was not told within a second");
+        assert!(
+            told.is_some_and(|after| after < 1.25),
+            "the room was told {told:?} seconds after the music, not within a second and a quarter"
+        );
         assert!(least > 0.5, "the pause was heard as something ({least} idle)");
         assert_eq!(hits[0], hits[1], "something was struck in the room");
         assert_eq!(begun[1], begun[0] + 1, "the count did not begin again once");
