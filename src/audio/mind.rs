@@ -109,16 +109,18 @@ const RHYTHM_OUT: usize = 24;
 /// for how many chunks running (one chunk's sureness comes and goes
 /// within a song; a change of song stays); not again until it has been
 /// half as sure, and this many seconds have gone. (How sure goes with
-/// the net. `teach/teach_mind.py` says, of the net it writes, how sure it
-/// has to be to tell of no more than one song in fifty minutes where none
-/// is, in streams kept back from its teaching; but this one asked for
-/// 0.88, and there, heard by the app on marked recordings joined as sound
-/// (changes.rs), it told of a song where none is twice as often as the
-/// net before it did at 0.98. At 0.96 it does so as seldom, once in 38
-/// minutes against 36, and tells more of the songs that do begin: of
-/// songs cut into each other 76% against 62%. On the recordings kept back
-/// from choosing it, 60% against 48%, and once in 60 minutes against 48.)
-pub const SURE: f32 = 0.96;
+/// the net, and was chosen by what the app told of marked recordings
+/// joined as sound (changes.rs). Of the songs that follow another, this
+/// one tells of 55% across a living room where the net before it told of
+/// 38%, and of as many played clean, 82%; through the computer's own
+/// sound of 77% for 82%, as it takes a song skipped to for the same one
+/// more often, but of a third fewer where none begins, 2.2 an hour for
+/// 3.4. Asked to be less sure of what the computer plays, it told of
+/// songs where none begins in made-up music. On the recordings kept back
+/// from choosing it: across a living room 44% for 33%, with 0.9 an hour
+/// told where none begins for 0.4; through the computer's own sound 73%
+/// for 79%, with 1.6 an hour for 3.5.)
+pub const SURE: f32 = 0.94;
 const HOLD: u32 = 2;
 const APART: f32 = 8.0;
 /// How little power in a look counts as silence.
