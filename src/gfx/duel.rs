@@ -4947,6 +4947,7 @@ mod tests {
                 played = until;
                 tap.push_interleaved(&chunk, 1);
                 a.update(Some(&tap), 1.0 / fps);
+                a.follow(None);
                 d.update(&a, 1.0 / fps);
                 if frame == (2.5 * fps) as usize {
                     before = a.onsets[0].count;

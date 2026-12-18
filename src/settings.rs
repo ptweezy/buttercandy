@@ -36,6 +36,8 @@ pub struct Settings {
     pub show_fps: bool,
     /// Show the voices key: one lamp per thing the analyzer listens for.
     pub show_key: bool,
+    /// Show the ear readout: what the app believes of the music, in words.
+    pub show_ear: bool,
     /// Look for new releases now and then, and install them (src/update/).
     pub auto_update: bool,
 }
@@ -56,6 +58,7 @@ impl Default for Settings {
             target_fps: 0,
             show_fps: false,
             show_key: false,
+            show_ear: false,
             auto_update: true,
         }
     }

@@ -59,19 +59,45 @@ or a **microphone**.
   push, a snare a crack, hats a sparkle, bass a swell, the tune a glide) and
   its own place in the picture. Learn it in one preset and it holds in all
   of them. A key (`K`) shows what is being heard.
-- **Audio analysis** underneath, which takes the music in five milliseconds
-  at a time whatever the frame rate, so that every display is shown the same
-  hits: log-frequency spectrum with automatic gain, peak hold, band energies
-  and a scrolling spectrogram; spectral-flux onsets, the kick told by rule
-  and the snare and hi-hats by a small net taught on drums the project makes
-  up itself; the tune's notes, heard as new partials arriving even under a
-  held chord, each with its pitch; spectral centroid; chroma (energy per
-  pitch class) and the harmony's place on the circle of fifths; the tempo,
-  the beat where the music has it, and bars of three or of four; the chord
-  and the key; the form of the song (which part of it is playing, whether it
-  is building up, the beat coming back); and where each pitch sits between
-  the speakers, and how sharply. A music file is heard through as it is
-  loaded, so its beats, its bars and its changes of part are known ahead.
+- **Audio analysis** underneath, which takes the music in five
+  milliseconds at a time whatever the frame rate, so that every display
+  is shown the same hits: log-frequency spectrum with automatic gain,
+  peak hold, band energies and a scrolling spectrogram; spectral-flux
+  onsets, the kick told by rule and the snare and hi-hats by a small net
+  taught on kits as people play them, alone and under a whole band
+  (through a microphone, all three by two more such nets, one of them
+  taught through loudspeakers and rooms); the tune's notes, heard as new
+  partials arriving even under a held chord, each with its pitch;
+  spectral centroid; chroma (energy per pitch class) and the harmony's
+  place on the circle of fifths; the tempo, the beat where the music has
+  it, and bars of three or of four, and the phrases of four and eight
+  bars they make; the chord and the key, how far from home the chord is,
+  whether it is about to change and how unexpected a change was; the form
+  of the song (which part of it is playing, whether it is building up,
+  the beat coming back, and when another song begins); and where each
+  pitch sits between the speakers, and how sharply. A music file is heard
+  through as it is loaded, so its beats, its bars and its changes of part
+  are known ahead.
+- **It knows where the song is going.** A second small net, the mind,
+  listens to the music a second at a time and says what it makes of the
+  song: that this one is about to end, how far through it the music is,
+  that it is about to lift, and whether drums, a bass, strings or a synth
+  are playing. In music from system audio or a microphone, where nothing
+  says what is playing, it also tells when another song has begun, however
+  the last gave way to it (played on, faded across, skipped or cut), and
+  tells a pause from a change of song. It was taught on songs laid one
+  after another in every way music follows music, where the truth is known
+  for free. Five more small nets follow the music twenty times a second:
+  one keeps a fingerprint of the song, by which the mind tells one song
+  from another; one says how fast the beat goes and where it falls, which
+  the grid weighs against what it finds in the sound, and shows until it
+  has found the beat itself; one says which
+  chord is sounding; one says whether somebody is singing; and one says
+  where the song went over to another part, that it is about to, and
+  which kind of part is playing, which the song's form weighs. These were
+  taught on real recordings as well as rendered ones. The ear readout
+  (`E`) lists everything the analyzer believes at this moment, dimmed
+  where it is unsure, so you can hold it against what you hear.
 - **Custom interface**: every panel, icon and glyph is drawn by one shader:
   liquid glass that refracts the visuals behind it, with lit, bevelled edges;
   vector icons; system fonts with full Unicode fallback. It fades out when
@@ -205,6 +231,7 @@ shortcuts:
 | `-` `=` | React less / more to the music |
 | `K` | Show the key: which voice is which color, and what is playing |
 | `I` | About the preset on screen: what it is, and where the idea came from |
+| `E` | Show the ear readout: what the analyzer believes of the song |
 | `C` | Auto-cycle presets |
 | `↑` `↓` | Volume |
 | `N` `B` | Next / previous track |
@@ -249,6 +276,9 @@ moves either slider one step at a time.
   buttercandy opens the default input instead; point that at your output's
   monitor source, e.g. in `pavucontrol` under *Recording*.
 
+On all three, when the system begins to play through another device (you plug
+in headphones, say), buttercandy goes on listening there.
+
 ### Command line
 
 ```text
@@ -273,9 +303,9 @@ cargo run --release -- --shot wallpaper.png --preset synthgrid --palette synthwa
 ```
 
 `--ui <state>` also draws the interface (`hero`, `demo`, `player`, `queue`,
-`palette`, `settings`, `genres`, `help`, `drop`, `key`, `about`), `--oldest`
-draws it as the oldest system buttercandy runs on has it, `--skip` and
-`--seconds` choose the moment, `--silent` renders the idle animation, and
+`palette`, `settings`, `genres`, `help`, `drop`, `key`, `about`, `ear`),
+`--oldest` draws it as the oldest system buttercandy runs on has it, `--skip`
+and `--seconds` choose the moment, `--silent` renders the idle animation, and
 `--track song.flac` renders to a sound file of yours instead of the demo.
 `--sheet 3x2 --every 0.8` saves a contact sheet of successive frames,
 `--sheet palettes` the same moment in every palette and `--sheet presets`
@@ -286,6 +316,47 @@ puts it on the rounded tile of the macOS icon). `--dmg-background bg.png`
 saves the picture behind the macOS disk image's window (`--scale 2` for the
 Retina copy), laid out by [packaging/macos/dmg.json](packaging/macos/dmg.json).
 `buttercandy --help` lists everything.
+
+A shot hears the music as the app plays its demo track, with the hits known a
+moment ahead, except that no song is said to begin unless `--ui ear` draws the
+readout. `--hear` has it heard as the app hears it from one of its sources:
+
+- `--hear demo`: exactly as the app plays the demo.
+- `--hear file`: as the app plays a file, which it hears through beside the
+  music, some twenty times faster than it plays (`--survey-speed`, or `done`
+  for a file heard through before it plays). The beat is known once that finds
+  it, and the kinds of part once it has heard the whole file. Nothing is known
+  past the file's end, and a shot plays silence after it, where the app goes
+  on to the next file, or to the same one again.
+- `--hear live`: as the app hears system audio, knowing nothing ahead and
+  telling a new song by ear. Where the music is exactly silent for a second
+  and a half or more, its player is taken to have stopped, and nothing comes
+  at all. A shorter silence is the music's own, and comes with it.
+- `--hear mic`: as the app hears a microphone, which is the same but that
+  every silence comes.
+
+Every frame is given its music at once, never in the larger pieces a sound
+device can give. And a shot starts with its music, as an app that was only
+just opened does. One that is open already has turned its ear up in the quiet
+before a song, and hears the song's first three seconds as louder: to see a
+song begin there, put eight seconds of silence before it.
+
+`--warm` lets the presets that have a driver hear the skipped music too;
+Marcus's Duel and Refrain hear all of it in the app, so shots of them want it
+at any `--skip`. It warms the drivers only, not the picture's clock or what a
+preset's picture keeps from one frame to the next.
+
+`--trace ear.tsv` writes down what the ear believed every `--trace-every 0.05`
+seconds of the music, skipped or not: the readout's values, what it sensed
+beyond the beat, the notes and the form, and the driver's own numbers.
+`--unknowing` senses nothing beyond the beat, the notes and the form, to show
+what a preset draws without it, and `--sense ear.tsv` takes that from a trace
+written before instead. Each row holds until the music's time comes to the
+next, so a trace to be played back wants `--trace-every 0`, a row for every
+frame. `--sense` also takes a table made up like a trace: a column `t`, in
+seconds, one for each value it gives, and `knows`, which tells the drivers
+that ask which of them are known (the bits in
+[sense.rs](src/audio/sense.rs), in hexadecimal).
 
 ## How it works
 
@@ -317,7 +388,8 @@ Retina copy), laid out by [packaging/macos/dmg.json](packaging/macos/dmg.json).
 
 | Path | What lives there |
 | --- | --- |
-| `src/audio/` | The engine (`mod.rs`), decoder thread and seeking (`player.rs`, with `id3.rs` for the ID3 tags symphonia will not read), polyphase resampler, FFT, analysis (`analysis.rs`, with the drum net in `drums.rs`, the beat and the bars in `grid.rs` and the song's form in `form.rs`), the scorer that hears files and the demo ahead (`ahead.rs`), the survey that hears a whole file as it is loaded (`survey.rs`), demo synth and the lock-free buffers. Also what the analyzer is measured with: a test band (`band.rs`) and its judge (`judge.rs`), the made-up kits the drum net is taught on (`kit.rs`, `train.rs`) and the scoring against marked recordings (`real.rs`). |
+| `src/audio/` | The engine (`mod.rs`), decoder thread and seeking (`player.rs`, with `id3.rs` for the ID3 tags symphonia will not read), polyphase resampler, FFT, analysis (`analysis.rs`, with the drum net in `drums.rs`, the beat and the bars in `grid.rs`, the song's form in `form.rs`, the kind of beat in `feel.rs`, the phrases in `phrase.rs`, the chord, the key and their pull in `harmony.rs`, `key.rs` and `pull.rs`, the net that weighs up the song in `mind.rs`, and the nets that follow the song's fingerprint, its beat, its chords, its parts and who is heard in `net.rs` and `who.rs`, all from the looks of `looks.rs`; `ear.rs` gathers what is believed for the readout), the scorer that hears files and the demo ahead (`ahead.rs`), the survey that hears a whole file as it is loaded (`survey.rs`) and finds its beats and bars (`whole.rs`) and its parts (`parts.rs`) in the whole of it, demo synth and the lock-free buffers. Also what the analyzer is measured with: a test band (`band.rs`) and its judge (`judge.rs`), the made-up kits the drum net is taught on (`kit.rs`, `train.rs`), the scoring against marked recordings (`real.rs`, and `changes.rs` for one song following another), and what writes out the music as the nets are taught it (`teach.rs`). |
+| `teach/` | The scripts that teach the nets, with PyTorch; not needed to build or run buttercandy. See [teach/README.md](teach/README.md). |
 | `src/gfx/` | wgpu setup, the visualizer pipeline (`renderer.rs`), the preset table and each preset's story (`about.rs`), preset drivers and all WGSL (`shaders/`). |
 | `src/ui/` | The UI toolkit (`mod.rs`), text shaping and glyph atlas, icon and logo rasterizers, its renderer, and the interface itself (`view.rs`). |
 | `src/stage.rs` | Analysis + visualizer + interface, shared by the app and headless mode. |
@@ -328,13 +400,21 @@ The audio callbacks never lock, block or allocate: samples cross threads
 through atomics-backed ring buffers (`src/audio/ring.rs`).
 
 When a file is loaded, a second analyzer on a thread of its own hears it
-from end to end, some thirty times faster than it plays
+from end to end, some twenty times faster than it plays
 (`src/audio/survey.rs`), and writes down its beats, its bars, where it goes
-from one part to another and where the beat comes back. The picture reads
-that against where in the file the sound it has just heard lies, so it has
-the song's time from the first second and after every seek, and knows what
-is coming. The demo, system audio and the microphone have no survey and are
-heard only as they sound.
+from one part to another and where the beat comes back. The beats and the
+bars are found in the whole of what has been heard (`src/audio/whole.rs`),
+by a net that hears each moment with the nineteen seconds either side of
+it: first twenty seconds in, again each time twice as much has been heard,
+and for good at the file's end. At the end the song's parts are told again
+from the whole of it, by another such net (`src/audio/parts.rs`): where the song goes
+over from one part to the next and which kind of part each is (a verse,
+a chorus...), and by what each stretch sounded like, which are one part
+come round again. The picture reads that against where in the
+file the sound it has just heard lies, so it has the song's time from the
+first second and after every seek, and knows what is coming. The demo,
+system audio and the microphone have no survey and are heard only as they
+sound.
 
 ### Writing a preset
 
@@ -367,6 +447,18 @@ the scenery. Also there:
   `uBuild`, how much the music is building up; `uDropAge` and `uDropN`, the
   beat coming back after a break; and, when the music is a file, `uPartIn`
   and `uDropIn`, the seconds until the next change and the next drop;
+- the phrase: `uPhrase`, which bar of a line of eight is playing, how sure
+  the lines of four and of eight are, and the seconds to the next line;
+  `uPhrases`, how many lines of eight have gone by; and `uPartFor`, how long
+  the part has been playing;
+- another song: `uSongN`, how many songs have begun, and `uSongAge`, how
+  long ago this one did. A song begins with its file, with the first sound
+  after a long silence, and where the music plainly becomes other music;
+- the pull of the harmony: `uTension`, how far from home the chord is, high
+  on the dominant and beyond the key; `uChordNext`, how likely the chord is
+  to change on the coming beat; `uSurprise`, how unexpected the last change
+  was; and `uKeyAge`, how long ago the key changed, with the key before it
+  and the step from that;
 - slow, structural signals for the scenery: `uEnergy` (breakdown or full),
   `uCentroid` (brightness), `uHarmony` (where the chord sits);
 - `prev(uv)`, the previous frame, for feedback;
@@ -416,6 +508,11 @@ otherwise one it foresees from the patterns of the drums it learns with
 (`src/gfx/kata.rs`) and poses two jointed figures (`src/gfx/figure.rs`) so
 that the limb a blow is struck with arrives on the hit.
 
+A driver can act on a song's beginning, though none does yet. When another
+song begins, the count of songs goes up (`analysis.form.songs`), and before
+it `Grid::expects` says that one is awaited (a file has been loaded, or
+nothing has sounded for a second).
+
 A preset can also keep hidden state (`stateful` in the preset table). Instead
 of `scene` it defines `state`, four numbers a pixel that are kept from frame
 to frame and never shown, and `show`, which makes the picture from them in a
@@ -446,10 +543,21 @@ chord is known (`src/audio/band.rs`) and says how much of each it heard,
 how late and how steadily; `BUTTERCANDY_FPS=60,144,240` hears them as
 displays of those frame rates do. `real_drums`, `real_beats` and
 `real_songs` score it the same way against recordings that people marked by
-hand. Those are not in the repository: `src/audio/real.rs` says which they
-are and where it looks for them, and a set that is not there is skipped.
-`teach_the_drums` teaches the drum net again from the made-up kits and
-writes `src/audio/drums.bin`.
+hand. `song_changes` plays those recordings one after another in every
+way a song follows a song (played on, faded, skipped, cut, sought, paused)
+and says how many of the changes were told, how soon, and how many songs
+were told where none began. Those are not in the repository:
+`src/audio/real.rs` says which they are and where it looks for them, and a
+set that is not there is skipped. Both nets are taught by the scripts in
+[teach/](teach/README.md).
+
+Any of these can hear the music as it reaches the app from elsewhere, made
+in code (`src/audio/capture.rs`): `BUTTERCANDY_CAPTURE=living` plays it
+through a Bluetooth speaker in a living room into a laptop's microphone,
+`system` hands it over as a system's own audio, and the file names the
+rest. The tests in `src/audio/trials/capture.rs` hear it as it is lived
+with: songs one after another with talk, ads, pauses and notification
+sounds in between.
 
 ## Releases
 

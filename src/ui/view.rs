@@ -7,6 +7,8 @@ use super::icons::Icon;
 use super::logo::{self, Logo};
 use super::{Align, BOLD, CLEAR, Color, Glass, Hit, MEDIUM, REGULAR, Rect, SEMIBOLD, Ui, alpha, hex, id, mix, white};
 use crate::audio::Source;
+use crate::audio::ear::{self, Ear};
+use crate::audio::mind::WHO;
 use crate::gfx::about;
 use crate::gfx::presets::{self, GENRES, PRESETS};
 use crate::palette::PALETTES;
@@ -43,6 +45,8 @@ pub struct Model<'a> {
     /// How strongly each voice the analyzer listens for is sounding, 0..1:
     /// kick, snare, hats, bass line, tune.
     pub voices: [f32; 5],
+    /// What the ear believes of the music, for the ear readout.
+    pub ear: Ear,
     /// Files are being dragged over the window.
     pub dropping: bool,
     /// This build updates itself, so the settings offer to stop it.
@@ -565,8 +569,7 @@ impl View {
 
         // ---- geometry shared between layers -------------------------------
         let pad = 20.0;
-        let dock_w = (w - pad * 2.0).min(1080.0);
-        let dock = Rect::new((w - dock_w) * 0.5, h - pad - 92.0, dock_w, 92.0);
+        let dock = dock_rect(w, h, pad);
         let actions_x = w - pad - 20.0; // center of the right-most top button
         let queue = Rect::new(w - pad - 340.0, 78.0, 340.0, (dock.y - 14.0 - 78.0).max(120.0));
         let pop_w = if self.popover == Popover::Settings {
@@ -689,6 +692,7 @@ impl View {
 
         // ---- always-visible layers ------------------------------------------
         voices_key(&mut cx, dock.y, sheet.as_ref().map(|s| s.rect), landing);
+        ear_readout(&mut cx, dock.y, w);
         cx.ui.alpha = 1.0;
         self.draw_toasts(&mut cx, w, dock.y, dt);
         if m.dropping {
@@ -1913,7 +1917,7 @@ impl View {
         let t = cx.ui.anim_from(id("help-open", 0), 0.0, 1.0, 16.0);
         cx.ui.alpha = outer * t;
         cx.ui.rect(Rect::new(0.0, 0.0, w, h), 0.0, [0.0, 0.0, 0.0, 0.5]);
-        let keys: [(&str, &str); 20] = [
+        let keys: [(&str, &str); 21] = [
             ("Space", "Play / pause"),
             ("← →", "Previous / next preset"),
             ("1 – 9, 0", "Jump to a preset"),
@@ -1932,6 +1936,7 @@ impl View {
             ("H", "Hide / show controls"),
             ("K", "Voices key"),
             ("I", "About this preset"),
+            ("E", "Ear readout"),
             ("S", "Save a screenshot"),
             ("Esc", "Close / leave fullscreen"),
         ];
@@ -1983,6 +1988,12 @@ impl View {
     }
 }
 
+/// The dock, at the foot of a window `w` by `h`, `pad` from its edges.
+fn dock_rect(w: f32, h: f32, pad: f32) -> Rect {
+    let dock_w = (w - pad * 2.0).min(1080.0);
+    Rect::new((w - dock_w) * 0.5, h - pad - 92.0, dock_w, 92.0)
+}
+
 /// The voices key: a lamp for each thing the analyzer listens for, in the
 /// color every preset draws that voice in, lit by how strongly it is
 /// sounding. It teaches the color code, and shows at a glance whether the
@@ -2031,6 +2042,410 @@ fn voices_key(cx: &mut Cx, dock_top: f32, sheet: Option<Rect>, landing: bool) {
             dim(0.58 + 0.42 * level),
             Align::Left,
         );
+    }
+}
+
+/// The rows of the ear readout, top to bottom: today's, and each that shows
+/// what a newer part of the ear hears, once what it says has been measured
+/// to be worth showing (`Ear::SHOWN_*`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum EarRow {
+    Hearing,
+    Song,
+    Arc,
+    Through,
+    Ending,
+    SameSong,
+    Part,
+    Phrase,
+    Next,
+    Build,
+    Moment,
+    Tempo,
+    Beat,
+    Feel,
+    Key,
+    Chord,
+    Pull,
+    Energy,
+    Singing,
+    Lead,
+    Playing,
+    PlayingMore,
+    Roles,
+}
+
+impl EarRow {
+    /// What the row is called, at its left.
+    fn name(self) -> &'static str {
+        match self {
+            EarRow::Hearing => "Hearing",
+            EarRow::Song => "Song",
+            EarRow::Arc => "Arc",
+            EarRow::Through => "Through",
+            EarRow::Ending => "Ending",
+            EarRow::SameSong => "Same song",
+            EarRow::Part => "Part",
+            EarRow::Phrase => "Phrase",
+            EarRow::Next => "Next",
+            EarRow::Build => "Build",
+            EarRow::Moment => "Moment",
+            EarRow::Tempo => "Tempo",
+            EarRow::Beat => "Beat",
+            EarRow::Feel => "Feel",
+            EarRow::Key => "Key",
+            EarRow::Chord => "Chord",
+            EarRow::Pull => "Pull",
+            EarRow::Energy => "Energy",
+            EarRow::Singing => "Singing",
+            EarRow::Lead => "Lead",
+            EarRow::Playing => "Playing",
+            EarRow::PlayingMore => "",
+            EarRow::Roles => "Roles",
+        }
+    }
+}
+
+/// Every row the readout may show, and whether it shows it.
+const EAR_ROWS: [(EarRow, bool); 23] = [
+    (
+        EarRow::Hearing,
+        Ear::SHOWN_HEARING || Ear::SHOWN_OVER_ROOM || Ear::SHOWN_DELAY,
+    ),
+    (EarRow::Song, true),
+    (EarRow::Arc, Ear::SHOWN_ARC),
+    (EarRow::Through, true),
+    (EarRow::Ending, !(Ear::SHOWN_ENDING && Ear::ROWS_GIVE_WAY)),
+    (EarRow::SameSong, true),
+    (EarRow::Part, true),
+    (EarRow::Phrase, Ear::SHOWN_PHRASE),
+    (EarRow::Next, true),
+    (EarRow::Build, !(Ear::SHOWN_MOMENT && Ear::ROWS_GIVE_WAY)),
+    (EarRow::Moment, Ear::SHOWN_MOMENT),
+    (EarRow::Tempo, true),
+    (EarRow::Beat, true),
+    (EarRow::Feel, true),
+    (EarRow::Key, true),
+    (EarRow::Chord, true),
+    (EarRow::Pull, Ear::SHOWN_TENSION || Ear::SHOWN_HOME),
+    (EarRow::Energy, true),
+    (EarRow::Singing, true),
+    (EarRow::Lead, Ear::SHOWN_LEAD),
+    (EarRow::Playing, true),
+    (EarRow::PlayingMore, true),
+    (EarRow::Roles, Ear::SHOWN_PAD || Ear::SHOWN_COMP || Ear::SHOWN_ARP),
+];
+
+/// Where the ear readout goes, and how tall its rows are, for `n` rows in a
+/// window `w` wide whose dock's top is at `dock_top`: at the right, in the
+/// middle between the top bar and the dock. The rows are 24 tall, whether or
+/// not the dock leaves them the room; or where they may `shrink`, as much
+/// shorter as it takes to stay clear of it.
+fn readout_rect(dock_top: f32, w: f32, n: usize, shrink: bool) -> (Rect, f32) {
+    let (pad, pw) = (14.0, 284.0);
+    let room = dock_top - 84.0 - 8.0;
+    let fits = (room - pad * 2.0) / n.max(1) as f32;
+    let row = if shrink { fits.min(24.0) } else { 24.0 };
+    let ph = row * n as f32 + pad * 2.0;
+    let y = ((76.0 + dock_top - ph) * 0.5).max(84.0);
+    (Rect::new(w - 16.0 - pw, y, pw, ph), row)
+}
+
+/// The ear readout: what the app believes of the music at this moment, in
+/// words. Which song this is and how far through, whether it is ending,
+/// which part is playing, what the music is about to do, its tempo and
+/// its key. It is there to hold the ear against what one hears oneself,
+/// so it says only what the analyzer believes, right or wrong, and dims
+/// what it is unsure of. It sits at the right edge, across from the voices
+/// key, and stays up when the rest of the interface fades away.
+fn ear_readout(cx: &mut Cx, dock_top: f32, w: f32) {
+    let shown = cx
+        .ui
+        .anim(id("ear-readout", 0), cx.m.settings.show_ear as u32 as f32, 14.0);
+    if shown < 0.004 {
+        return;
+    }
+    cx.ui.alpha = shown;
+    let e = cx.m.ear;
+    let rows: Vec<EarRow> = EAR_ROWS.iter().filter(|(_, on)| *on).map(|(kind, _)| *kind).collect();
+    let (pad, named) = (14.0, 66.0);
+    let (fit, row) = readout_rect(dock_top, w, rows.len(), Ear::ROWS_SHRINK);
+    let r = Rect::new(fit.x + (1.0 - shown) * 12.0, fit.y, fit.w, fit.h);
+    cx.ui.glass(r, 24.0, pane());
+    let (a1, a2) = (cx.a1, cx.a2);
+    let (x, right) = (r.x + pad + named, r.right() - pad);
+    let at = |i: usize| r.y + pad + row * (i as f32 + 0.5);
+    // How plainly a thing is said goes by how sure the ear is of it.
+    let said = |sure: f32| dim(0.42 + 0.58 * sure.clamp(0.0, 1.0));
+    let live = e.live as u32 as f32;
+    // How firmly the grid has hold of the music: of the count, once that
+    // is known.
+    let hold = if Ear::SHOWN_HOLD { e.hold } else { e.lock };
+
+    for (i, kind) in rows.iter().enumerate() {
+        let line = Rect::new(r.x + pad, at(i) - 9.0, named, 18.0);
+        cx.ui.label(kind.name(), line, 11.5, MEDIUM, dim(0.5), Align::Left);
+    }
+    let words = |cx: &mut Cx, i: usize, from: f32, text: &str, color: Color| {
+        let line = Rect::new(from, at(i) - 9.0, right - from, 18.0);
+        cx.ui.label(text, line, 12.5, MEDIUM, color, Align::Left);
+    };
+    // A word or two in smaller type, `wide` across.
+    let small = |cx: &mut Cx, i: usize, from: f32, wide: f32, text: &str, color: Color| {
+        let line = Rect::new(from, at(i) - 9.0, wide, 18.0);
+        cx.ui.label(text, line, 11.5, MEDIUM, color, Align::Left);
+    };
+    // A level: a track with as much of it lit as `level` says.
+    let meter = |cx: &mut Cx, i: usize, level: f32, wide: f32| {
+        let track = Rect::new(x, at(i) - 2.5, wide, 5.0);
+        cx.ui.rect(track, 2.5, white(0.12));
+        let lit = Rect::new(x, track.y, wide * level.clamp(0.0, 1.0), 5.0);
+        if lit.w > 0.5 {
+            cx.ui.gradient(lit, 2.5, a1, a2, false);
+        }
+    };
+    // A lamp with its middle `along` the row, lit by `level`.
+    let lamp = |cx: &mut Cx, i: usize, along: f32, level: f32, color: Color| {
+        let level = level.clamp(0.0, 1.0);
+        let d = 8.0 + 2.5 * level;
+        let spot = Rect::new(along - d * 0.5, at(i) - d * 0.5, d, d);
+        cx.ui.shadow(spot, d, 8.0, alpha(color, 0.8 * level));
+        cx.ui
+            .rect(spot, d, mix(alpha(color, 0.25), mix(color, white(1.0), 0.3), level));
+    };
+    // (Lamps with their names go two or three to a row.)
+    let each = (right - x) / 3.0;
+
+    for (i, &kind) in rows.iter().enumerate() {
+        match kind {
+            // What the sound is, how far the music stands over the room, and
+            // the delay it comes with: in short where there is no room for
+            // all of it in full.
+            EarRow::Hearing => {
+                let heard = e.hearing_name().filter(|_| Ear::SHOWN_HEARING);
+                let line = |short: bool| {
+                    let parts = [
+                        heard.map(|(word, _)| word.to_owned()),
+                        e.over_room(short).filter(|_| Ear::SHOWN_OVER_ROOM),
+                        e.delay_name(short).filter(|_| Ear::SHOWN_DELAY),
+                    ];
+                    parts.into_iter().flatten().collect::<Vec<_>>().join("  ·  ")
+                };
+                let mut text = line(false);
+                if cx.ui.text_width(&text, 12.5, MEDIUM) > right - x {
+                    text = line(true);
+                }
+                match heard {
+                    _ if text.is_empty() => words(cx, i, x, "–", said(0.0)),
+                    Some((_, sure)) => words(cx, i, x, &text, said(sure)),
+                    None => words(cx, i, x, &text, said(live)),
+                }
+            }
+            // The song, and how long it has been playing.
+            EarRow::Song => words(cx, i, x, &e.song_name(Ear::SHOWN_SONG_HOW), said(live)),
+            // The song so far, a thin bar for each stretch of it as tall as
+            // the music was big; now, as a dot; and where it is heading. Dim
+            // at first, while there is little of the song to go by.
+            EarRow::Arc => {
+                let bars = e.arc_bars.0;
+                if bars.iter().all(|&big| big <= 0.0) {
+                    words(cx, i, x, "–", said(0.0));
+                    continue;
+                }
+                let sure = (e.song_for / ear::ARC_EARLY).min(1.0) * live;
+                let tall = (row - 4.0).min(16.0);
+                let foot = at(i) + tall * 0.5;
+                for (k, &big) in bars.iter().enumerate() {
+                    let h = (big.clamp(0.0, 1.0) * tall).max(1.0);
+                    let color = mix(a1, a2, k as f32 / bars.len() as f32);
+                    let bar = Rect::new(x + 3.0 * k as f32, foot - h, 2.0, h);
+                    cx.ui.rect(bar, 0.0, alpha(color, 0.3 + 0.6 * sure));
+                }
+                let (end, d) = (x + 3.0 * bars.len() as f32, 6.0);
+                let top = foot - e.arc.clamp(0.0, 1.0) * tall - d * 0.5;
+                let now = Rect::new(end + 4.0, top.max(at(i) - row * 0.5), d, d);
+                cx.ui.rect(now, d, alpha(a2, 0.3 + 0.7 * sure));
+                if e.arc_trend.abs() > ear::TREND {
+                    let arrow = if e.arc_trend > 0.0 { "↑" } else { "↓" };
+                    words(cx, i, end + 18.0, arrow, said(sure));
+                }
+            }
+            // How far through the song, and whether it is ending.
+            EarRow::Through => {
+                match e.through.filter(|_| e.live) {
+                    Some(through) => {
+                        meter(cx, i, through, 84.0);
+                        words(cx, i, x + 92.0, &format!("{:.0}%", through * 100.0), said(0.6));
+                    }
+                    None => words(cx, i, x, "–", said(0.0)),
+                }
+                if Ear::SHOWN_ENDING {
+                    let ending = e.song_ends() * live;
+                    lamp(cx, i, x + 138.0, ending, a2);
+                    if ending >= ear::END_SURE {
+                        small(cx, i, x + 148.0, right - x - 148.0, "ending", said(ending));
+                    }
+                }
+            }
+            EarRow::Ending => {
+                lamp(cx, i, x + 5.0, e.ending * live, a2);
+                if e.ending * live >= 0.5 {
+                    words(cx, i, x + 18.0, "soon", said(e.ending));
+                }
+            }
+            // How like the song so far the music is just now, by its
+            // fingerprint.
+            EarRow::SameSong => match e.same.filter(|_| e.live) {
+                Some(same) => {
+                    meter(cx, i, same, 84.0);
+                    words(cx, i, x + 92.0, &format!("{:.0}%", same * 100.0), said(0.6));
+                }
+                None => words(cx, i, x, "–", said(0.0)),
+            },
+            // The part, where the bar is in its lines of four or eight, and
+            // what the music is about to do.
+            EarRow::Part => {
+                let part = format!("{}  ·  {}", e.part_name(), ear::clock(e.part_for));
+                words(cx, i, x, &part, said(live));
+            }
+            EarRow::Phrase => {
+                let [bar, four, eight, _] = e.phrase;
+                let (lamps, sure) = if eight >= ear::PHRASE_SURE {
+                    (8, eight)
+                } else if four >= ear::PHRASE_SURE {
+                    (4, four)
+                } else {
+                    (0, 0.0)
+                };
+                if lamps == 0 {
+                    words(cx, i, x, "–", said(0.0));
+                }
+                // (The line's first bar in the accent.)
+                let lit = (bar.floor() as i64).rem_euclid(lamps.max(1)) as usize;
+                for k in 0..lamps as usize {
+                    let on = (k == lit) as u32 as f32 * sure.clamp(0.0, 1.0) * live;
+                    lamp(cx, i, x + 5.0 + 16.0 * k as f32, on, if k == 0 { a2 } else { a1 });
+                }
+            }
+            EarRow::Next => {
+                for (k, name) in ear::NEXT.iter().enumerate() {
+                    // (A lift, as the song's arc foresees it where it does so
+                    // better than the mind.)
+                    let level = (if k == 0 && Ear::SHOWN_LIFT_NET {
+                        e.lifts()
+                    } else {
+                        e.next[k]
+                    }) * live;
+                    let left = x + 1.5 * each * k as f32;
+                    lamp(cx, i, left + 5.0, level, a1);
+                    small(cx, i, left + 14.0, 1.5 * each - 14.0, name, said(level));
+                }
+            }
+            EarRow::Build => meter(cx, i, e.build * live, right - x),
+            EarRow::Moment => match e.moment_name() {
+                Some((moment, sure)) => words(cx, i, x, &moment, said(sure * live)),
+                None => words(cx, i, x, "–", said(0.0)),
+            },
+            // The grid: its tempo and its bar, and which beat of the bar this
+            // is (its first in the accent, as surely as it is known to begin
+            // the bar).
+            EarRow::Tempo => {
+                let other = e.other_tempo().filter(|_| Ear::SHOWN_LEVEL);
+                words(cx, i, x, &e.tempo_name(other), said(hold * live));
+            }
+            EarRow::Beat => {
+                let first = if Ear::SHOWN_BAR_SURE {
+                    mix(a1, a2, e.bar_sure.clamp(0.0, 1.0))
+                } else {
+                    a2
+                };
+                for beat in 0..e.meter.clamp(1, 8) {
+                    let on = (beat == e.beat) as u32 as f32 * hold.clamp(0.0, 1.0) * live;
+                    lamp(
+                        cx,
+                        i,
+                        x + 5.0 + 16.0 * beat as f32,
+                        on,
+                        if beat == 0 { first } else { a1 },
+                    );
+                }
+            }
+            EarRow::Feel => words(cx, i, x, e.feel.name(), said(e.lock * live)),
+            // The key (and from where it lately changed), the chord (and how
+            // often it changes), the pull of the harmony, and how full the
+            // sound is.
+            EarRow::Key => {
+                let key = match e.key_change().filter(|_| Ear::SHOWN_KEY_CHANGE) {
+                    Some(change) => format!("{}  ·  {change}", e.key_name()),
+                    None => e.key_name(),
+                };
+                words(cx, i, x, &key, said(e.key_sure * live));
+            }
+            EarRow::Chord => {
+                let belief = if Ear::SHOWN_BELIEF { e.chord_belief } else { 0.7 };
+                words(cx, i, x, &e.chord.name(), said(belief * live));
+                if let Some(often) = e.chords_a_bar().filter(|_| Ear::SHOWN_CHORDS_A_BAR) {
+                    small(cx, i, x + 92.0, right - x - 92.0, &often, said(0.6 * live));
+                }
+            }
+            // How far the harmony is from home, and a lamp that lights as it
+            // comes home.
+            EarRow::Pull => {
+                let mut from = x;
+                if Ear::SHOWN_TENSION {
+                    meter(cx, i, e.tension * live, 84.0);
+                    from += 92.0;
+                }
+                if Ear::SHOWN_HOME {
+                    let home = e.home() * live;
+                    lamp(cx, i, from + 5.0, home, a2);
+                    small(cx, i, from + 14.0, right - from - 14.0, "home", said(home));
+                }
+            }
+            EarRow::Energy => meter(cx, i, e.energy * live, right - x),
+            // Whether somebody sings, whether something leads and what (and
+            // its last notes, high and low as they went); and who is playing:
+            // a lamp for each kind of instrument the mind can tell, two to a
+            // row, and for each role it has been measured to tell.
+            EarRow::Singing => meter(cx, i, e.singing * live, right - x),
+            EarRow::Lead => {
+                let lead = e.roles[0] * live;
+                lamp(cx, i, x + 5.0, lead, a1);
+                small(cx, i, x + 14.0, 56.0, e.lead_name(), said(lead));
+                let notes = e.lead_pitches.iter().filter(|&&pitch| pitch > 0.0);
+                let (lo, hi) = notes.fold((f32::MAX, f32::MIN), |(lo, hi), &p| (lo.min(p), hi.max(p)));
+                let (from, tall, d) = (x + 74.0, (row - 6.0).min(14.0), 3.0);
+                let step = (right - from - d) / (ear::LEAD_NOTES - 1) as f32;
+                for (k, &pitch) in e.lead_pitches.iter().enumerate().filter(|(_, p)| **p > 0.0) {
+                    let high = if hi > lo { (pitch - lo) / (hi - lo) } else { 0.5 };
+                    let y = at(i) + (0.5 - high) * tall;
+                    let note = Rect::new(from + step * k as f32, y - d * 0.5, d, d);
+                    cx.ui.rect(note, d, alpha(a1, 0.25 + 0.75 * lead));
+                }
+            }
+            EarRow::Playing | EarRow::PlayingMore => {
+                let half = (kind == EarRow::PlayingMore) as usize;
+                for (k, &who) in ear::SHOWN.iter().enumerate().skip(2 * half).take(2) {
+                    let level = e.playing[who] * live;
+                    let left = x + 1.5 * each * (k % 2) as f32;
+                    lamp(cx, i, left + 5.0, level, a1);
+                    small(cx, i, left + 14.0, 1.5 * each - 14.0, WHO[who], said(level));
+                }
+            }
+            EarRow::Roles => {
+                let roles = [
+                    ("Pad", Ear::SHOWN_PAD),
+                    ("Comp", Ear::SHOWN_COMP),
+                    ("Arp", Ear::SHOWN_ARP),
+                ];
+                for (k, (name, _)) in roles.into_iter().enumerate().filter(|(_, (_, on))| *on) {
+                    let level = e.roles[k + 1] * live;
+                    let left = x + each * k as f32;
+                    lamp(cx, i, left + 5.0, level, a1);
+                    small(cx, i, left + 14.0, each - 14.0, name, said(level));
+                }
+            }
+        }
     }
 }
 
@@ -2090,4 +2505,84 @@ fn drop_overlay(cx: &mut Cx, w: f32, h: f32) {
         dim(0.65),
         Align::Center,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Where the ear readout was when it had today's sixteen rows and no
+    /// way to fit itself to the window: in the middle between the top bar
+    /// and the dock, and never above 84.
+    fn as_it_was(dock_top: f32, w: f32) -> (Rect, f32) {
+        let ph = 24.0 * 16.0 + 14.0 * 2.0;
+        let y = ((76.0 + dock_top - ph) * 0.5).max(84.0);
+        (Rect::new(w - 16.0 - 284.0, y, 284.0, ph), 24.0)
+    }
+
+    /// The readout's rows, top to bottom: today's sixteen, and the pull of the
+    /// harmony. No other newer one is among them until what it says has been
+    /// measured to be worth showing: whoever turns its switch on puts its name
+    /// in here.
+    #[test]
+    fn the_ear_readout_has_todays_rows_in_their_order() {
+        let shown = EAR_ROWS.iter().filter(|(_, on)| *on);
+        let names: Vec<&str> = shown.map(|(row, _)| row.name()).collect();
+        #[rustfmt::skip]
+        let today = [
+            "Song",
+            "Through",
+            "Ending",
+            "Same song",
+            "Part",
+            "Phrase",
+            "Next",
+            "Build",
+            "Tempo",
+            "Beat",
+            "Feel",
+            "Key",
+            "Chord",
+            "Pull",
+            "Energy",
+            "Singing",
+            "Playing",
+            "",
+        ];
+        assert_eq!(names, today);
+    }
+
+    #[test]
+    fn the_ear_readout_fits_above_the_dock() {
+        // From the smallest window there is (780 by 520) up, in steps of 8
+        // pixels at each of these scales.
+        for scale in [1.0f32, 1.25, 1.5, 2.0] {
+            let (from, to) = ((520.0 * scale) as u32, (1600.0 * scale) as u32);
+            for px in (from..=to).step_by(8) {
+                let h = px as f32 / scale;
+                for w in [780.0, 1920.0] {
+                    let dock = dock_rect(w, h, 20.0).y;
+                    // Where the rows may shrink, however many are shown fit
+                    // between the top bar and the dock, and are tall enough
+                    // for their type.
+                    for n in 1..=EAR_ROWS.len() {
+                        let (r, row) = readout_rect(dock, w, n, true);
+                        assert!(r.y >= 84.0, "{n} rows, {h} tall: {r:?} under the top bar");
+                        assert!(
+                            r.bottom() < dock - 7.99,
+                            "{n} rows, {h} tall: {r:?}, the dock at {dock}"
+                        );
+                        assert!((12.5..=24.0).contains(&row), "{n} rows, {h} tall: rows of {row}");
+                    }
+                    // Today's sixteen are where they were in every window
+                    // until then, and after that wherever they fit as they
+                    // are.
+                    assert_eq!(readout_rect(dock, w, 16, false), as_it_was(dock, w), "{h} tall");
+                    if as_it_was(dock, w).0.bottom() <= dock - 8.0 {
+                        assert_eq!(readout_rect(dock, w, 16, true), as_it_was(dock, w), "{h} tall");
+                    }
+                }
+            }
+        }
+    }
 }

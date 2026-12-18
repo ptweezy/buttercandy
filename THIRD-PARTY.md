@@ -202,16 +202,193 @@ published:
   International Conference on Digital Audio Effects (DAFx-13), Maynooth
   (2013), taken partial by partial rather than band by band.
 - **Hearing the snare and the hi-hats** (`src/audio/drums.rs`). A small
-  net, written and taught here (`src/audio/train.rs`), says from the last
-  twentieth of a second of the sound which drum was struck. It was taught
-  only on drums and music that this project makes up (`src/audio/kit.rs`),
-  and on no recording. Its weights were found with the Adam rule of
-  D. P. Kingma and J. Ba, "Adam: a method for stochastic optimization",
-  International Conference on Learning Representations (2015).
+  net, written here, says from the last twentieth of a second of the sound
+  which drum was struck. It was taught by `teach/teach_drums.py` on drums
+  and music that this project makes up (`src/audio/kit.rs`) and on the
+  sets named under "What the nets were taught on", with the AdamW rule on
+  the one-cycle schedule (both cited for the mind, below).
+  `teach_the_drums` in `src/audio/train.rs` teaches it on the made-up
+  drums alone, with the Adam rule of D. P. Kingma and J. Ba, "Adam: a
+  method for stochastic optimization", International Conference on
+  Learning Representations (2015).
+- **Weighing up the song** (`src/audio/mind.rs`). A second small net,
+  written here and taught by the scripts in `teach/`, is shown the last
+  second of the music twice a second and says whether another song has
+  begun, whether this one is ending, how far through it is, whether it is
+  about to lift, and which kinds of instrument are playing. What it keeps
+  from one second to the next is held in a gated recurrent unit, after
+  K. Cho, B. van Merriënboer, C. Gulcehre, D. Bahdanau, F. Bougares,
+  H. Schwenk and Y. Bengio, "Learning phrase representations using RNN
+  encoder-decoder for statistical machine translation", Proceedings of the
+  Conference on Empirical Methods in Natural Language Processing (2014),
+  1724-1734. It was taught with batch normalization (S. Ioffe and
+  C. Szegedy, "Batch normalization: accelerating deep network training by
+  reducing internal covariate shift", Proceedings of the 32nd
+  International Conference on Machine Learning (2015), 448-456), which is
+  folded into the weights; dropout (N. Srivastava, G. Hinton,
+  A. Krizhevsky, I. Sutskever and R. Salakhutdinov, "Dropout: a simple way
+  to prevent neural networks from overfitting", Journal of Machine Learning
+  Research 15 (2014), 1929-1958); and the AdamW rule (I. Loshchilov and
+  F. Hutter, "Decoupled weight decay regularization", International
+  Conference on Learning Representations (2019)) on the one-cycle schedule
+  of L. N. Smith and N. Topin, "Super-convergence: very fast training of
+  neural networks using large learning rates", Artificial Intelligence and
+  Machine Learning for Multi-Domain Operations Applications, SPIE 11006
+  (2019). The teaching runs on PyTorch, which is not part of buttercandy.
 - **The test band** (`src/audio/band.rs`), which the analyzer is scored
   against, plucks its strings as in K. Karplus and A. Strong, "Digital
   synthesis of plucked-string and drum timbres", Computer Music Journal 7
   (1983), no. 2, 43-55.
+
+## What the nets were taught on
+
+Only a net's weights are in this repository and in buttercandy: none of
+the music it was taught on is.
+
+- **The drum net** (`src/audio/drums.bin`) was taught on drums and music
+  that this project makes up; on **E-GMD**, the Expanded Groove MIDI
+  Dataset: L. Callender, C. Hawthorne and J. Engel, "Improving perceptual
+  quality of drum transcription with the Expanded Groove MIDI Dataset",
+  arXiv:2004.00188 (2020), <https://zenodo.org/records/4300943>, used
+  under the Creative Commons Attribution 4.0 International License
+  (<https://creativecommons.org/licenses/by/4.0/>); on **StemGMD**: A. I.
+  Mezza, R. Giampiccolo, A. Bernardini and A. Sarti, "StemGMD: A
+  Large-Scale Audio Dataset of Isolated Drum Stems for Deep Drums
+  Demixing", Zenodo (2023), in two parts, doi:10.5281/zenodo.7860223 and
+  doi:10.5281/zenodo.7882857, used under that license: the drumming of
+  the Groove MIDI Dataset (J. Gillick, A. Roberts, J. Engel, D. Eck and
+  D. Bamman, "Learning to groove with inverse sequence transformations",
+  International Conference on Machine Learning (ICML) (2019),
+  <https://magenta.tensorflow.org/datasets/groove>, also under that
+  license) played through ten acoustic kits, heard here alone and under
+  the rest of Slakh2100's pieces; and on Slakh2100 (below), for drums as
+  they are heard under a whole band.
+- **The two drum nets for microphones** (`src/audio/drums-mic.bin`, and
+  `src/audio/drums-rooms.bin`, which heard its lessons through
+  loudspeakers and rooms made in code) were taught on the same, and on
+  music and talk with no drums in them, so as to take neither for a drum:
+  pieces of Slakh2100 (below) without their drums; **GuitarSet**: Q. Xi,
+  R. Bittner, J. Pauwels, X. Ye and J. P. Bello, "GuitarSet: a dataset
+  for guitar transcription", Proceedings of the 19th International
+  Society for Music Information Retrieval Conference (ISMIR), Paris
+  (2018), 453-460, doi:10.5281/zenodo.3371780; **VocalSet**: J. Wilkins,
+  P. Seetharaman, A. Wahl and B. Pardo, "VocalSet: a singing voice
+  dataset", in the same proceedings, 468-474, doi:10.5281/zenodo.1442513;
+  and the readers of `dev-clean` in **LibriSpeech**: V. Panayotov, G.
+  Chen, D. Povey and S. Khudanpur, "Librispeech: an ASR corpus based on
+  public domain audio books", IEEE International Conference on Acoustics,
+  Speech and Signal Processing (ICASSP), Brisbane (2015), 5206-5210
+  (<https://www.openslr.org/12>). These three are used under the Creative
+  Commons Attribution 4.0 International License
+  (<https://creativecommons.org/licenses/by/4.0/>). The string quartets
+  and the piano they were taught on were recorded for **Musopen**
+  (<https://musopen.org>), which gave them to the public domain.
+- **The mind** (`src/audio/mind.bin`) was taught on the owner's own
+  collection of music and on songs of the Free Music Archive (below),
+  played one song after another in every way a song follows a song, and
+  on **Slakh2100**: E. Manilow, G. Wichern, P. Seetharaman and J. Le
+  Roux, "Cutting music source separation some Slakh: a dataset to study
+  the impact of training data quality and quantity", IEEE Workshop on
+  Applications of Signal Processing to Audio and Acoustics (WASPAA), New
+  Paltz (2019), <https://zenodo.org/records/4599666>, used under the
+  Creative Commons Attribution 4.0 International License
+  (<https://creativecommons.org/licenses/by/4.0/>). Slakh2100 renders
+  pieces of the Lakh MIDI Dataset (C. Raffel, "Learning-based methods for
+  comparing sequences, with applications to audio-to-MIDI alignment and
+  matching", PhD thesis, Columbia University (2016),
+  <https://colinraffel.com/projects/lmd/>), also under that license, and
+  says of every piece which instruments play when: that is where the mind
+  learned who is playing.
+- **The fingerprint** (`src/audio/same.bin`), which the mind tells one
+  song from another by, was taught on the same: the owner's own
+  collection, songs of the Free Music Archive and Slakh2100.
+- **The pulse** (`src/audio/pulse.bin`, and `src/audio/whole.bin`, which
+  hears a file whole) and **the harmony** (`src/audio/chords.bin`) were
+  taught on Slakh2100, where each piece's beats and bars, the notes that
+  sound, its chords and its key are read from the piece's MIDI, which
+  Slakh2100 keeps beside the sound; and on the owner's own collection and
+  songs of the Free Music Archive (below), as two other nets marked them.
+  The pulse was also taught on E-GMD's drumming (above), whose beats and
+  bars are read from the MIDI it was played as, and on old records of
+  dance music (below), whose beats and bars were marked as the owner's
+  were; and the pulse that hears a file whole on AAM's pieces as well
+  (below), whose beats and bars are as their makers wrote them down. The
+  beats and the bars were marked by
+  **Beat This!**: F. Foscarin, J. Schlüter and
+  G. Widmer, "Beat this! Accurate beat tracking without DBN
+  postprocessing", Proceedings of the 25th International Society for Music
+  Information Retrieval Conference (ISMIR), San Francisco (2024), whose
+  code and weights are under the MIT License. The chords were marked by
+  **BTC**: J. Park, K. Choi, S. Jeon, D. Kim and J. Park, "A
+  bi-directional transformer for musical chord recognition", Proceedings
+  of the 20th International Society for Music Information Retrieval
+  Conference (ISMIR), Delft (2019), 620-627, whose code is under the MIT
+  License. Only what those nets said of those songs was used: neither
+  they nor anything of theirs is in buttercandy.
+- **The who net** (`src/audio/who.bin`), which tells whether somebody
+  sings and which kinds of instrument play, was taught on three things.
+  On **OpenMIC-2018**: E. J. Humphrey, S. Durand and B. McFee,
+  "OpenMIC-2018: an open dataset for multiple instrument recognition",
+  Proceedings of the 19th International Society for Music Information
+  Retrieval Conference (ISMIR), Paris (2018), 438-444, whose marks of
+  which instruments are heard are under the Creative Commons Attribution
+  4.0 International License
+  (<https://creativecommons.org/licenses/by/4.0/>); the set is at
+  <https://zenodo.org/records/1432913>. Its ten-second clips are of
+  recordings from the Free Music Archive, each under a license of its
+  own, and clips of every license were used: nine in ten of the 14,818
+  that the net was taught on or chosen by are under Creative Commons
+  licenses that ask that the work not be used commercially, that it not
+  be altered, or both. `teach/openmic-clips.tsv`
+  (<https://github.com/ptweezy/buttercandy/blob/main/teach/openmic-clips.tsv>)
+  names each one's artist and title, its license, and its page on the
+  archive where it has one. The quarter of the set that its makers keep
+  for testing was only measured on. On Slakh2100 (above), for the kinds
+  of instrument. And on the owner's own collection and songs of the Free
+  Music Archive (below), each song taken apart into its singing, its
+  drums, its bass and the rest by **Demucs** (cited below, its code and
+  weights under the MIT License): where each of those is heard in a song
+  is what the net was taught, and nothing that Demucs made is in
+  buttercandy.
+- **The form nets** (`src/audio/form.bin`, and `src/audio/parts.bin`,
+  which hears a file whole), which tell where a song goes over to another
+  part and which kind of part it is, were taught on the owner's own
+  collection and on songs of the Free Music Archive (below), as
+  **All-In-One** marked their parts: T. Kim and J. Nam,
+  "All-in-one metrical and functional structure analysis with
+  neighborhood attentions on demixed audio", IEEE Workshop on Applications
+  of Signal Processing to Audio and Acoustics (WASPAA), New Paltz (2023),
+  whose code is under the MIT License (it takes each song apart with
+  Demucs first, cited below). Which keys the parts of a song lean to
+  (`src/audio/key_tables.rs`) was counted from the same marks. Only what
+  it said of those songs was used: neither it nor anything of its is in
+  buttercandy.
+- **Songs of the Free Music Archive**, chosen with **FMA**: M.
+  Defferrard, K. Benzi, P. Vandergheynst and X. Bresson, "FMA: a dataset
+  for music analysis", Proceedings of the 18th International Society for
+  Music Information Retrieval Conference (ISMIR), Suzhou (2017),
+  arXiv:1612.01840, whose list of the archive's songs is under the
+  Creative Commons Attribution 4.0 International License. What the nets
+  were taught on is drawn from 7,297 songs, each under the license that
+  the archive listed for it in 2017 (or, for eight of them, the license
+  its file names): Creative Commons Attribution (CC BY) or
+  Attribution-ShareAlike (CC BY-SA), in versions 2.0 to 4.0; the Free Art
+  License; or none, given to the public domain. `teach/fma-songs.tsv`
+  (<https://github.com/ptweezy/buttercandy/blob/main/teach/fma-songs.tsv>)
+  names each one's artist, title and album, its license, and its page on
+  the archive, or its artist's.
+- **Old records of dance music**: sides of 78 rpm records from 1924 and
+  before, in the public domain in the United States, as the Internet
+  Archive's Great 78 Project transferred them with George Blood, L.P.
+  (<https://archive.org/details/georgeblood>).
+- **AAM**, the Artificial Audio Multitracks Dataset: F. Ostermann and
+  I. Vatolkin, "AAM: Artificial Audio Multitracks Dataset", version
+  1.1.0, Zenodo (2022), doi:10.5281/zenodo.5794629, used under the
+  Creative Commons Attribution 4.0 International License
+  (<https://creativecommons.org/licenses/by/4.0/>): 3,000 pieces that a
+  program wrote and played, of which the mixes were heard, with the beats
+  and bars their makers wrote down beside them; and how long each chord
+  sounds in each key was counted from the chords and keys they wrote down.
 
 ## Recordings the analyzer is measured against
 
@@ -244,6 +421,34 @@ are skipped where they are not on the machine. They are:
   Annotation**: M. Goto, "AIST Annotation for the RWC Music Database",
   Proceedings of the 7th International Conference on Music Information
   Retrieval (ISMIR), Victoria (2006), 359-360.
+
+## Programs the analyzer is measured against
+
+To know how far the analyzer is from the best that is published, the same
+recordings are also given to other people's programs, and their answers
+scored as the analyzer's are (`yardstick`, `yardstick_parts` and
+`yardstick_drums` in `src/audio/real.rs`). They are kept beside the
+recordings, none of them or their weights is in this repository or in
+buttercandy, and those tests are skipped where their answers are not on the
+machine. They are:
+
+- **Beat This!** (cited above) and **Beat This! Live**, the same makers'
+  tracker that follows music as it plays (ISMIR 2026,
+  <https://github.com/CPJKU/beat_this_live>), for beats and bars.
+- **BTC** (cited above), for chords.
+- **All-In-One** (cited above), for the parts of a song.
+- **Demucs**: S. Rouard, F. Massa and A. Défossez, "Hybrid transformers
+  for music source separation", IEEE International Conference on
+  Acoustics, Speech and Signal Processing (ICASSP), Rhodes (2023), for
+  where a voice sings.
+- **Basic Pitch**: R. M. Bittner, J. J. Bosch, D. Rubinstein,
+  G. Meseguer-Brocal and S. Ewert, "A lightweight instrument-agnostic
+  model for polyphonic note transcription and multipitch estimation", IEEE
+  International Conference on Acoustics, Speech and Signal Processing
+  (ICASSP), Singapore (2022), for the notes that sound.
+- **ADT_STR**: P. Melucci, P. Merialdo and T. Akama, "Towards realistic
+  synthetic data for automatic drum transcription", arXiv:2601.09520
+  (2026), <https://github.com/pier-maker92/ADT_STR>, for the drums' hits.
 
 ## Libraries
 

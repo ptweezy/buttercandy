@@ -7,13 +7,20 @@
 use std::f32::consts::{FRAC_PI_4, TAU};
 
 use super::ahead::Ahead;
-use super::drums::{self, Drums, Heed};
+use super::drums::{self, Drums, Heed, LowEnd, Word};
+use super::feel::Feel;
 use super::fft::Fft;
 use super::form::Form;
 use super::grid::{self, Grid};
 use super::harmony::Harmony;
+use super::looks::Look;
+use super::looks::{self, Heard, LOWEST, Looker, NOTES};
+use super::mind::{self, Mind};
+use super::net::Follower;
 use super::ring::Tap;
+use super::sense::Sense;
 use super::survey::Known;
+use super::{arc, hearing, level, phrase, pull, roles, tune};
 
 /// Width of the audio texture: log-spaced spectrum bins / waveform samples.
 pub const BINS: usize = 512;
@@ -30,13 +37,39 @@ pub const HIST_W: usize = 128;
 pub const HIST_H: usize = 256;
 
 const HIST_RATE: f32 = 60.0;
+/// For how long after whoever plays the music has said that the same song
+/// goes on the mind is not asked whether another has begun, in seconds.
+const SAME_FOR: f32 = 8.0;
+/// How long a silence the mind hears through, in seconds, and how much
+/// power in a look counts as sound. After a longer one the mind begins
+/// again from nothing, as when the app is started, and is shown nothing
+/// until there is sound: it was taught on music from its first sound, and
+/// through silences of up to 18 seconds (`LONGEST` in teach/streams.py).
+const FORGET: f32 = 20.0;
+const SOUND: f32 = 1e-8;
+/// How much of the way toward what the mind says of who is playing the
+/// shown value goes, a look (a second and a half to get most of the way).
+const PLAYING: f32 = 0.033;
 /// How often the music is listened to, in seconds: its own pace, whatever
 /// the picture's frame rate. (A whole number of samples, so near this.)
 pub const PACE: f64 = 0.005;
+/// The most music listened to in one frame of the picture, in seconds.
+/// Where the picture stood still and more has arrived, the rest waits for
+/// the next frames: a second of it is caught up with in three, and none of
+/// them is held up for long (hearing a second of music takes a laptop some
+/// 60 ms).
+const CATCH_UP: f64 = 0.4;
+/// How much may wait, in seconds: where the picture stood still for longer
+/// (a window that was hidden), it goes on from the newest of it.
+const BEHIND: f64 = 1.5;
 /// The loudest any part of the spectrum may be for the sound to count as
 /// silence: 68 dB under full scale, about where the picture's spectrum
 /// begins to show anything.
 const QUIET: f32 = 3.87e-4;
+/// After a silence, how long the music may have sounded before the grid is
+/// told that there is any, in seconds: until `idle` has fallen from 1 to one
+/// half (ln 2 / 6 of a second), and the hops on either side of that.
+const HELD_BACK: f32 = 0.13;
 const F_MIN: f32 = 30.0;
 const F_MAX: f32 = 16_000.0;
 const DB_FLOOR: f32 = -70.0;
@@ -102,6 +135,27 @@ const NOTE_GAP: f32 = 0.05;
 const NOTE_LAG: f32 = 0.03;
 /// How fast the most that stood where a partial is falls away, in seconds.
 const NOTE_HOLD: f32 = 0.4;
+
+/// How many samples the spectrum is taken of at a time: 85 ms of them at
+/// 48 kHz, and near that at other rates. (With as many on the slowest
+/// devices too, a headset's microphone, which hands over 16,000 a second,
+/// was heard a quarter of a second at a time, and the beat told a tenth of a
+/// second late.)
+pub(super) fn window(rate: u32) -> usize {
+    match rate {
+        0..=9_000 => 512,
+        9_001..=17_000 => 1024,
+        17_001..=30_000 => 2048,
+        30_001..=50_000 => 4096,
+        50_001..=100_000 => 8192,
+        _ => 16384,
+    }
+}
+
+/// How many samples are at hand at the least, however few the window takes:
+/// the scope looks for a place in them to begin (`show`), and the drum nets
+/// were taught on spectra of as many (`long`).
+pub(super) const AT_HAND: usize = 4096;
 
 fn bin_of(freq: f32) -> usize {
     let x = (freq / F_MIN).ln() / (F_MAX / F_MIN).ln();
@@ -657,25 +711,25 @@ fn peak_near(peaks: &[(f32, f32)], hz: f32, reach: f32) -> Option<(f32, f32)> {
 /// ladder (its pitch falls as it sounds, and whatever rides on it falls
 /// too), and neither has noise; a tune has one, but its rungs are further
 /// apart than any bass note's.
-struct Ladder {
+pub(super) struct Ladder {
     /// The note's pitch in Hz, or 0 if no ladder was found.
-    f0: f32,
+    pub(super) f0: f32,
     /// How many rungs were found.
-    found: usize,
+    pub(super) found: usize,
     /// The rungs, from the first: how high the spectrum stands there, and
     /// how much of that belongs to the bass.
-    rungs: Vec<(f32, f32)>,
+    pub(super) rungs: Vec<(f32, f32)>,
     /// The ladder made out before this one: its pitch, what it claimed rung
     /// by rung, and how long ago that was.
-    was_f0: f32,
-    was: Vec<(f32, f32)>,
-    was_for: f32,
+    pub(super) was_f0: f32,
+    pub(super) was: Vec<(f32, f32)>,
+    pub(super) was_for: f32,
     /// Scratch: the peaks of the spectrum being searched, as (Hz, height),
     /// and the pitches tried with the rungs each found.
-    peaks: Vec<(f32, f32)>,
-    tried: Vec<(f32, usize)>,
+    pub(super) peaks: Vec<(f32, f32)>,
+    pub(super) tried: Vec<(f32, usize)>,
     /// Scratch: n times the height of the nth rung, from the first.
-    scaled: [f32; 96],
+    pub(super) scaled: [f32; 96],
 }
 
 impl Ladder {
@@ -972,6 +1026,19 @@ pub struct Analysis {
     /// How full the spectrum has been over the last couple of seconds, 0..1:
     /// low in a breakdown, high in a drop.
     pub energy: f32,
+    /// How sure the mind is that each kind of instrument is playing
+    /// (`mind::WHO`), 0..1, evened out over a couple of seconds. (Nothing,
+    /// in an analyzer with no mind.)
+    pub playing: [f32; mind::WHO.len()],
+    /// How sure the who net (who.rs) is that somebody sings, 0..1, evened
+    /// out the same.
+    pub singing: f32,
+    /// How sure the who net is that each kind of instrument plays
+    /// (`mind::WHO`'s order), 0..1, as of the last look it heard: not
+    /// evened out, and not hushed in a silence (for who plays what,
+    /// roles.rs).
+    #[allow(dead_code)]
+    pub(super) who_kinds: [f32; mind::WHO.len()],
     /// Energy per pitch class (C, C#, ... B), 0..1, with the level that all
     /// twelve share (noise, drums) taken out.
     pub chroma: [f32; 12],
@@ -980,8 +1047,11 @@ pub struct Analysis {
     pub harmony: f32,
     /// How clearly the sound has a tonal center, 0 (noise, silence) to 1.
     pub tonal: f32,
-    /// Time that runs faster when the music is louder.
+    /// Time that runs faster when the music is louder, as the picture is
+    /// given it, and as it is counted: after some hours of music an `f32`
+    /// has no room for so small a step.
     pub phase: f32,
+    phase_count: f64,
     /// How much of the output is the ambient idle animation (0..1).
     pub idle: f32,
     /// User gain applied on top of automatic gain control.
@@ -995,9 +1065,13 @@ pub struct Analysis {
     /// The grid the music is played on: its tempo, where the beat falls and
     /// which beat begins the bar.
     pub grid: Grid,
-    /// The form of the music: which part of the song this is, and whether
-    /// it is building up.
+    /// The form of the music: which part of the song this is, whether it
+    /// is building up, and when another song begins.
     pub form: Form,
+    /// What kind of beat the music has (feel.rs).
+    pub feel: Feel,
+    /// How many songs the grid had told of when the form last began one.
+    pub(super) songs: u32,
     /// The chord sounding and the key.
     pub chords: Harmony,
     /// How wide the stereo image is, 0..1: 0 for a mono source, or a mix with
@@ -1015,139 +1089,322 @@ pub struct Analysis {
     /// whoever plays the music, when it is a file or the demo played here;
     /// `None` for music from elsewhere, heard only as it sounds.
     pub ahead: Option<Ahead>,
+    /// What is sensed of the music beyond its beat, its notes and its form,
+    /// for the presets' newer rows, their drivers and the readout
+    /// (sense.rs): gathered once a frame, at the end of `follow`.
+    pub sense: Sense,
+    /// What hears that, a part each (with the grid, the form and the mind).
+    /// (What a part has heard is read as it comes to be gathered.)
+    #[allow(dead_code)]
+    pub hearing: hearing::Hearing,
+    #[allow(dead_code)]
+    pub tempo_level: level::Level,
+    #[allow(dead_code)]
+    pub arc: arc::Arc,
+    #[allow(dead_code)]
+    pub phrase: phrase::Phrase,
+    #[allow(dead_code)]
+    pub pull: pull::Pull,
+    #[allow(dead_code)]
+    pub roles: roles::Roles,
+    #[allow(dead_code)]
+    pub tune: tune::Tune,
     /// How far on from the last of the music listened to the picture's
     /// clock stood at the last update, in seconds.
-    lead: f32,
+    pub(super) lead: f32,
+    /// How long the last frame was (the last update's `dt`, and so never
+    /// more than a tenth of a second), for what follows the picture's
+    /// frames (`follow`).
+    pub(super) frame_dt: f32,
+    /// Where the music comes from, as whoever plays it says (`heard_by`):
+    /// a file, the demo, the system's sound or a microphone (`None` until
+    /// it is said). (For the parts that hear differently through a
+    /// microphone.)
+    #[allow(dead_code)]
+    pub(super) source: super::Source,
 
-    fft: Fft,
-    rate: u32,
+    pub(super) fft: Fft,
+    /// On a device slower than usual, the transform of all that is at hand
+    /// and what it last came to: the spectrum that the drum nets are shown.
+    /// (Elsewhere they are shown the one that all else goes by.)
+    long: Option<(Fft, Vec<f32>)>,
+    pub(super) rate: u32,
     /// The music as it has arrived: the last few tenths of a second of it
     /// (mid and side, each a ring), how many samples have gone into them,
     /// and how many of those have been listened to. It is listened to a
     /// `hop` of samples at a time, which is `pace` seconds.
-    past: Vec<f32>,
-    past_side: Vec<f32>,
-    fed: u64,
-    heard: u64,
-    hop: usize,
-    pace: f32,
-    /// The most samples taken from the tap at once.
-    reach: usize,
+    pub(super) past: Vec<f32>,
+    pub(super) past_side: Vec<f32>,
+    pub(super) fed: u64,
+    pub(super) heard: u64,
+    pub(super) hop: usize,
+    pub(super) pace: f32,
+    /// The most samples taken from the tap at once: as many as the rings
+    /// have room for beside a window.
+    pub(super) reach: usize,
+    /// How far into the tap its frames have been read, or passed over.
+    /// (Up to `last_written`, but for what waits to be caught up with.)
+    pub(super) read_to: u64,
+    /// Whether the last update had a tap: what has arrived in it since is
+    /// what sounded since.
+    pub(super) tapped: bool,
+    /// Whether all that arrives is heard, however long the picture stood
+    /// still (a test may say otherwise).
+    pub(super) all_heard: bool,
     /// Where the picture's clock stands, in samples fed: it runs on between
     /// one arrival of sound and the next.
-    est: f64,
+    pub(super) est: f64,
     /// Silence still owed to the rings, in samples (less than one).
-    owed: f64,
+    pub(super) owed: f64,
     /// Whether sound is arriving, rather than silence standing in for it.
-    flowing: bool,
+    pub(super) flowing: bool,
     /// How much music has been listened to, in seconds.
-    time: f64,
-    samples: Vec<f32>,
-    mags: Vec<f32>,
+    pub(super) time: f64,
+    pub(super) samples: Vec<f32>,
+    pub(super) mags: Vec<f32>,
     /// The side channel (half of left less right), its magnitudes, and the
     /// complex spectra of both channels, to tell left from right bin by bin.
-    side: Vec<f32>,
-    side_mags: Vec<f32>,
-    mid_re: Vec<f32>,
-    mid_im: Vec<f32>,
-    side_re: Vec<f32>,
-    side_im: Vec<f32>,
+    pub(super) side: Vec<f32>,
+    pub(super) side_mags: Vec<f32>,
+    pub(super) mid_re: Vec<f32>,
+    pub(super) mid_im: Vec<f32>,
+    pub(super) side_re: Vec<f32>,
+    pub(super) side_im: Vec<f32>,
     /// Per bin of the texture, smoothed: the energy on the left and on the
     /// right, and the cross-spectrum between them (left times the conjugate
     /// of right), whose size against theirs says how alike they are.
-    left: Vec<f32>,
-    right: Vec<f32>,
-    cross: Vec<(f32, f32)>,
+    pub(super) left: Vec<f32>,
+    pub(super) right: Vec<f32>,
+    pub(super) cross: Vec<(f32, f32)>,
     /// Each FFT bin's magnitude about 30 ms ago, and how far it has risen
     /// above that. Measured against a trailing level rather than the last
     /// frame, the rise does not depend on the frame rate.
-    trail: Vec<f32>,
-    rise: Vec<f32>,
+    pub(super) trail: Vec<f32>,
+    pub(super) rise: Vec<f32>,
     /// The sound within a vibrato's reach of each bin, as far up as notes
     /// are listened for, in each of the last few frames; and how long ago
     /// each was.
-    recent: std::collections::VecDeque<(f32, Vec<f32>)>,
+    pub(super) recent: std::collections::VecDeque<(f32, Vec<f32>)>,
     /// (Those that have served, to be used again.)
-    spare: Vec<Vec<f32>>,
+    pub(super) spare: Vec<Vec<f32>>,
     /// (A running sum of the spectrum's squares.)
-    squares: Vec<f64>,
+    pub(super) squares: Vec<f64>,
     /// What the partials of a note are measured against: the most of that
     /// sound that stood at each bin a moment ago, or has since, falling
     /// away slowly.
-    held: Vec<f32>,
-    edges: Vec<f32>,
-    shaped: Vec<f32>,
-    smooth: Vec<f32>,
-    fast: Vec<f32>,
-    peaks: Vec<f32>,
-    peak_vel: Vec<f32>,
-    peak_hold: Vec<f32>,
+    pub(super) held: Vec<f32>,
+    pub(super) edges: Vec<f32>,
+    pub(super) shaped: Vec<f32>,
+    pub(super) smooth: Vec<f32>,
+    pub(super) fast: Vec<f32>,
+    pub(super) peaks: Vec<f32>,
+    pub(super) peak_vel: Vec<f32>,
+    pub(super) peak_hold: Vec<f32>,
 
     /// The band energies as measured, and their averages over the last
     /// second or two, between which `reactivity` picks.
-    bands: [f32; 4],
-    bands_calm: [f32; 4],
-    agc: f32,
-    wave_agc: f32,
+    pub(super) bands: [f32; 4],
+    pub(super) bands_calm: [f32; 4],
+    pub(super) agc: f32,
+    pub(super) wave_agc: f32,
     /// The amplitude of the whole spectrum at its loudest lately, which the
     /// onset detectors treat as the level of the mix.
-    loud: f32,
+    pub(super) loud: f32,
     /// The smoothed harmony vector whose angle is `harmony`.
-    key: (f32, f32),
+    pub(super) key: (f32, f32),
     /// The low end's level when it last held steady, and its level about
     /// 40 ms ago, to tell whether it is holding.
-    low_held: f32,
-    low_trail: f32,
+    pub(super) low_held: f32,
+    pub(super) low_trail: f32,
     /// The low end's level over the last fifth of a second, with the time of
     /// each reading.
-    lows: std::collections::VecDeque<(f64, f32)>,
+    pub(super) lows: std::collections::VecDeque<(f64, f32)>,
     /// The bass line and the tune at their loudest lately.
-    bass_peak: f32,
-    tune_peak: f32,
+    pub(super) bass_peak: f32,
+    pub(super) tune_peak: f32,
     /// Everything pitched above the bass's own register, the bass's
     /// overtones included, 0..1, and that at its loudest lately: whether
     /// there is a key to listen for.
-    voiced: f32,
-    voiced_peak: f32,
+    pub(super) voiced: f32,
+    pub(super) voiced_peak: f32,
     /// How much tune there was at each reading of the last [`HOLD`]
     /// seconds: when it was taken, and the level.
-    tunes: std::collections::VecDeque<(f64, f32)>,
+    pub(super) tunes: std::collections::VecDeque<(f64, f32)>,
     /// The ladder of the bass note that is sounding, and of a note that is
     /// only now arriving.
-    ladder: Ladder,
+    pub(super) ladder: Ladder,
     /// How much of the pitched sound has been the bass's overtones lately,
     /// 0..1.
-    taken: f32,
+    pub(super) taken: f32,
     /// The ladder in the new sound of this frame, when one was looked for.
-    born: Ladder,
+    pub(super) born: Ladder,
     /// How much new sound the kicks have been bringing to the low end (0
     /// if that is not known), and how long ago the last one did.
-    thump: (f32, f32),
+    pub(super) thump: (f32, f32),
     /// Notes waiting to be confirmed: seconds left to wait, and how hard.
-    pending: Vec<(f32, f32)>,
+    pub(super) pending: Vec<(f32, f32)>,
     /// The partials that have just come in: where each stands (Hz), how
     /// much it brought, and how long ago. (And this hop's, as found.)
-    fresh: Vec<(f32, f32, f32)>,
-    partials: Vec<(f32, f32)>,
+    pub(super) fresh: Vec<(f32, f32, f32)>,
+    pub(super) partials: Vec<(f32, f32)>,
     /// The kick, the snare and the hats are heard by a net of their own.
-    drums: Drums,
+    pub(super) drums: Drums,
+    /// Where the net tells the kicks too: the low end as it has lately
+    /// been, and their own detector, which then keeps its hits to itself
+    /// (how heavy they are is still learned from them).
+    low_end: LowEnd,
+    deep: Onset,
     /// What the grid was told at each hop since this was last emptied,
     /// where whoever hears a file through asks for it kept (survey.rs).
     pub hops: Option<Vec<grid::Hop>>,
     /// What the grid was told, hop by hop, where a test asks for it kept.
     #[cfg(test)]
     pub told: Option<Vec<grid::Told>>,
+    /// The sound summed up twenty times a second (looks.rs), for the nets
+    /// that weigh up the song; and every look since this was last
+    /// emptied, where whoever hears a file through (survey.rs) or a test
+    /// asks for them kept.
+    pub(super) looker: Looker,
+    pub looks: Option<Vec<Look>>,
+    /// The net that weighs up the song from those looks (mind.rs), where
+    /// this analyzer has one: see `mindful`.
+    pub(super) mind: Option<Mind>,
+    /// The pulse net (net.rs, `pulse.bin`: taught where the beats and the
+    /// bars of a piece are), and its last word on how near the first beat
+    /// of a bar the music is, which the grid is told.
+    pub(super) pulse: Option<Follower>,
+    pub(super) first: f32,
+    /// Its last word on the beat itself (how fast, and where it falls),
+    /// and how long ago that was said, in seconds.
+    pub(super) said: grid::Said,
+    pub(super) said_for: f32,
+    /// The harmony net (net.rs, `chords.bin`: taught the notes, the chord
+    /// and the key of pieces whose notes are known); the chords are told
+    /// what it makes of each look.
+    pub(super) chord_net: Option<Follower>,
+    /// The harmony net's whole answer to the last look, as it gave it: the
+    /// chords are told only how likely each of the 24 chords and keys is,
+    /// and here is the rest too, "none" of each included (for the pull of
+    /// the harmony, pull.rs). Empty until it has heard a look.
+    #[allow(dead_code)]
+    pub(super) chord_answer: Vec<f32>,
+    /// The who net (who.rs, `who.bin`: taught which instruments are heard
+    /// in real recordings, and where in them somebody sings).
+    pub(super) who: Option<Follower>,
+    /// The form net (form.rs, `form.bin`: taught where the parts of real
+    /// songs begin and which kind each is), and its word at the last
+    /// look, which the form takes at the next hop.
+    pub(super) form_net: Option<Follower>,
+    pub(super) form_said: Option<super::form::Said>,
+    /// For how many seconds more whatever the mind takes for another song
+    /// is known to be the same one (see `expect_same`).
+    pub(super) same_for: f32,
+    /// For how many seconds the mind has been shown no sound (see `FORGET`).
+    pub(super) hushed: f32,
+    /// Whether the mind is asked where songs begin (see `songs_by_ear`).
+    pub(super) by_ear: bool,
+    /// A song the mind has told of that the grid may not be told of yet
+    /// (`tell_allowed`): for how many seconds it has waited.
+    untold: Option<f32>,
+    /// For the tests: none may be told just now.
+    #[cfg(test)]
+    pub(super) tells_held: bool,
     /// How much new sound the low end has taken lately: the size of a kick,
     /// to measure its click against.
-    kick_weight: f32,
+    pub(super) kick_weight: f32,
     /// How long there has been sound to listen to, in seconds.
-    heard_for: f32,
-    clock: f32,
-    silent_for: f32,
-    stale_for: f32,
-    last_written: u64,
-    hist_acc: f32,
-    hist_row: usize,
+    pub(super) heard_for: f32,
+    pub(super) clock: f64,
+    pub(super) silent_for: f32,
+    /// When what sounds now began to: the first sound after the last
+    /// silence of a second or more, as `time` has it.
+    sounds_from: f64,
+    /// For the tests: every song the parts were told of (when, and how long
+    /// ago it was said to have begun).
+    #[cfg(test)]
+    pub(super) songs_told: Vec<(f64, f32)>,
+    /// And every note they were handed: its pitch, how hard, and when.
+    #[cfg(test)]
+    notes_handed: Vec<(f32, f32, f64)>,
+    pub(super) stale_for: f32,
+    pub(super) last_written: u64,
+    pub(super) hist_acc: f32,
+    pub(super) hist_row: usize,
+}
+
+/// Whether all that arrives is heard, however long the picture stood still
+/// (a test may do without: after a frame that took longer than a fifth of a
+/// second, what came before the newest fifth is then lost).
+fn all_heard() -> bool {
+    #[cfg(test)]
+    {
+        std::env::var("BUTTERCANDY_BACKLOG").ok().is_none_or(|v| v != "0")
+    }
+    #[cfg(not(test))]
+    true
+}
+
+/// How far the pulse net's tempo may be from the grid's for its word on
+/// the bar to count: in doublings (this is one part in ten).
+const PULSE_AGREES: f32 = 0.14;
+
+/// Whether the pulse net begins again after a silence, as the grid does
+/// (a test may say otherwise: measured, a net that remembers the song
+/// before the silence names the tempo of the one after it seconds later).
+fn net_afresh() -> bool {
+    #[cfg(test)]
+    {
+        std::env::var("BUTTERCANDY_NET_AFRESH").ok().is_none_or(|v| v != "0")
+    }
+    #[cfg(not(test))]
+    true
+}
+
+/// Whether the pulse net begins again as soon as a silence has lasted long
+/// enough to let go, while it is still silent (`Grid::hear_anew`), and not
+/// when the music is back (a test may say otherwise, to measure it:
+/// `BUTTERCANDY_SILENCE_RESTART=0`).
+fn silence_restart() -> bool {
+    #[cfg(test)]
+    {
+        std::env::var("BUTTERCANDY_SILENCE_RESTART")
+            .ok()
+            .is_none_or(|v| v != "0")
+    }
+    #[cfg(not(test))]
+    true
+}
+
+/// The pulse net as it was taught (`pulse.bin`, written by
+/// `teach/teach_pulse.py`).
+fn pulse_net() -> Option<Follower> {
+    // (A test may do without it, or name another to try.)
+    #[cfg(test)]
+    match std::env::var("BUTTERCANDY_PULSE").ok().as_deref() {
+        Some("0") => return None,
+        Some(path) => {
+            return Some(Follower::read(&std::fs::read(path).expect("BUTTERCANDY_PULSE names a file")).expect("a net"));
+        }
+        None => {}
+    }
+    Some(Follower::read(include_bytes!("pulse.bin")).expect("pulse.bin is no net"))
+}
+
+/// The harmony net as it was taught (`chords.bin`, written by
+/// `teach/teach_chords.py`).
+fn harmony_net() -> Option<Follower> {
+    // (A test may do without it, or name another to try.)
+    #[cfg(test)]
+    match std::env::var("BUTTERCANDY_CHORDS").ok().as_deref() {
+        Some("0") => return None,
+        Some(path) => {
+            return Some(
+                Follower::read(&std::fs::read(path).expect("BUTTERCANDY_CHORDS names a file")).expect("a net"),
+            );
+        }
+        None => {}
+    }
+    Some(Follower::read(include_bytes!("chords.bin")).expect("chords.bin is no net"))
 }
 
 impl Analysis {
@@ -1177,19 +1434,36 @@ impl Analysis {
             harmony: 0.0,
             tonal: 0.0,
             phase: 0.0,
+            phase_count: 0.0,
             idle: 1.0,
+            playing: [0.0; mind::WHO.len()],
+            singing: 0.0,
+            who_kinds: [0.0; mind::WHO.len()],
             sensitivity: 1.0,
             reactivity: 1.0,
             hops: None,
             lead: 0.0,
+            frame_dt: 0.0,
+            source: super::Source::None,
             grid: Grid::new(),
             form: Form::new(),
+            feel: Feel::new(),
+            songs: 0,
             chords: Harmony::new(),
             width: 0.0,
             balance: 0.0,
             stereo: 0.0,
             ahead: None,
+            sense: Sense::UNKNOWN,
+            hearing: Default::default(),
+            tempo_level: Default::default(),
+            arc: Default::default(),
+            phrase: Default::default(),
+            pull: Default::default(),
+            roles: Default::default(),
+            tune: Default::default(),
             fft: Fft::new(4096),
+            long: None,
             rate: 0,
             past: Vec::new(),
             past_side: Vec::new(),
@@ -1198,6 +1472,9 @@ impl Analysis {
             hop: 1,
             pace: PACE as f32,
             reach: 0,
+            read_to: 0,
+            tapped: false,
+            all_heard: all_heard(),
             est: 0.0,
             owed: 0.0,
             flowing: false,
@@ -1249,12 +1526,37 @@ impl Analysis {
             partials: Vec::with_capacity(64),
             note_pitch: [0.0; 4],
             drums: Drums::new(48_000),
+            low_end: LowEnd::default(),
+            deep: Onset::new(30.0, 150.0, KICKS_APART, 5.0),
             #[cfg(test)]
             told: None,
+            looker: Looker::new(),
+            looks: None,
+            mind: None,
+            pulse: pulse_net(),
+            first: 0.0,
+            said: grid::Said::default(),
+            said_for: 0.0,
+            chord_net: harmony_net(),
+            chord_answer: Vec::new(),
+            who: super::who::net(),
+            form_net: super::form::net(),
+            form_said: None,
+            same_for: 0.0,
+            hushed: FORGET,
+            by_ear: true,
+            untold: None,
+            #[cfg(test)]
+            tells_held: false,
             kick_weight: 0.0,
             heard_for: 0.0,
             clock: 0.0,
             silent_for: 10.0,
+            sounds_from: 0.0,
+            #[cfg(test)]
+            songs_told: Vec::new(),
+            #[cfg(test)]
+            notes_handed: Vec::new(),
             stale_for: 10.0,
             last_written: 0,
             hist_acc: 0.0,
@@ -1264,30 +1566,112 @@ impl Analysis {
         a
     }
 
+    /// With a mind (mind.rs): the net that tells when another song has
+    /// begun, whether this one is ending and how far through it is (the
+    /// grid still tells of a song where the tempo and the sound change:
+    /// see `Grid::leave_songs_to_the_mind`). For
+    /// the analyzer that hears what the picture is drawn to; those that
+    /// hear a file ahead of its playing have no use for one.
+    pub fn mindful(mut self) -> Self {
+        self.mind = Some(Mind::new());
+        self.grid.leave_songs_to_the_mind(true);
+        self
+    }
+
+    /// Where the music is from. From elsewhere (`true`: the system's
+    /// sound, a microphone), nothing says when a song begins, and the mind
+    /// is asked. Played here (`false`: a file, the demo), whoever plays it
+    /// says when a song begins and the grid's own rules tell the rest, as
+    /// they did before there was a mind: a file is mostly one song, and
+    /// the fewest songs are told where none is by not asking. (The mind
+    /// goes on listening, and what else it says holds either way.)
+    pub fn songs_by_ear(&mut self, by_ear: bool) {
+        if self.mind.is_some() && self.by_ear != by_ear {
+            self.by_ear = by_ear;
+            self.untold = None;
+            self.grid.leave_songs_to_the_mind(by_ear);
+        }
+    }
+
+    /// Where the music comes from: a file or the demo played here, the
+    /// system's sound, or a microphone. For whoever plays the music to say
+    /// with each update; what is heard is the same whatever it says, but
+    /// for what is heard differently through a microphone.
+    pub fn heard_by(&mut self, source: super::Source) {
+        self.source = source;
+        self.drums.by_microphone(source == super::Source::Mic);
+    }
+
+    /// What whoever plays the music has said of it: where it comes from,
+    /// and whether its songs are told by ear.
+    #[cfg(test)]
+    pub fn said(&self) -> (super::Source, bool) {
+        (self.source, self.by_ear)
+    }
+
+    /// With the grid telling of songs by its own rules as well as the mind
+    /// (to measure the two together).
+    #[cfg(test)]
+    pub fn telling_both(mut self) -> Self {
+        self.grid.tell_songs_too();
+        self
+    }
+
+    /// With the mind alone telling of songs, and not the grid at a
+    /// change of tempo and sound (to measure what each adds).
+    #[cfg(test)]
+    pub fn telling_alone(mut self) -> Self {
+        self.grid.tell_by_tempo(false);
+        self
+    }
+
+    /// With a mind that tells of no song, nor the grid where the tempo and
+    /// the sound change: for a test that tells of songs itself, where it
+    /// knows they begin (`tell_another_song`; changes.rs).
+    #[cfg(test)]
+    pub fn told_by_the_test(self) -> Self {
+        let mut a = self.mindful().telling_alone();
+        if let Some(mind) = &mut a.mind {
+            mind.deaf = true;
+        }
+        a
+    }
+
+    /// Another song has begun: the word taken as the mind's is.
+    #[cfg(test)]
+    pub fn tell_another_song(&mut self) {
+        if self.by_ear && self.same_for <= 0.0 {
+            self.grid.another_song(0.0);
+        }
+    }
+
+    /// What the mind makes of the song, where this analyzer has one.
+    pub fn mind(&self) -> Option<&Mind> {
+        self.mind.as_ref()
+    }
+
     fn configure(&mut self, rate: u32) {
         self.rate = rate;
-        // Keep the analysis window near 85 ms whatever the device rate is.
-        let n = match rate {
-            0..=50_000 => 4096,
-            50_001..=100_000 => 8192,
-            _ => 16384,
-        };
+        let n = window(rate);
+        let held = n.max(AT_HAND);
         if self.fft.len() != n {
             self.fft = Fft::new(n);
         }
         self.drums = Drums::new(rate);
+        self.drums.by_microphone(self.source == super::Source::Mic);
         // Heard at its own pace: a whole number of samples at a time. The
-        // rings hold a window, and all that may arrive at once on top.
+        // rings hold what is at hand, and all that may arrive at once on top.
         self.hop = ((rate as f64 * PACE).round() as usize).max(1);
         self.pace = self.hop as f32 / rate as f32;
         self.reach = rate as usize / 5;
-        let ring = (n + self.reach + 2 * self.hop).next_power_of_two();
+        self.long = (held > n).then(|| (Fft::new(held), vec![0.0; held / 2]));
+        let ring = (held + self.reach + 2 * self.hop).next_power_of_two();
         self.past = vec![0.0; ring];
         self.past_side = vec![0.0; ring];
         (self.fed, self.heard, self.est, self.owed) = (0, 0, 0.0, 0.0);
-        self.samples = vec![0.0; n];
+        self.samples = vec![0.0; held];
         self.mags = vec![0.0; n / 2];
-        self.side = vec![0.0; n];
+        self.side = vec![0.0; held];
         for v in [
             &mut self.side_mags,
             &mut self.mid_re,
@@ -1312,7 +1696,7 @@ impl Analysis {
     /// frames the tap had been given when sound last arrived, and as many
     /// more as the clock has run on since.
     pub fn heard_to(&self) -> u64 {
-        self.last_written + (self.est - self.fed as f64).max(0.0) as u64
+        self.read_to + (self.est - self.fed as f64).max(0.0) as u64
     }
 
     /// Advance by `dt` seconds of the picture's time. Pass `None` when
@@ -1325,39 +1709,63 @@ impl Analysis {
     /// whether the picture is drawn 30 times a second or 240, and whether
     /// the sound arrives a few samples at a time or in bursts. What the
     /// picture is then shown (`show`) is what has been heard, as old as it
-    /// is by the picture's own clock.
+    /// is by the picture's own clock. And where the picture stood still for
+    /// a while, all that sounded meanwhile is heard in its next few frames
+    /// (`CATCH_UP`).
     pub fn update(&mut self, tap: Option<&Tap>, dt: f32) {
         let dt = dt.clamp(0.0005, 0.1);
-        self.clock += dt;
+        self.clock += dt as f64;
+        self.frame_dt = dt;
 
         // ---- acquire --------------------------------------------------------
         let mut flowing = false;
+        // How many of the frames that have arrived are heard now, and by
+        // how many the picture is ahead of them.
+        let (mut take, mut ahead) = (0u64, 0u64);
         if let Some(tap) = tap {
+            let mut followed = self.tapped && self.all_heard;
             if tap.rate() != self.rate {
                 self.configure(tap.rate());
+                followed = false;
             }
             let written = tap.written();
-            let new = written.wrapping_sub(self.last_written);
             // Loopback capture delivers nothing at all while the system is
             // silent, so a stalled counter means silence, not a frozen frame.
-            if new == 0 {
+            if written == self.last_written {
                 self.stale_for += dt;
             } else {
                 self.stale_for = 0.0;
                 self.last_written = written;
-                // (After a hitch of the picture's, or from a tap not heard
-                // before, only the newest fifth of a second.)
-                let take = new.min(self.reach as u64);
-                let mask = self.past.len() - 1;
-                let (past, side, fed) = (&mut self.past, &mut self.past_side, &mut self.fed);
-                tap.each(written.wrapping_sub(take), written, |m, s| {
-                    let at = *fed as usize & mask;
-                    (past[at], side[at]) = (m, s);
-                    *fed += 1;
-                });
             }
-            flowing = self.stale_for < 0.12;
+            let behind = written.wrapping_sub(self.read_to);
+            if followed && written >= self.read_to {
+                // All that has arrived, but for what is too long ago.
+                let lost = behind.saturating_sub(Tap::HOLDS.min((BEHIND * self.rate as f64) as u64));
+                if lost > 0 {
+                    log::info!(
+                        "the picture stood still for long: {:.1} s of sound went unheard",
+                        lost as f64 / self.rate as f64
+                    );
+                    self.read_to += lost;
+                    self.grid.missed_some();
+                }
+                take = (behind - lost).min((CATCH_UP * self.rate as f64) as u64);
+            } else {
+                // (From a tap not heard before, only the newest fifth of a
+                // second.)
+                take = behind.min(self.reach as u64);
+                self.read_to = written.wrapping_sub(take);
+                if behind > take {
+                    self.grid.missed_some();
+                }
+            }
+            ahead = written.wrapping_sub(self.read_to);
+            flowing = self.stale_for < 0.12 || take > 0;
+        } else {
+            // (Nothing plays: what was still to be heard is heard no more.)
+            self.read_to = self.last_written;
         }
+        self.tapped = tap.is_some();
         if !flowing {
             // Silence, at the clock's pace.
             self.owed += dt as f64 * self.rate as f64;
@@ -1373,27 +1781,66 @@ impl Analysis {
 
         // ---- hear -----------------------------------------------------------
         let hop = self.hop as u64;
-        if self.fed - self.heard >= hop {
+        // (What sounded a while ago does not put back the count shown.)
+        let now = (ahead > self.reach as u64).then_some(self.fed + ahead);
+        if self.fed + take - self.heard >= hop {
             for onset in self.onsets.iter_mut().chain([&mut self.beat, &mut self.note]) {
                 onset.fresh = true;
             }
         }
-        while self.fed - self.heard >= hop {
-            self.heard += hop;
-            self.step();
+        loop {
+            // (No more at once than the rings have room for, each piece heard
+            // before the next is taken in.)
+            let piece = take.min(self.reach as u64);
+            if let Some(tap) = tap.filter(|_| piece > 0) {
+                let mask = self.past.len() - 1;
+                let (past, side, fed) = (&mut self.past, &mut self.past_side, &mut self.fed);
+                tap.each(self.read_to, self.read_to.wrapping_add(piece), |m, s| {
+                    let at = *fed as usize & mask;
+                    (past[at], side[at]) = (m, s);
+                    *fed += 1;
+                });
+                self.read_to = self.read_to.wrapping_add(piece);
+                take -= piece;
+            }
+            while self.fed - self.heard >= hop {
+                self.heard += hop;
+                self.grid.ahead = now.map_or(0.0, |now| (now - self.heard) as f32 / self.rate as f32);
+                self.step();
+            }
+            if take == 0 {
+                break;
+            }
         }
 
         // ---- show -----------------------------------------------------------
         // The picture's clock runs on between one arrival of sound and the
         // next (a little slow, so that it never runs away from the sound),
         // and is put right by each arrival. What has been heard is as old
-        // as that clock makes it.
+        // as that clock makes it. (What has arrived and waits to be heard
+        // has sounded too.)
         let rate = self.rate as f64;
-        let fed = self.fed as f64;
-        self.est = (self.est + dt as f64 * rate * 0.98).clamp(fed, fed + 0.5 * rate);
+        let now = (self.fed + self.last_written.wrapping_sub(self.read_to)) as f64;
+        self.est = (self.est + dt as f64 * rate * 0.98).clamp(now, now + 0.5 * rate);
         let lead = ((self.est - self.heard as f64) / rate) as f32;
         self.lead = lead;
         self.show(dt, lead);
+    }
+
+    /// What sounds next is another song: for whoever plays the music to
+    /// say when a file is loaded. (Music from elsewhere is heard to be
+    /// another song: after a silence, or where it plainly becomes other
+    /// music.)
+    pub fn expect_song(&mut self) {
+        self.grid.expect_another();
+    }
+
+    /// What sounds next is the same song going on: after a pause, or from
+    /// another place in it. (Whatever the mind makes of the leap, for the
+    /// next few seconds it is no other song.)
+    pub fn expect_same(&mut self) {
+        self.grid.expect_same();
+        self.same_for = SAME_FOR;
     }
 
     /// Show the music's time and form as they are `known` from having
@@ -1409,8 +1856,83 @@ impl Analysis {
         if let Some(k) = known {
             form.tell_part(k.part);
             (form.changes, form.age, form.next_in) = (k.changes, k.age, k.next_in);
+            form.part_for = k.part_for;
             (form.drops, form.drop_age, form.drop_in) = (k.drops, k.drop_age, k.drop_in);
+            if let Some((kind, sure)) = k.kind {
+                (form.kind, form.kind_sure) = (kind, sure);
+            }
         }
+        self.follow_parts(&known);
+        self.gather_sense();
+    }
+
+    /// Each part's word on the frame, after the grid's and the form's: the
+    /// grid's own (grid.rs), the tempo's level, the song's arc, its
+    /// phrases and the harmony's pull.
+    fn follow_parts(&mut self, known: &Option<Known>) {
+        let dt = self.frame_dt;
+        self.follow_grid(known, dt);
+        self.follow_level(known, dt);
+        self.follow_arc(known, dt);
+        self.follow_phrase(known, dt);
+        self.follow_pull(known, dt);
+    }
+
+    /// Gathers what is sensed of the music (`sense`) from the parts that
+    /// sense it, as a copy: at the end of `follow`, so once a frame of the
+    /// picture. Where the music is heard and never followed (a survey, the
+    /// scorer ahead, a measure of what is heard alone), `sense` stays
+    /// unknown.
+    pub fn gather_sense(&mut self) {
+        let mut sense = self.sense;
+        sense.gather(self);
+        self.sense = sense;
+    }
+
+    /// Another song has begun: each part begins again with it, after the
+    /// form and the feel.
+    ///
+    /// It is told late, and the parts have heard its first sounds by then,
+    /// as they heard the song before: what they heard in the last `ago`
+    /// seconds is the new song's, and is theirs to keep. (What came to a
+    /// part at `time - ago` or later.) How late it is depends on how the
+    /// song was told (`song_ago`):
+    ///
+    /// - by the silence before it, or on the word of whoever plays the
+    ///   music: about a tenth of a second after its first sound;
+    /// - by the mind, some seconds in: at the hop after the one the mind says
+    ///   so in, whose look and notes the parts heard as before, or later
+    ///   where it was held back (`tell_allowed`). The grid takes the last
+    ///   second and a half for the new song's (and as much more as it was
+    ///   held back for);
+    /// - by the grid, where the music goes on at another tempo with another
+    ///   sound: the last four seconds are the new song's.
+    ///
+    /// (The mind's own forgetting in a long silence, `FORGET`, begins no
+    /// song: where whoever plays the music has said that the same one goes
+    /// on, none has begun. A part that hears with the mind sees it in
+    /// `hushed`.)
+    fn begin_song_parts(&mut self, ago: f32) {
+        #[cfg(test)]
+        self.songs_told.push((self.time, ago));
+        self.begin_song_hearing(ago);
+        self.begin_song_level(ago);
+        self.begin_song_arc(ago);
+        self.begin_song_phrase(ago);
+        self.begin_song_pull(ago);
+        self.begin_song_roles(ago);
+    }
+
+    /// How long ago the song just told began, in seconds, as the grid
+    /// reckons it: as much of what it heard as it goes on by, which it takes
+    /// to be the new song's. Where that is all there has been since a
+    /// silence, it began with the first sound after it, which came a moment
+    /// before the grid was told that there was any.
+    fn song_ago(&self) -> f32 {
+        let ago = self.grid.goes_by();
+        // (From the beginning of the hop that first sound came in.)
+        let sounded = (self.time - self.sounds_from) as f32 + self.pace;
+        if sounded < ago + HELD_BACK { sounded } else { ago }
     }
 
     /// Hear the next `hop` of the music: the window of it that ends at
@@ -1419,32 +1941,47 @@ impl Analysis {
     fn step(&mut self) {
         let dt = self.pace;
         self.time += dt as f64;
-        let n = self.fft.len();
+        let (n, held) = (self.fft.len(), self.samples.len());
         let mask = self.past.len() - 1;
-        let from = self.heard.wrapping_sub(n as u64) as usize;
-        for i in 0..n {
+        let from = self.heard.wrapping_sub(held as u64) as usize;
+        for i in 0..held {
             let at = from.wrapping_add(i) & mask;
             (self.samples[i], self.side[i]) = (self.past[at], self.past_side[at]);
         }
 
         // ---- spectrum -------------------------------------------------------
-        self.fft
-            .spectrum(&self.samples, &mut self.mags, &mut self.mid_re, &mut self.mid_im);
-        self.fft
-            .spectrum(&self.side, &mut self.side_mags, &mut self.side_re, &mut self.side_im);
+        self.fft.spectrum(
+            &self.samples[held - n..],
+            &mut self.mags,
+            &mut self.mid_re,
+            &mut self.mid_im,
+        );
+        self.fft.spectrum(
+            &self.side[held - n..],
+            &mut self.side_mags,
+            &mut self.side_re,
+            &mut self.side_im,
+        );
         let bin_hz = self.rate as f32 / n as f32;
 
         // ---- silence --------------------------------------------------------
         // With nothing anywhere that the picture would show (see `show`),
-        // there is nothing to listen to.
+        // there is nothing to listen to. (The spectrum's second bin is left
+        // out, where `F_MIN` lies at 8 and 16 kHz: a device's trace of a
+        // constant offset shows in it.)
         let (k0, k1) = (
-            ((F_MIN / bin_hz) as usize).max(1),
+            ((F_MIN / bin_hz) as usize).max(2),
             ((F_MAX / bin_hz) as usize).min(n / 2 - 1),
         );
         let loudest = self.mags[k0..=k1].iter().cloned().fold(0.0, f32::max);
-        if loudest < QUIET {
+        // (Nor where a microphone hears nothing but the room it stands in.)
+        let room = self.hear_room(bin_hz);
+        if loudest < QUIET || room {
             self.silent_for += dt;
         } else {
+            if self.silent_for > 1.0 {
+                self.sounds_from = self.time;
+            }
             self.silent_for = 0.0;
         }
         let idle_target = if self.silent_for > 1.0 { 1.0 } else { 0.0 };
@@ -1464,12 +2001,15 @@ impl Analysis {
         // yet, and a band holding only the faint edge of what is arriving
         // elsewhere would count it as a hit. Until there is something to go
         // by, a band has to hold a real share of the sound to fire.
-        if whole > 1e-3 {
+        if whole > 1e-3 && !room {
             self.heard_for += dt;
         } else if self.silent_for > 1.0 {
             self.heard_for = 0.0;
         }
-        let floor = if self.heard_for < 0.15 {
+        let floor = if room {
+            // (Nothing in the room is ever struck or played.)
+            floor.max(whole * 20.0)
+        } else if self.heard_for < 0.15 {
             floor.max(whole * 0.3)
         } else {
             floor
@@ -1585,8 +2125,9 @@ impl Analysis {
         // all that is new is down there, and it is no bass note. (The drum
         // net below hears kicks too, but this is the better ear for them:
         // on recordings of real bands it is right more often.)
-        let kick = &mut self.onsets[0];
-        let before = (kick.since, kick.hardest);
+        let gathered = self.drums.word == Word::Gathered;
+        let kick = if gathered { &mut self.deep } else { &mut self.onsets[0] };
+        let (before, told) = ((kick.since, kick.hardest), kick.count);
         let fired = kick
             .probe(&self.mags, &self.rise, bin_hz, floor, 1.0, dt)
             .filter(|_| lows >= 0.5 * band(150.0, 14_000.0));
@@ -1615,25 +2156,67 @@ impl Analysis {
         // so a busy hi-hat line thins out to its accents.
         let reluctance = 1.0 - keen.clamp(0.0, 1.0);
         let wary = WARY * (reluctance - 0.5);
+        let all = lows * lows + band(150.0, 14_000.0).powi(2);
         let heed = Heed {
             sure: [drums::SURE[0], drums::SURE[1] + wary, drums::SURE[2] + wary],
             apart: [
-                drums::APART[0],
+                KICKS_APART,
                 SNARES_APART * (1.0 + 1.5 * reluctance),
                 HATS_APART * (1.0 + 1.5 * reluctance),
             ],
             least: [0.0, ACCENT * reluctance, ACCENT * reluctance],
+            thump: (gathered && self.deep.count > told).then(|| lows * lows / all.max(1e-12)),
         };
-        let newest = &self.samples[n - self.drums.window()..];
-        let struck = self.drums.hear(newest, &self.mags, bin_hz, dt, &heed);
-        // (Nothing is struck in a silence, whatever its hiss does.)
-        let sounding = self.silent_for == 0.0;
-        for (c, onset) in self.onsets.iter_mut().enumerate().skip(1) {
+        let newest = &self.samples[held - self.drums.window()..];
+        let (long, long_hz) = match &mut self.long {
+            Some((fft, mags)) => {
+                fft.magnitudes(&self.samples, mags);
+                (&mags[..], self.rate as f32 / held as f32)
+            }
+            None => (&self.mags[..], bin_hz),
+        };
+        let mut struck = self.drums.hear(newest, long, long_hz, dt, &heed);
+        // (A kick that its own detector told of too is as hard as that says.)
+        if self.drums.thumped() {
+            struck[0] = struck[0].map(|_| self.deep.hits[0]);
+        }
+        // (Nothing is struck in a silence, whatever its hiss does. A soft hat
+        // between two kicks counts as one itself, as no part of its spectrum
+        // stands out: gathered, the net is heard until the music has
+        // stopped.)
+        let sounding = self.silent_for == 0.0 || gathered && self.silent_for <= 1.0;
+        let nets = if gathered { 0 } else { 1 };
+        for (c, onset) in self.onsets.iter_mut().enumerate().skip(nets) {
             onset.tick(dt);
-            onset.near(self.drums.likely[c] / heed.sure[c]);
+            onset.near(self.drums.near[c]);
             if let Some(strength) = struck[c].filter(|_| sounding) {
                 onset.strike(strength);
             }
+        }
+        // What pulses with the low end goes by the kicks where a small
+        // speaker or a microphone has left nothing of it.
+        if gathered {
+            self.low_end.hear(lows, band(150.0, 14_000.0), dt);
+            let kick = struck[0].filter(|_| sounding && self.low_end.gone());
+            if let Some(strength) = kick.filter(|_| self.beat.heard[0] > self.beat.gap) {
+                self.beat.since = 0.0;
+                self.beat.strike(strength);
+            }
+        }
+        #[cfg(test)]
+        {
+            let within = |v: &[f32], lo: f32, hi: f32| {
+                let k0 = ((lo / bin_hz).round() as usize).clamp(1, last);
+                let k1 = ((hi / bin_hz).round() as usize).clamp(k0 + 1, last);
+                v[k0..k1].iter().map(|m| m * m).sum::<f32>().sqrt()
+            };
+            self.drums.note(
+                self.heard as f64 / self.rate as f64,
+                std::array::from_fn(|v| self.onsets[v].count > counted[v]),
+                self.onsets[0].nearness(),
+                |lo, hi| within(&self.rise, lo, hi),
+                |lo, hi| within(&self.mags, lo, hi),
+            );
         }
 
         // A note: partials arriving in the mids, more than lately. (The
@@ -1666,6 +2249,9 @@ impl Analysis {
         if let Some(strength) = self.note.judge(flux, keen, dt) {
             self.pending.push((CONFIRM, strength));
         }
+        if room {
+            self.pending.clear();
+        }
         // A note does not count until it has waited a moment: a bass note
         // brings its overtones into the mids, and they are no note of the
         // tune's. Not if at any time while it waits, the ladder born there
@@ -1691,6 +2277,7 @@ impl Analysis {
         }
         let (note, pitches, fresh) = (&mut self.note, &mut self.note_pitch, &self.fresh);
         let (mags, bass) = (&self.mags, &self.ladder);
+        let mut confirmed = 0;
         self.pending.retain_mut(|(wait, strength)| {
             *wait -= dt;
             if *wait > 0.0 {
@@ -1699,8 +2286,19 @@ impl Analysis {
             note.strike(*strength);
             pitches.rotate_right(1);
             pitches[0] = pitch_of(fresh, mags, bin_hz, bass);
+            confirmed += 1;
             false
         });
+        // (Each note confirmed in this hop, the first first, for the
+        // tune's shape, which is heard beside the mind only.)
+        if self.mind.is_some() {
+            for k in (0..confirmed.min(self.note_pitch.len())).rev() {
+                let (pitch, hard) = (self.note_pitch[k], self.note.hits[k]);
+                #[cfg(test)]
+                self.notes_handed.push((pitch, hard, self.time));
+                self.hear_note(pitch, hard, self.time);
+            }
+        }
 
         // ---- chroma: energy per pitch class ----------------------------------
         // Spectral peaks between 120 Hz and 4 kHz, each refined to a fraction
@@ -1708,6 +2306,9 @@ impl Analysis {
         let k0 = ((120.0 / bin_hz).ceil() as usize).max(1);
         let k1 = ((4000.0 / bin_hz) as usize).min(last - 1);
         let mut classes = [0.0f32; 12];
+        // The same peaks note by note, unfolded, and those below them down
+        // to 60 Hz: for the nets that tell chords (looks.rs).
+        let mut semis = [0.0f32; NOTES];
         // The same, less what belongs to the bass: its overtones stand in
         // this range too, and are no tune. (Its ladder was found above.)
         let mut tunes = [0.0f32; 12];
@@ -1729,6 +2330,9 @@ impl Analysis {
             let weight = m * in_tune * settled;
             let class = (note.round() as i32).rem_euclid(12) as usize;
             classes[class] += weight;
+            if let Some(semi) = semis.get_mut((note.round() as i32 - LOWEST) as usize) {
+                *semi += weight;
+            }
             let share = self.ladder.claim(hz, m, bin_hz) / m;
             let weight = weight * (1.0 - share * share).max(0.0).sqrt();
             tunes[class] += weight;
@@ -1737,6 +2341,28 @@ impl Analysis {
                 tune_height += weight * (hz / 250.0).ln();
             }
         }
+
+        for k in ((60.0 / bin_hz).ceil() as usize).max(1)..k0 {
+            let m = self.mags[k];
+            if m < 1e-4 || m <= self.mags[k - 1] || m < self.mags[k + 1] {
+                continue;
+            }
+            let hz = (k as f32 + crest(self.mags[k - 1], m, self.mags[k + 1])) * bin_hz;
+            let note = 69.0 + 12.0 * (hz / 440.0).log2();
+            let weight = m * (1.0 - (note - note.round()).abs()) * (1.0 - (self.rise[k] / m).min(1.0));
+            if let Some(semi) = semis.get_mut((note.round() as i32 - LOWEST) as usize) {
+                *semi += weight;
+            }
+        }
+        // (The looks are made of all this as it was heard. To everything else
+        // the room alone is a silence.)
+        let as_heard = (classes, grid_flux);
+        let (classes, grid_flux, grid_level) = if room {
+            (tunes, tune) = ([0.0; 12], 0.0);
+            ([0.0; 12], [0.0; 5], [0.0; 5])
+        } else {
+            (classes, grid_flux, grid_level)
+        };
 
         // ---- the continuous voices: bass line and melody ---------------------
         // The bass line is the low end while it holds steady. A kick does
@@ -1872,7 +2498,7 @@ impl Analysis {
         self.stereo_image(idle, dt);
         let music = self.flowing && idle < 0.5;
         self.chords
-            .update(&self.chroma, self.voiced, self.ladder.f0, self.bassline, dt);
+            .update(&self.chroma, self.voiced, self.ladder.f0, self.bassline, dt, music);
         let voices = [&self.onsets[0], &self.onsets[1], &self.onsets[2], &self.note];
         #[cfg(test)]
         if let Some(told) = &mut self.told {
@@ -1890,20 +2516,236 @@ impl Analysis {
                 bass: self.ladder.f0,
                 bassline: self.bassline,
                 pitch: self.note_pitch[0],
+                first: self.first,
+                said: self.said,
+                said_for: self.said_for,
+                form: self.form_said,
+                missed: false,
             });
         }
         let hits = std::array::from_fn(|v| voices[v].count > counted[v]);
+        // (How hard each was, where one was told; and the kick and the
+        // snare alone.)
+        let struck: [f32; 4] = std::array::from_fn(|v| if hits[v] { voices[v].hits[0] } else { 0.0 });
+        let hard = [struck[0], struck[1]];
         if let Some(hops) = &mut self.hops {
             hops.push(grid::Hop {
                 flux: grid_flux,
                 level: grid_level,
                 classes,
+                hits: hard,
                 live: music,
+                said: self.said,
+                said_for: self.said_for,
             });
         }
-        self.grid.update(&grid_flux, &grid_level, &classes, music, dt);
+        self.grid.advise(self.first);
+        self.grid.advise_beat(self.said, self.said_for);
+        self.said_for += dt;
+        let songs = self.grid.songs();
+        self.grid.update(&grid_flux, &grid_level, &classes, hard, music, dt);
+        // (After a silence the pulse net hears afresh too: what it heard
+        // before says nothing of what sounds now. It begins again while
+        // it is still silent, and hears the music come back from its first
+        // sound: begun again only once the grid had the music back, it
+        // missed the first tenth of a second of it, and measured, beats
+        // and bars in a song's first ten seconds after a silence went the
+        // worse for that.)
+        let afresh = (self.grid.hear_anew() || self.grid.after_a_silence())
+            && if silence_restart() {
+                self.grid.hear_anew()
+            } else {
+                self.grid.after_a_silence()
+            };
+        if afresh && net_afresh() {
+            if let Some(pulse) = &mut self.pulse {
+                pulse.begin_again();
+            }
+            self.said = grid::Said::default();
+        }
+        // (A song the grid has told of by its own rules, the mind is not
+        // to tell of again when it becomes sure of it later.)
+        if self.grid.songs() != songs
+            && let Some(mind) = &mut self.mind
+        {
+            mind.told_already();
+        }
+        // (Another song: the form begins again with it.)
+        let begun = self.grid.songs() != self.songs;
+        if begun {
+            self.songs = self.grid.songs();
+            self.form.begin_song();
+            self.feel.begin_again();
+        }
+        if let Some(said) = self.form_said.take() {
+            self.form.advise(&said, music);
+        }
         self.form
             .update(&grid_level, &grid_flux, &classes, hits, music, self.grid.heard(), dt);
+        self.feel.update(self.grid.heard(), hits, music);
+
+        // ---- the song, summed up for the nets that weigh it up -----------------
+        let bass = if self.ladder.f0 > 0.0 {
+            69.0 + 12.0 * (self.ladder.f0 / 440.0).log2()
+        } else {
+            0.0
+        };
+        let look = self.looker.hear(&Heard {
+            mags: &self.mags,
+            bin_hz,
+            classes: &as_heard.0,
+            semis: &semis,
+            flux: &as_heard.1,
+            hits: struck,
+            measures: [
+                self.bassline,
+                self.melody,
+                self.voiced,
+                self.tonal,
+                self.width,
+                self.balance,
+                self.stereo,
+                bass,
+            ],
+        });
+        if let (Some(look), Some(looks)) = (look, &mut self.looks) {
+            looks.push(look);
+        }
+        let look = look.map(|look| if room { looks::silenced(&look) } else { look });
+        // (Each part begins again with another song too, whose first sounds
+        // it has heard by now; before this hop's look, which is the new
+        // song's.)
+        if begun {
+            self.begin_song_parts(self.song_ago());
+        }
+        // The nets' word on each look, and each part's.
+        if let Some(look) = &look {
+            self.hear_pulse(look);
+            self.hear_level(look);
+            self.hear_chords(look, music);
+            self.hear_form(look);
+            self.hear_who(look);
+        }
+        // (The mind may say that another song has begun, with no silence
+        // before it and at whatever tempo: the grid is told, and counts it
+        // unless it has told of that song itself.)
+        self.same_for = (self.same_for - dt).max(0.0);
+        if let Some(look) = &look {
+            self.hear_mind(look);
+            self.hear_arc(look);
+        }
+        self.hear_phrase();
+        self.hear_pull();
+    }
+
+    /// The pulse net's word on where the bar is, for the grid's next
+    /// hops: the third of its answers is how near the first beat of a
+    /// bar the music is (1 on it, 0 a beat to either side). It counts
+    /// only while the net takes the music at the grid's own tempo
+    /// (the answers from the fifth on are for forty tempos, sixteen
+    /// to a doubling, from 40 beats a minute up): a net that counts
+    /// half as fast means bars twice as long. And not where the kick
+    /// falls on every beat: in the made-up songs of that kind
+    /// (band.rs) the net has the bar a beat off. (Of real songs of
+    /// that kind it tells the bar as well as of others, so on more
+    /// such music measured this may go.)
+    fn hear_pulse(&mut self, look: &Look) {
+        let Some(pulse) = &mut self.pulse else {
+            return;
+        };
+        let out = pulse.hear(look);
+        let likeliest = grid::Said::likeliest(out);
+        let apart = (40.0 * 2f32.powf(likeliest as f32 / 16.0) / self.grid.tempo.max(1.0))
+            .log2()
+            .abs();
+        let taught = self.feel.kind(self.grid.lock) != super::feel::Kind::FourOnTheFloor;
+        self.first = if apart < PULSE_AGREES && taught {
+            out[2].clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        // Its word on the beat itself: how fast, where it falls, and
+        // how sure of each (`grid::Said::of`).
+        self.said = grid::Said::of(out);
+        self.said_for = 0.0;
+    }
+
+    /// The harmony net's word on the chord and the key, for the chords'
+    /// next hops. Of its answers, 25 are for the chord and 25 for the
+    /// key: each of the 24, and none at all. (`music`: whether music is
+    /// arriving, rather than nothing or a silence.)
+    fn hear_chords(&mut self, look: &Look, _music: bool) {
+        let Some(net) = &mut self.chord_net else {
+            return;
+        };
+        let out = net.hear(look);
+        self.chord_answer.clear();
+        self.chord_answer.extend_from_slice(out);
+        let likely = |of: &[f32]| -> [f32; 24] {
+            let most = of.iter().cloned().fold(f32::MIN, f32::max);
+            let all: f32 = of.iter().map(|x| (x - most).exp()).sum();
+            std::array::from_fn(|i| (of[i] - most).exp() / all)
+        };
+        self.chords.advise(&likely(&out[25..50]), &likely(&out[50..75]));
+    }
+
+    /// The form net's word on the song's parts, for the form's next hop.
+    fn hear_form(&mut self, look: &Look) {
+        if let Some(net) = &mut self.form_net {
+            self.form_said = Some(super::form::Said::of(net.hear(look)));
+        }
+    }
+
+    /// The who net's word on whether somebody sings. (In silence,
+    /// nobody. The kinds of instrument are still the mind's to say:
+    /// on real songs the who net tells the drums and the bass no
+    /// better, and on rendered ones worse.)
+    fn hear_who(&mut self, look: &Look) {
+        if let Some(net) = &mut self.who {
+            let sounds = (look[..looks::BANDS].iter().sum::<f32>() > SOUND) as u32 as f32;
+            let (voice, kinds) = super::who::heard(net.hear(look));
+            self.singing += PLAYING * (sounds * voice - self.singing);
+            self.who_kinds = kinds;
+        }
+    }
+
+    /// The mind's word on the song (where this analyzer has one): who
+    /// plays, and whether another song has begun, which the grid is told
+    /// where the mind is asked (`songs_by_ear`): at once, or once the tell
+    /// is allowed (`tell_allowed`), if the mind has not been unsure of it by
+    /// then.
+    fn hear_mind(&mut self, look: &Look) {
+        let Some(mind) = &mut self.mind else {
+            return;
+        };
+        // (Through a long silence it is shown nothing, and begins
+        // again at the first sound after it.)
+        let was = self.hushed;
+        self.hushed = if look[..looks::BANDS].iter().sum::<f32>() > SOUND {
+            0.0
+        } else {
+            (was + 1.0 / looks::A_SECOND as f32).min(FORGET)
+        };
+        if self.hushed >= FORGET && was < FORGET {
+            mind.begin_again();
+        }
+        let another = self.hushed < FORGET && mind.see(look);
+        let unsure = mind.unsure_since();
+        for (shown, sure) in self.playing.iter_mut().zip(mind.playing()) {
+            *shown += PLAYING * (sure - *shown);
+        }
+        // (It says so once. So a song that may not be told yet is kept.)
+        if another && self.by_ear && self.same_for <= 0.0 {
+            self.untold = Some(0.0);
+        }
+        if let Some(waited) = self.untold.take().filter(|_| !unsure) {
+            if self.tell_allowed() {
+                self.grid.another_song(waited);
+            } else {
+                self.untold = Some(waited + 1.0 / looks::A_SECOND as f32);
+            }
+        }
+        self.hear_roles(look);
     }
 
     /// Show the picture what has been heard: the spectrum, the waveform and
@@ -1917,7 +2759,7 @@ impl Analysis {
         self.grid.show(lead);
         let n = self.fft.len();
         let idle = self.idle;
-        let t = self.clock;
+        let t = self.clock as f32;
 
         // ---- spectrum -------------------------------------------------------
         let last = n / 2 - 1;
@@ -2009,10 +2851,13 @@ impl Analysis {
         }
 
         // ---- waveform -------------------------------------------------------
-        // Start on a rising zero crossing so the scope holds still.
+        // Start on a rising zero crossing so the scope holds still, one
+        // among the newest samples: all that is at hand reaches far back at
+        // a headset's low rates.
         let span = BINS * 2;
-        let mut start = 0;
-        for i in 1..n.saturating_sub(span + 1) {
+        let held = self.samples.len();
+        let mut start = held - held.min(n.max(2 * span + 2));
+        for i in start + 1..held - (span + 1) {
             if self.samples[i - 1] < 0.0 && self.samples[i] >= 0.0 {
                 start = i;
                 break;
@@ -2063,7 +2908,8 @@ impl Analysis {
             // much as it is asked to react.
             *out = *calm + (*cur - *calm) * react;
         }
-        self.phase += dt * (0.3 + 1.1 * self.level + 1.4 * self.bass * self.bass);
+        self.phase_count += (dt * (0.3 + 1.1 * self.level + 1.4 * self.bass * self.bass)) as f64;
+        self.phase = self.phase_count as f32;
 
         // ---- spectrogram history --------------------------------------------
         self.hist_acc += dt * HIST_RATE;
@@ -2179,6 +3025,44 @@ impl Analysis {
     }
 }
 
+/// The hearing gate: what the mind is shown of each look. Before the
+/// first sound, and through a silence of `FORGET` or more, it is shown
+/// nothing; as a silence reaches that, it begins again. The analyzer shows
+/// the mind its looks through these same steps, and the mind's lessons
+/// are to be written through this, so that it is taught on what it is
+/// shown (`the_mind_is_shown_what_the_gate_lets_through`). (For now only
+/// the measures and the lessons use it.)
+#[cfg(test)]
+pub struct Gate {
+    hushed: f32,
+}
+
+#[cfg(test)]
+impl Gate {
+    pub fn new() -> Self {
+        Self { hushed: FORGET }
+    }
+
+    /// Whether the mind begins again before `look`, and whether it is
+    /// shown it.
+    pub fn pass(&mut self, look: &looks::Look) -> (bool, bool) {
+        let was = self.hushed;
+        self.hushed = if look[..looks::BANDS].iter().sum::<f32>() > SOUND {
+            0.0
+        } else {
+            (was + 1.0 / looks::A_SECOND as f32).min(FORGET)
+        };
+        (self.hushed >= FORGET && was < FORGET, self.hushed < FORGET)
+    }
+}
+
+#[cfg(test)]
+impl Default for Gate {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -2205,6 +3089,21 @@ pub(crate) mod tests {
     /// these cuts up differently.
     const RATES: [f32; 3] = [60.0, 144.0, 240.0];
 
+    /// After days of running the clocks the picture goes by still count on
+    /// a frame at a time, at the fastest display there is.
+    #[test]
+    fn the_clocks_run_on_after_days() {
+        let mut a = Analysis::new();
+        let days = 3.0 * 24.0 * 3600.0;
+        (a.clock, a.phase_count) = (days, days);
+        for _ in 0..480 {
+            a.update(None, 1.0 / 480.0);
+        }
+        assert!((a.clock - days - 1.0).abs() < 1e-3, "{}", a.clock - days);
+        let phase = a.phase_count - days;
+        assert!((0.25..0.8).contains(&phase), "{phase}");
+    }
+
     #[test]
     fn a_tone_lights_up_its_band() {
         let tap = Tap::new();
@@ -2215,6 +3114,61 @@ pub(crate) mod tests {
         assert!(a.idle < 0.05);
         let peak_bin = (0..BINS).max_by_key(|&i| a.tex[i]).unwrap();
         assert!((peak_bin as i32 - bin_of(80.0) as i32).abs() < 12, "peak at {peak_bin}");
+    }
+
+    #[test]
+    fn the_window_is_about_as_long_at_every_rate() {
+        let windows = [
+            (8_000, 512),
+            (16_000, 1024),
+            (24_000, 2048),
+            (32_000, 4096),
+            (44_100, 4096),
+            (48_000, 4096),
+            (88_200, 8192),
+            (96_000, 8192),
+            (192_000, 16_384),
+        ];
+        for (rate, samples) in windows {
+            assert_eq!(window(rate), samples, "at {rate} Hz");
+        }
+    }
+
+    /// A headset's microphone hands over far fewer samples a second, and its
+    /// kicks are told as soon as any other's.
+    #[test]
+    fn a_slow_device_is_heard_as_soon() {
+        let thump = |t: f32| {
+            let p = t % 0.5;
+            0.8 * (TAU * 60.0 * p).sin() * (-p * 14.0).exp() * smoothstep(0.0, 0.008, p)
+        };
+        // The frames of the picture, 240 a second, at which a kick is new.
+        let kicks_told = |rate: u32| {
+            let (tap, mut a) = (Tap::new(), Analysis::new());
+            tap.set_rate(rate);
+            let (mut told, mut count, mut played) = (Vec::new(), 0.0, 0);
+            for frame in 1..=4 * 240 {
+                let until = (frame as f64 * rate as f64 / 240.0).round() as usize;
+                let chunk: Vec<f32> = (played..until).map(|i| thump(i as f32 / rate as f32)).collect();
+                played = until;
+                tap.push_interleaved(&chunk, 1);
+                a.update(Some(&tap), 1.0 / 240.0);
+                if a.beat.count > count {
+                    count = a.beat.count;
+                    told.push(frame as f32 / 240.0);
+                }
+            }
+            told
+        };
+        let fast = kicks_told(48_000);
+        assert!(fast.len() >= 6, "{fast:?}");
+        for rate in [8_000, 16_000, 24_000] {
+            let slow = kicks_told(rate);
+            assert_eq!(slow.len(), fast.len(), "at {rate} Hz: {slow:?}, at 48,000: {fast:?}");
+            for (slow, fast) in slow.iter().zip(&fast) {
+                assert!((slow - fast).abs() < 0.02, "at {rate} Hz {slow}, at 48,000 {fast}");
+            }
+        }
     }
 
     #[test]
@@ -2236,6 +3190,48 @@ pub(crate) mod tests {
         let ages = a.beat.ages;
         assert!(ages[0] < 0.5 && ages[0] < ages[1] && ages[1] < ages[2], "ages {ages:?}");
         assert!((ages[1] - ages[0] - 0.5).abs() < 0.05, "ages {ages:?}");
+    }
+
+    /// Where a speaker or a microphone has left nothing of the low end, the
+    /// net tells the kicks, if its word is taken for them, and what pulses
+    /// with the low end goes by them.
+    #[test]
+    fn kicks_without_a_low_end_are_told_by_the_net() {
+        use super::super::drums::{INPUTS, Layer, Net, SHORT};
+        // A net that takes whatever rises between 300 and 400 Hz for a kick.
+        let net = || {
+            let mut weights = vec![0.0; 3 * INPUTS];
+            (weights[5], weights[4 * SHORT + 5]) = (4.0, -4.0);
+            let bias = vec![-4.0, -20.0, -20.0];
+            Net(vec![Layer {
+                ins: INPUTS,
+                outs: 3,
+                weights,
+                bias,
+            }])
+        };
+        // A thump every half second, every other one softer.
+        let heard = |word: Word, hz: f32| {
+            let (tap, mut a) = (Tap::new(), Analysis::new());
+            a.drums = Drums::with(net(), 48_000);
+            a.drums.word = word;
+            feed(&tap, &mut a, 4.0, |t| {
+                let (p, loud) = (t % 0.5, if t % 1.0 < 0.5 { 0.8 } else { 0.5 });
+                loud * (TAU * hz * p).sin() * (-p * 14.0).exp() * smoothstep(0.0, 0.008, p)
+            });
+            let kick = &a.onsets[0];
+            (kick.count, a.beat.count, kick.ages, kick.hits)
+        };
+        let (kicks, _, _, hard) = heard(Word::ByLook, 60.0);
+        assert!((7.0..=8.0).contains(&kicks), "{kicks} kicks in the low end");
+        // (Once the detector is trusted with them, they are as hard as ever.)
+        assert_eq!(heard(Word::Gathered, 60.0).3[..2], hard[..2]);
+        let (kicks, beats, _, _) = heard(Word::ByLook, 350.0);
+        assert_eq!((kicks, beats), (0.0, 0.0));
+        let (kicks, beats, ages, _) = heard(Word::Gathered, 350.0);
+        assert!((7.0..=8.0).contains(&kicks), "{kicks} kicks above it");
+        assert_eq!(beats, kicks);
+        assert!((ages[1] - ages[0] - 0.5).abs() < 0.02, "{ages:?}");
     }
 
     /// White noise from a small linear congruential generator, -1..1.
@@ -2312,8 +3308,12 @@ pub(crate) mod tests {
         feed(&tap, &mut a, 4.0, |t| snare_drum(t, 0.5));
         let [kick, snare, hat] = &a.onsets;
         assert!((7.0..=8.0).contains(&snare.count), "snares {}", snare.count);
-        // Its sizzle is not a hat, its body is not a kick, and it is no note.
-        assert!(hat.count <= 1.0, "hats {}", hat.count);
+        // Its body is not a kick, and it is no note. (Its sizzle may be
+        // told as a hi-hat too, and no more than one to a snare: the net
+        // was taught on kits as they are played, where a hat is mostly
+        // struck with the snare and cannot be heard apart from it. On
+        // recordings of kits, the hats it tells are hats: `real_drums`.)
+        assert!(hat.count <= snare.count, "hats {} to {} snares", hat.count, snare.count);
         // (The very first one arrives before the level of the mix is known.)
         assert!(kick.count <= 1.0, "kicks {}", kick.count);
         assert!(a.note.count <= 1.0, "notes {}", a.note.count);
@@ -2784,6 +3784,291 @@ pub(crate) mod tests {
         }
     }
 
+    /// With nothing playing, the count shown runs on evenly at the pace of
+    /// the picture and never back: where nothing has sounded yet, at the
+    /// grid's own tempo, and after music the grid had no hold of yet, at
+    /// the tempo the net named. (The net names a beat in a silence too, at
+    /// a place that hardly moves: a count that followed it crept and leapt,
+    /// and a picture drawn by the count stuttered.) Whether the silence
+    /// comes as sound with nothing in it, as a sound server hands it over,
+    /// or as no sound at all. And until the first silence of all has
+    /// lasted a second the count stands still: it may be a song's first
+    /// moments, with none of its beats in them.
+    #[test]
+    fn the_count_runs_evenly_through_a_silence() {
+        const FPS: usize = 240;
+        const PIECE: usize = 480;
+        for (music, comes) in [(0, true), (0, false), (3, true), (3, false)] {
+            let audio = crate::audio::ahead::tests::demo_audio(None, music.max(1) as f64);
+            let tap = Tap::new();
+            let mut a = Analysis::new();
+            a.songs_by_ear(true);
+            a.heard_by(crate::audio::Source::System);
+            let (mut owed, mut sent, mut was) = (0, 0, 0.0);
+            let (mut went, mut even) = (0.0, 0.0);
+            for frame in 0..FPS * (music + 8) {
+                owed += 48_000 / FPS;
+                while owed >= PIECE {
+                    owed -= PIECE;
+                    if sent < music * 48_000 {
+                        tap.push_interleaved(&audio[2 * sent..2 * (sent + PIECE)], 2);
+                    } else if comes {
+                        tap.push_interleaved(&[0.0; 2 * PIECE], 2);
+                    }
+                    sent += PIECE;
+                }
+                a.update(Some(&tap), 1.0 / FPS as f32);
+                let beats = a.grid.beats();
+                if frame == FPS * music {
+                    assert!(
+                        a.grid.led(),
+                        "after {music} s the grid has hold, and the count is its own"
+                    );
+                }
+                if music == 0 && frame < FPS * 9 / 10 {
+                    assert_eq!(
+                        beats, 0.0,
+                        "the count went on at frame {frame}, before anything sounded"
+                    );
+                }
+                // (From two seconds into it: for the first of them the net
+                // still has the music it heard, and is followed.)
+                if frame >= FPS * (music + 2) {
+                    let step = 1.0 / FPS as f64 / a.grid.period() as f64;
+                    let off = (beats - was) / step - 1.0;
+                    assert!(
+                        off.abs() < 0.5,
+                        "{music} s of music, then silence (sound comes: {comes}): at frame {frame} the count went on by {:.2} frames' worth",
+                        off + 1.0
+                    );
+                    went += beats - was;
+                    even += step;
+                }
+                was = beats;
+            }
+            // (The picture's clock runs a fiftieth slow where it is ahead
+            // of the sound, as it is after sound that stopped coming.)
+            assert!(
+                (went / even - 1.0).abs() < 0.03,
+                "{music} s of music, then silence (sound comes: {comes}): the count ran at {:.3} of its tempo",
+                went / even
+            );
+            if music == 0 {
+                assert_eq!(a.grid.tempo.round(), 120.0, "before anything has sounded");
+            }
+        }
+    }
+
+    /// Talk is no music, and once the net has been unsure of a beat in it
+    /// for a few seconds, the count shown runs on evenly through it: here
+    /// as system audio hands it over, to a picture drawn 240 times a
+    /// second. (The net names a beat in talk too, now here and now there.
+    /// A count that followed it all the while went back in one frame of
+    /// five, and a picture drawn by the count stuttered.) Not at every
+    /// frame: a word the net is sure of is taken still.
+    #[test]
+    fn the_count_runs_evenly_through_talk() {
+        const FPS: usize = 240;
+        const PIECE: usize = 480;
+        const LONG: usize = 30;
+        const FROM: usize = 12;
+        for seed in [2, 3] {
+            let voice = crate::audio::capture::Voice::of(seed);
+            let said = crate::audio::capture::talk(LONG as f32, &voice, 48_000, seed).audio;
+            let tap = Tap::new();
+            let mut a = Analysis::new();
+            a.songs_by_ear(true);
+            a.heard_by(crate::audio::Source::System);
+            let (mut owed, mut sent, mut was) = (0, 0, 0.0);
+            let (mut frames, mut back, mut off) = (0, 0, 0);
+            for frame in 0..FPS * LONG {
+                owed += 48_000 / FPS;
+                while owed >= PIECE {
+                    owed -= PIECE;
+                    let piece: Vec<f32> = said[sent..sent + PIECE].iter().flat_map(|&m| [m, m]).collect();
+                    tap.push_interleaved(&piece, 2);
+                    sent += PIECE;
+                }
+                a.update(Some(&tap), 1.0 / FPS as f32);
+                let beats = a.grid.beats();
+                if frame >= FPS * FROM {
+                    let step = 1.0 / FPS as f64 / a.grid.period() as f64;
+                    frames += 1;
+                    back += (beats < was - 1e-9) as usize;
+                    off += (((beats - was) / step - 1.0).abs() > 0.5) as usize;
+                }
+                was = beats;
+            }
+            let share = |n: usize| 100.0 * n as f64 / frames as f64;
+            assert!(
+                share(back) < 2.0 && share(off) < 3.0,
+                "voice {seed}: from {FROM} s on the count went back in {:.1}% of the frames, and on by half as much again as its pace or half as little in {:.1}%",
+                share(back),
+                share(off)
+            );
+        }
+    }
+
+    /// The demo track heard by a picture that stands still now and then:
+    /// 60 frames a second, but for those of `stops` (each the sixtieth it
+    /// begins at and how many it lasts). `each` sees the analyzer after
+    /// every frame, with how many sixtieths have gone by and whether
+    /// something still waits to be heard.
+    fn demo_with_stops(
+        mut a: Analysis,
+        seconds: usize,
+        stops: &[(usize, usize)],
+        mut each: impl FnMut(usize, &Analysis, bool),
+    ) -> Analysis {
+        let audio = crate::audio::ahead::tests::demo_audio(None, seconds as f64);
+        let tap = Tap::new();
+        let mut gone = 0;
+        while gone < seconds * 60 {
+            let long = stops.iter().find(|s| s.0 == gone).map_or(1, |s| s.1);
+            tap.push_interleaved(&audio[gone * 1600..(gone + long) * 1600], 2);
+            gone += long;
+            a.update(Some(&tap), long as f32 / 60.0);
+            // (The picture's clock stands where the sound does, whatever
+            // of it is still to be heard.)
+            let ahead = a.heard_to() as i64 - tap.written() as i64;
+            assert!((0..=480).contains(&ahead), "{ahead} frames past what has sounded");
+            each(gone, &a, a.read_to != a.last_written);
+        }
+        a
+    }
+
+    /// Everything that is found out about the music, as far as a stop of
+    /// the picture's could change it: how much was heard, every hit, and
+    /// where in the beat and the bar the music is.
+    fn found_out(a: &Analysis) -> (u64, Vec<u32>, [u32; 2]) {
+        let hits = a.onsets.iter().chain([&a.beat, &a.note]);
+        (
+            a.heard,
+            hits.flat_map(|o| [o.count].into_iter().chain(o.heard).chain(o.hits))
+                .map(f32::to_bits)
+                .collect(),
+            [a.grid.beat, a.grid.bar].map(f32::to_bits),
+        )
+    }
+
+    /// What sounds while the picture stands still is heard all the same, in
+    /// its next few frames: nothing that is found out about the music
+    /// differs for it.
+    #[test]
+    fn what_sounds_while_the_picture_stands_still_is_heard_too() {
+        let mut beats = vec![0.0; 24 * 60 + 1];
+        let steady = demo_with_stops(Analysis::new(), 24, &[], |t, a, _| beats[t] = a.grid.beats());
+        // (A second, from six seconds in; a third of one, from twelve in;
+        // and two more just after one another.)
+        let stops = [(360, 60), (720, 20), (900, 30), (934, 30)];
+        let mut waited = Vec::new();
+        let mut off = [0.0f64; 2];
+        let a = demo_with_stops(Analysis::new(), 24, &stops, |t, a, waits| {
+            if waits {
+                waited.push(t);
+            }
+            let apart = a.grid.beats() - beats[t];
+            let off = &mut off[usize::from(t >= stops[1].0)];
+            *off = off.max((apart - apart.round()).abs());
+        });
+        assert_eq!(found_out(&a), found_out(&steady));
+        // A second is caught up with in three frames, half of one in two,
+        // and what a frame may hear at once is heard in that frame.
+        assert_eq!(waited, [420, 421, 930, 964]);
+        // And the count of the beat is shown where the music is meanwhile:
+        // as near as its tempo carries it over what is still to be heard,
+        // which the net's count, of a song just begun, does less well than
+        // the grid's own. (Its number is not the same: one that would have
+        // to go back by a beat for it is numbered anew.)
+        assert!(off[0] < 0.1 && off[1] < 0.05, "the count was {off:?} beats off");
+        // (Without, what came before the newest fifth of a second was lost.)
+        let mut deaf = Analysis::new();
+        deaf.all_heard = false;
+        let deaf = demo_with_stops(deaf, 24, &stops[..1], |_, _, waits| assert!(!waits));
+        assert_eq!(steady.heard - deaf.heard, 38_400);
+    }
+
+    /// How long this machine takes to catch up with a second that the
+    /// picture stood still for, hearing as the app does (with the mind), at
+    /// two frame rates: in how many frames, and how long each took beside
+    /// the usual one.
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn the_cost_of_catching_up() {
+        use crate::audio::scores;
+        let audio = crate::audio::ahead::tests::demo_audio(None, 40.0);
+        for fps in [60, 240] {
+            let frame = 2 * 48_000 / fps;
+            let mut a = Analysis::new().mindful();
+            let tap = Tap::new();
+            // The usual frames, and those that each stop cost (the first of
+            // them the late one), in milliseconds.
+            let (mut usual, mut caught) = (Vec::new(), Vec::<Vec<f64>>::new());
+            let (mut gone, mut catching_up) = (0, false);
+            while gone < 40 * fps {
+                let stopped = gone >= 8 * fps && gone % (2 * fps) == 0;
+                let long = if stopped { fps } else { 1 };
+                let sounded = gone * frame..((gone + long) * frame).min(audio.len());
+                tap.push_interleaved(&audio[sounded], 2);
+                gone += long;
+                let behind = a.read_to != a.last_written;
+                let start = std::time::Instant::now();
+                a.update(Some(&tap), long as f32 / fps as f32);
+                a.follow(None);
+                let took = 1000.0 * start.elapsed().as_secs_f64();
+                if stopped {
+                    caught.push(vec![took]);
+                    catching_up = true;
+                } else if !behind {
+                    catching_up = false;
+                    if gone > 4 * fps {
+                        usual.push(took);
+                    }
+                } else if catching_up {
+                    caught.last_mut().expect("a stop").push(took);
+                }
+            }
+            usual.sort_by(f64::total_cmp);
+            let middle = usual[usual.len() / 2];
+            let most = usual[usual.len() * 99 / 100];
+            let frames = caught.iter().map(Vec::len).max().unwrap_or(0);
+            let over = caught.iter().flatten().fold(0.0f64, |m, ms| m.max(ms - middle));
+            let set = format!("{fps} fps");
+            let first: Vec<&[f64]> = caught[..3].iter().map(|stop| &stop[..stop.len().min(6)]).collect();
+            println!(
+                "{fps} frames a second: a frame takes {middle:.1} ms ({most:.1} at most, of 99 in 100); \
+                 after a second's stop {frames} frames take up to {over:.1} ms longer: the first stops' {first:.1?}"
+            );
+            scores::row("the_cost_of_catching_up", &set, "frames", frames as f64);
+            scores::row("the_cost_of_catching_up", &set, "most ms over", over);
+        }
+    }
+
+    /// From a tap that was not heard until now, only what is newest; and
+    /// where the picture stood still for long, only the end of what sounded.
+    #[test]
+    fn what_sounded_long_ago_is_let_go() {
+        let tap = Tap::new();
+        let mut a = Analysis::new();
+        let play = |seconds: f32| tap.push_interleaved(&vec![0.1; (seconds * 48_000.0) as usize], 1);
+        let fifth = a.reach as u64;
+        play(2.0);
+        a.update(Some(&tap), 0.1);
+        assert_eq!((a.fed, a.read_to), (fifth, tap.written()));
+        // (Nothing plays for a frame, and then it goes on.)
+        a.update(None, 0.0005);
+        let fed = a.fed;
+        play(2.0);
+        a.update(Some(&tap), 0.1);
+        assert_eq!((a.fed - fed, a.read_to), (fifth, tap.written()));
+        let fed = a.fed;
+        play(10.0);
+        for _ in 0..10 {
+            a.update(Some(&tap), 0.0005);
+        }
+        assert_eq!((a.fed - fed, a.read_to), (72_000, tap.written()));
+    }
+
     /// The built-in demo track as a display of `fps` frames a second hears
     /// it, at the default reactivity: the whole mix, or one of its voices
     /// alone (numbered as the shaders number them). `each` sees the analyzer
@@ -2830,6 +4115,8 @@ pub(crate) mod tests {
                 let now = tap.written();
                 a.ahead = Some(Ahead::of(hits, 1, now, now + (REACH * 48_000.0) as u64, 48_000));
             }
+            // (As each frame of the app ends: what is sensed is gathered.)
+            a.follow(None);
             each(frame, &a);
         }
     }
@@ -3071,22 +4358,14 @@ pub(crate) mod tests {
 
     #[test]
     fn the_grid_finds_tempos_from_slow_to_fast() {
-        for heard in [84.0, 100.0, 128.0, 150.0, 174.0] {
+        // (The fastest are counted as fast as they are, and not at half
+        // that, because the kick and the snare take turns at it.)
+        for bpm in [84.0, 100.0, 128.0, 150.0, 174.0, 200.0] {
             let tap = Tap::new();
             let mut a = Analysis::new();
-            feed(&tap, &mut a, 20.0, |t| backbeat(t, heard));
+            feed(&tap, &mut a, 20.0, |t| backbeat(t, bpm));
             let tempo = a.grid.tempo;
-            // Very fast music may be counted at half speed, as many listeners
-            // feel drum and bass: then a beat is a kick and a snare.
-            let bpm = if heard > 165.0 && tempo < heard * 0.75 {
-                heard / 2.0
-            } else {
-                heard
-            };
-            assert!((tempo - bpm).abs() < bpm * 0.015, "{heard} bpm heard as {tempo}");
-            if bpm != heard {
-                continue;
-            }
+            assert!((tempo - bpm).abs() < bpm * 0.015, "{bpm} bpm heard as {tempo}");
             assert!(a.grid.lock > 0.5, "{bpm} bpm: lock {}", a.grid.lock);
             // Twenty seconds in: on the beat, as far through it as the
             // music is.
@@ -3177,6 +4456,44 @@ pub(crate) mod tests {
         }
     }
 
+    /// The parts are handed each note once it is confirmed, where there is
+    /// a mind: its pitch as a MIDI note number, how hard it was, and when
+    /// that was. Where there is none, nothing: what is made of the tune is
+    /// not heard there.
+    #[test]
+    fn each_note_is_handed_on_where_there_is_a_mind() {
+        // (Every other note is struck half as hard.)
+        let struck = |t: f32| tune(t) * [1.0, 0.5][(t / 0.35) as usize % 2];
+        let hear = |mut a: Analysis| {
+            let tap = Tap::new();
+            a.reactivity = 1.0;
+            feed(&tap, &mut a, 0.35 * 2.0 * TUNE.len() as f32, struck);
+            a
+        };
+        let a = hear(Analysis::new());
+        assert!(a.note.count >= 20.0, "{} notes", a.note.count);
+        assert!(a.notes_handed.is_empty(), "{} handed on", a.notes_handed.len());
+        let a = hear(Analysis::new().mindful());
+        let notes = &a.notes_handed;
+        assert_eq!(notes.len() as f32, a.note.count);
+        assert!(notes.len() >= 20, "{} notes", notes.len());
+        let mut hard = [Vec::new(), Vec::new()];
+        for &(pitch, how, at) in notes {
+            // (Confirmed a few hundredths of a second after it sounds.)
+            let nth = (at as f32 / 0.35) as usize;
+            let after = at as f32 - nth as f32 * 0.35;
+            assert!((0.02..0.12).contains(&after), "told {after} s after it sounds");
+            let right = TUNE[nth % TUNE.len()];
+            assert!((pitch - right).abs() < 0.5, "{pitch} handed on, not {right}, at {at} s");
+            hard[nth % 2].push(how);
+        }
+        let [full, half] = hard.map(|how| how.iter().sum::<f32>() / how.len() as f32);
+        assert!(half < 0.9 * full, "{half} as hard as {full}");
+        // (As hard as the picture is told it was.)
+        let last: Vec<f32> = notes.iter().rev().take(4).map(|n| n.1).collect();
+        assert_eq!(last, a.note.hits);
+    }
+
     #[test]
     fn a_known_songs_time_is_shown_in_place_of_the_grids_own() {
         let tap = Tap::new();
@@ -3190,6 +4507,7 @@ pub(crate) mod tests {
             beats: 100.25,
             period: 60.0 / 90.0,
             lock: 0.9,
+            hold: 0.8,
             meter: 3,
             first: 1,
         };
@@ -3198,14 +4516,17 @@ pub(crate) mod tests {
             part: 2,
             changes: 5.0,
             age: 3.0,
+            part_for: 3.0,
             next_in: 4.0,
+            kind: Some((3, 0.8)),
             drops: 1.0,
             drop_age: 7.0,
             drop_in: AGE_CAP,
         };
         a.follow(Some(known));
         assert!((a.grid.tempo - 90.0).abs() < 0.01, "tempo {}", a.grid.tempo);
-        assert_eq!((a.grid.meter(), a.grid.lock), (3, 0.9));
+        assert_eq!((a.grid.meter(), a.grid.lock, a.grid.hold), (3, 0.9, 0.8));
+        assert!(a.grid.in_step());
         // Beat 100 is the first of a bar ((100 - 1) is a multiple of 3),
         // a quarter gone.
         assert_eq!(a.grid.beat_of_bar, 0.0);
@@ -3221,6 +4542,8 @@ pub(crate) mod tests {
         );
         assert_eq!((count.floor() as i64 - a.grid.first() as i64).rem_euclid(3), 0);
         assert_eq!((a.form.part, a.form.changes, a.form.next_in), (2, 5.0, 4.0));
+        assert_eq!((a.form.age, a.form.part_for), (3.0, 3.0));
+        assert_eq!((a.form.kind, a.form.kind_sure), (3, 0.8));
         // A place earlier in the song (sought back to): still forward.
         a.follow(Some(Known {
             time: grid::Known { beats: 10.0, ..time },
@@ -3235,6 +4558,465 @@ pub(crate) mod tests {
         assert!((a.grid.tempo - 120.0).abs() < 2.0);
         assert!(a.grid.beats() >= count - 0.5);
         assert_eq!(a.form.next_in, AGE_CAP);
+    }
+
+    /// A tick every `beats` beats of `bpm` a minute: no kick and no snare.
+    fn ticks(t: f32, bpm: f32, beats: f32) -> f32 {
+        let k = t % (beats * 60.0 / bpm);
+        0.5 * (TAU * 1800.0 * k).sin() * (-k * 60.0).exp() + 0.2 * (TAU * 330.0 * k).sin() * (-k * 6.0).exp()
+    }
+
+    #[test]
+    fn the_level_the_drums_settled_is_kept_through_a_break() {
+        // Fast music, its kick and snare taking turns; then a break with
+        // no drums in which something sounds on every other beat, which
+        // alone would be counted at half the speed.
+        let (bpm, drums, pause) = (174.0, 14.0, 12.0);
+        let tap = Tap::new();
+        let mut a = Analysis::new();
+        feed(&tap, &mut a, drums, |t| backbeat(t, bpm));
+        assert!((a.grid.tempo - bpm).abs() < bpm * 0.015, "heard as {}", a.grid.tempo);
+        feed(&tap, &mut a, pause, |t| ticks(t, bpm, 2.0));
+        assert!(
+            (a.grid.tempo - bpm).abs() < bpm * 0.015,
+            "in the break, counted at {}",
+            a.grid.tempo
+        );
+        // Alone, it is counted at half that.
+        let mut alone = Analysis::new();
+        feed(&Tap::new(), &mut alone, pause, |t| ticks(t, bpm, 2.0));
+        assert!(
+            (alone.grid.tempo - bpm / 2.0).abs() < bpm * 0.01,
+            "alone, counted at {}",
+            alone.grid.tempo
+        );
+        // After a silence the level is let go: what comes next is counted
+        // as it would be alone.
+        feed(&tap, &mut a, 2.0, |_| 0.0);
+        feed(&tap, &mut a, pause, |t| ticks(t, bpm, 2.0));
+        assert!(
+            (a.grid.tempo - bpm / 2.0).abs() < bpm * 0.01,
+            "after a silence, counted at {}",
+            a.grid.tempo
+        );
+    }
+
+    #[test]
+    fn another_tempo_is_not_counted_at_the_last_ones_level() {
+        // Fast music settles its level; then music at another tempo with
+        // no drums to go by, which is counted as it would be alone, and
+        // not at twice its speed because that is nearer the old one.
+        let tap = Tap::new();
+        let mut a = Analysis::new();
+        feed(&tap, &mut a, 14.0, |t| backbeat(t, 174.0));
+        assert!((a.grid.tempo - 174.0).abs() < 3.0, "heard as {}", a.grid.tempo);
+        feed(&tap, &mut a, 16.0, |t| ticks(t, 100.0, 1.0));
+        assert!((a.grid.tempo - 100.0).abs() < 1.5, "then counted at {}", a.grid.tempo);
+    }
+
+    /// How long after `from` seconds of `before` the grid has the tempo
+    /// of `after` (within two hundredths of it, and for a second running),
+    /// with `gap` seconds of silence between the two; and how many times
+    /// it began again on the way. (Until the grid has hold of the music,
+    /// the tempo shown is the pulse net's, which wavers by a beat a
+    /// minute or two either way: within a hundredth, a 130 for 132 at a
+    /// single quarter second put one net's count a whole second later.)
+    fn caught_after(
+        before: impl Fn(f32) -> f32,
+        from: f32,
+        gap: f32,
+        after: impl Fn(f32) -> f32,
+        bpm: f32,
+    ) -> (f32, u32) {
+        let tap = Tap::new();
+        let mut a = Analysis::new();
+        feed(&tap, &mut a, from, before);
+        feed(&tap, &mut a, gap, |_| 0.0);
+        let begun = a.grid.begun();
+        let (mut held, mut t) = (0.0, 0.0);
+        while t < 20.0 && held < 1.0 {
+            feed(&tap, &mut a, 0.25, |x| after(t + x));
+            t += 0.25;
+            let right = (a.grid.tempo - bpm).abs() < bpm * 0.02;
+            held = if right { held + 0.25 } else { 0.0 };
+        }
+        (t - held, a.grid.begun() - begun)
+    }
+
+    #[test]
+    fn music_after_a_silence_is_heard_afresh() {
+        // One song, a silence, another at another tempo: the second is
+        // counted as soon as it would be had nothing come before it.
+        let (alone, _) = caught_after(|_| 0.0, 0.0, 0.0, |t| backbeat(t, 132.0), 132.0);
+        let (after, begun) = caught_after(|t| backbeat(t, 100.0), 14.0, 2.0, |t| backbeat(t, 132.0), 132.0);
+        assert_eq!(begun, 1);
+        assert!(after <= alone + 0.5, "after a silence in {after} s, alone in {alone} s");
+    }
+
+    #[test]
+    #[ignore = "prints, a quarter second at a time, the tempo shown and the pulse net's word, alone and after a silence"]
+    fn caught_after_a_silence_step_by_step() {
+        for (name, from, gap) in [("alone", 0.0, 0.0), ("after a silence", 14.0, 2.0)] {
+            let tap = Tap::new();
+            let mut a = Analysis::new();
+            feed(&tap, &mut a, from, |t| backbeat(t, 100.0));
+            feed(&tap, &mut a, gap, |_| 0.0);
+            let mut line = format!("{name}:");
+            let mut t = 0.0;
+            while t < 4.0 {
+                feed(&tap, &mut a, 0.25, |x| backbeat(t + x, 132.0));
+                t += 0.25;
+                let s = a.said;
+                line += &format!(
+                    " | {t:.2} {:.0} {:.0} {:.2} {:.2}",
+                    a.grid.tempo, s.tempo, s.tempo_sure, s.beat_sure
+                );
+            }
+            println!("{line}");
+        }
+    }
+
+    #[test]
+    fn music_at_another_tempo_is_soon_counted_at_it() {
+        // One song straight after another, with no silence between: the
+        // grid lets go of all it heard of the first.
+        let (after, begun) = caught_after(|t| backbeat(t, 100.0), 14.0, 0.0, |t| backbeat(t, 141.0), 141.0);
+        assert_eq!(begun, 1);
+        assert!(after <= 5.0, "after {after} s");
+    }
+
+    /// A made-up song: a backbeat under two held notes, a fifth apart
+    /// from `root` (in Hz), and as bright as `bright` has it.
+    fn song(t: f32, bpm: f32, root: f32, bright: f32) -> f32 {
+        let held = (TAU * root * t).sin() + (TAU * root * 1.5 * t).sin();
+        backbeat(t, bpm) + 0.15 * held + 0.1 * bright * (TAU * root * 8.0 * t).sin()
+    }
+
+    #[test]
+    fn a_song_that_begins_is_told() {
+        let tap = Tap::new();
+        let mut a = Analysis::new();
+        assert_eq!((a.form.songs, a.form.song_age), (0.0, AGE_CAP));
+        // The first sound after the silence the app starts in: awaited
+        // once nothing has sounded for a second, and no longer once heard.
+        feed(&tap, &mut a, 0.9, |_| 0.0);
+        assert!(!a.grid.expects());
+        feed(&tap, &mut a, 0.6, |_| 0.0);
+        assert!(a.grid.expects());
+        feed(&tap, &mut a, 0.5, |t| song(t, 100.0, 220.0, 0.0));
+        assert!(!a.grid.expects());
+        assert_eq!(a.form.songs, 1.0);
+        assert!(a.form.song_age < 0.6, "told {} s ago", a.form.song_age);
+        feed(&tap, &mut a, 13.5, |t| song(t + 0.5, 100.0, 220.0, 0.0));
+        assert_eq!((a.form.songs, a.form.song_age), (1.0, AGE_CAP));
+        // Another after a silence: told with its first sound.
+        feed(&tap, &mut a, 2.0, |_| 0.0);
+        feed(&tap, &mut a, 0.5, |t| song(t, 141.0, 311.0, 1.0));
+        assert_eq!(a.form.songs, 2.0);
+        assert!(a.form.song_age < 0.6, "told {} s ago", a.form.song_age);
+        feed(&tap, &mut a, 21.5, |t| song(t + 0.5, 141.0, 311.0, 1.0));
+        assert_eq!(a.form.songs, 2.0);
+        // And one with no silence before it, at another tempo, with other
+        // notes and another sound: told once it is plain, a few seconds in.
+        feed(&tap, &mut a, 10.0, |t| song(t, 100.0, 220.0, 0.0));
+        assert_eq!(a.form.songs, 3.0);
+        assert_eq!(a.form.part, 0);
+        // A file loaded is another song from its first sound, and a pause
+        // is the same song going on.
+        a.expect_song();
+        assert!(a.grid.expects());
+        feed(&tap, &mut a, 0.2, |t| song(t + 10.0, 100.0, 220.0, 0.0));
+        assert!(!a.grid.expects());
+        assert_eq!(a.form.songs, 4.0);
+        feed(&tap, &mut a, 2.0, |_| 0.0);
+        assert!(a.grid.expects());
+        a.expect_same();
+        assert!(!a.grid.expects());
+        feed(&tap, &mut a, 1.0, |t| song(t, 100.0, 220.0, 0.0));
+        assert_eq!(a.form.songs, 4.0);
+    }
+
+    /// The parts are told of a song a moment after it began, having heard
+    /// its first sounds already, and how long ago that was: so that they
+    /// keep those, and none of the song before.
+    #[test]
+    fn the_parts_are_told_how_long_ago_a_song_began() {
+        let tap = Tap::new();
+        let mut a = Analysis::new();
+        a.grid.leave_songs_to_the_mind(true);
+        // Plays `seconds` of a song, and says when it began to sound, when
+        // the parts were told of it and how long ago it was said to have
+        // begun (each by the analyzer's clock).
+        let play = |a: &mut Analysis, seconds: f32, f: &dyn Fn(f32) -> f32| {
+            let (from, told) = (a.time, a.songs_told.len());
+            feed(&tap, a, seconds, f);
+            assert_eq!(a.songs_told.len(), told + 1, "told once");
+            let (at, ago) = a.songs_told[told];
+            (from, at, ago as f64)
+        };
+        let one = |t: f32| song(t + 0.2, 100.0, 220.0, 0.0);
+        let other = |t: f32| song(t + 0.2, 141.0, 311.0, 1.0);
+        let with_its_first_sound = |from: f64, at: f64, ago: f64| {
+            let late = at - ago - from;
+            assert!(late.abs() < 0.015, "began {late} s after its first sound");
+        };
+        // After a silence that the picture came to rest in: a tenth of a
+        // second late, and it began with its first sound.
+        feed(&tap, &mut a, 3.0, |_| 0.0);
+        let (from, at, ago) = play(&mut a, 14.0, &one);
+        assert!((0.1..0.14).contains(&(at - from)), "told {} s in", at - from);
+        with_its_first_sound(from, at, ago);
+        // A song put on over another: told with its first sound, and
+        // nothing of the other is the new one's.
+        a.expect_song();
+        let (from, at, ago) = play(&mut a, 14.0, &one);
+        assert!(at - from < 0.02, "told {} s in", at - from);
+        with_its_first_sound(from, at, ago);
+        // One that the mind tells of: as much is the new song's as the
+        // grid keeps.
+        a.grid.another_song(0.0);
+        let (from, at, ago) = play(&mut a, 2.0, &one);
+        assert!(at - from < 0.02);
+        assert!((ago - 1.5).abs() < 0.02, "began {ago} s ago");
+        feed(&tap, &mut a, 12.0, one);
+        // And where a silence came less than that before, no further back
+        // than the first sound since.
+        feed(&tap, &mut a, 3.0, |_| 0.0);
+        let from = a.time;
+        feed(&tap, &mut a, 0.8, one);
+        a.grid.another_song(0.0);
+        let (_, at, ago) = play(&mut a, 20.0, &one);
+        with_its_first_sound(from, at, ago);
+        // One told by its tempo and its sound: the last few seconds.
+        let (from, at, ago) = play(&mut a, 10.0, &other);
+        assert!(at - from > 3.0, "told {} s in", at - from);
+        assert!((ago - 4.0).abs() < 0.02, "began {ago} s ago");
+    }
+
+    #[test]
+    fn left_to_the_mind_a_short_silence_alone_is_no_other_song() {
+        // (No mind here: only what the grid still tells of by itself.)
+        let tap = Tap::new();
+        let mut a = Analysis::new();
+        a.grid.leave_songs_to_the_mind(true);
+        // The first sound of all is a song beginning.
+        feed(&tap, &mut a, 1.5, |_| 0.0);
+        feed(&tap, &mut a, 0.5, |t| song(t, 100.0, 220.0, 0.0));
+        assert_eq!(a.form.songs, 1.0);
+        feed(&tap, &mut a, 13.5, |t| song(t + 0.5, 100.0, 220.0, 0.0));
+        // A few seconds of silence may be a pause: the mind hears which.
+        // (What follows any silence is heard afresh, all the same.)
+        feed(&tap, &mut a, 3.0, |_| 0.0);
+        feed(&tap, &mut a, 14.0, |t| song(t + 14.0, 100.0, 220.0, 0.0));
+        assert_eq!(a.form.songs, 1.0);
+        assert_eq!(a.grid.silences(), 2);
+        // Music that goes on at another tempo, with other notes and
+        // another sound, is still told of.
+        feed(&tap, &mut a, 10.0, |t| song(t, 141.0, 311.0, 1.0));
+        assert_eq!(a.form.songs, 2.0);
+        assert_eq!(a.grid.silences(), 2);
+        // After a silence too long to be heard through, a song begins
+        // with the first sound.
+        feed(&tap, &mut a, 21.0, |_| 0.0);
+        assert!(a.grid.expects());
+        feed(&tap, &mut a, 0.5, |t| song(t, 100.0, 220.0, 0.0));
+        assert_eq!(a.form.songs, 3.0);
+        assert_eq!(a.grid.silences(), 3);
+        assert!(a.form.song_age < 0.6, "told {} s ago", a.form.song_age);
+        // And so it does on the word of whoever plays the music.
+        feed(&tap, &mut a, 14.0, |t| song(t + 0.5, 100.0, 220.0, 0.0));
+        a.expect_song();
+        feed(&tap, &mut a, 0.2, |t| song(t, 141.0, 311.0, 1.0));
+        assert_eq!(a.form.songs, 4.0);
+    }
+
+    /// A song the mind tells of while none may be told is told once one may
+    /// be, as having begun that much longer ago: but not where the mind has
+    /// been unsure of it by then, nor where the grid has told one itself.
+    #[test]
+    fn a_song_that_may_not_be_told_yet_is_told_later() {
+        let tap = Tap::new();
+        let mut a = Analysis::new().mindful();
+        // (One song, played on and on.)
+        let played = std::cell::Cell::new(0.0f32);
+        let play = |a: &mut Analysis, seconds: f32| {
+            let from = played.replace(played.get() + seconds);
+            feed(&tap, a, seconds, |t| song(from + t, 100.0, 220.0, 0.0));
+        };
+        let certain = |a: &mut Analysis, another: bool| a.mind.as_mut().expect("a mind").certain(another);
+        // (Plays on until the mind has told of a song: when it did.)
+        let tells = |a: &mut Analysis| {
+            certain(a, true);
+            for _ in 0..40 {
+                play(a, 0.05);
+                if a.untold.is_some() {
+                    return a.time;
+                }
+            }
+            panic!("the mind tells of no song");
+        };
+        certain(&mut a, false);
+        feed(&tap, &mut a, 1.5, |_| 0.0);
+        play(&mut a, 11.0);
+        assert_eq!(a.form.songs, 1.0);
+        // Held back for three seconds, and told when it may be: the grid
+        // goes by what came from a second and a half before the mind told
+        // of it, as ever, and the parts are told that the song began there.
+        a.tells_held = true;
+        let said = tells(&mut a);
+        play(&mut a, 3.0);
+        assert_eq!(a.form.songs, 1.0);
+        a.tells_held = false;
+        play(&mut a, 0.1);
+        assert_eq!(a.form.songs, 2.0);
+        let goes_by = a.grid.goes_by() as f64 - (a.time - said);
+        assert!(
+            (goes_by - 1.5).abs() < 0.07,
+            "goes by {goes_by} s before the mind told of it"
+        );
+        let (at, ago) = a.songs_told[1];
+        assert!(at - said > 2.95, "told {} s after the mind told of it", at - said);
+        let began = said - (at - ago as f64);
+        assert!((began - 1.5).abs() < 0.07, "began {began} s before the mind told of it");
+        // (Told once.)
+        play(&mut a, 3.0);
+        assert_eq!((a.form.songs, a.untold), (2.0, None));
+        certain(&mut a, false);
+        play(&mut a, 8.0);
+        // Held back until the mind is unsure of it: never told.
+        a.tells_held = true;
+        tells(&mut a);
+        certain(&mut a, false);
+        play(&mut a, 1.0);
+        a.tells_held = false;
+        play(&mut a, 8.0);
+        assert_eq!((a.form.songs, a.untold), (2.0, None));
+        // Held back until the grid has told of a song by itself: that is
+        // the one, however long ago it was by then.
+        a.tells_held = true;
+        tells(&mut a);
+        a.expect_song();
+        play(&mut a, 11.0);
+        assert_eq!(a.form.songs, 3.0);
+        a.tells_held = false;
+        play(&mut a, 1.0);
+        assert_eq!((a.form.songs, a.untold), (3.0, None));
+    }
+
+    #[test]
+    fn played_here_songs_are_told_as_before_there_was_a_mind() {
+        let tap = Tap::new();
+        let mut a = Analysis::new().mindful();
+        a.songs_by_ear(false);
+        feed(&tap, &mut a, 1.5, |_| 0.0);
+        feed(&tap, &mut a, 14.0, |t| song(t, 100.0, 220.0, 0.0));
+        assert_eq!(a.form.songs, 1.0);
+        // What sounds after a silence is another song, by the grid's own
+        // rule: the mind is not asked whether it was only a pause.
+        feed(&tap, &mut a, 3.0, |_| 0.0);
+        feed(&tap, &mut a, 2.0, |t| song(t, 100.0, 220.0, 0.0));
+        assert_eq!(a.form.songs, 2.0);
+        // Heard from elsewhere again, a short silence is left to the mind.
+        a.songs_by_ear(true);
+        feed(&tap, &mut a, 12.0, |t| song(t + 2.0, 100.0, 220.0, 0.0));
+        feed(&tap, &mut a, 3.0, |_| 0.0);
+        feed(&tap, &mut a, 0.5, |t| song(t, 100.0, 220.0, 0.0));
+        assert_eq!(a.form.songs, 2.0);
+    }
+
+    #[test]
+    fn the_mind_begins_again_after_a_long_silence() {
+        let nothing = [0.0; mind::ANSWERS];
+        let tap = Tap::new();
+        let mut a = Analysis::new().mindful();
+        // It is shown nothing until there is sound.
+        feed(&tap, &mut a, 3.0, |_| 0.0);
+        assert_eq!(a.mind().unwrap().answers, nothing);
+        feed(&tap, &mut a, 6.0, |t| song(t, 100.0, 220.0, 0.0));
+        assert_ne!(a.mind().unwrap().answers, nothing);
+        // It hears through a silence of some seconds, and after a longer
+        // one has forgotten what it heard.
+        feed(&tap, &mut a, 18.0, |_| 0.0);
+        assert_ne!(a.mind().unwrap().answers, nothing);
+        feed(&tap, &mut a, 3.0, |_| 0.0);
+        assert_eq!(a.mind().unwrap().answers, nothing);
+        feed(&tap, &mut a, 6.0, |t| song(t, 141.0, 311.0, 1.0));
+        assert_ne!(a.mind().unwrap().answers, nothing);
+    }
+
+    #[test]
+    fn the_mind_is_shown_what_the_gate_lets_through() {
+        // Silence first, a song, a silence heard through, the song again,
+        // a silence too long to hear through, another song: the looks the
+        // mind was shown are those the gate lets through, look for look,
+        // and it began again where the gate says.
+        let tap = Tap::new();
+        let mut a = Analysis::new().mindful();
+        a.looks = Some(Vec::new());
+        if let Some(mind) = &mut a.mind {
+            mind.shown = Some(Vec::new());
+        }
+        feed(&tap, &mut a, 3.0, |_| 0.0);
+        feed(&tap, &mut a, 6.0, |t| song(t, 100.0, 220.0, 0.0));
+        feed(&tap, &mut a, 5.0, |_| 0.0);
+        feed(&tap, &mut a, 4.0, |t| song(t + 6.0, 100.0, 220.0, 0.0));
+        feed(&tap, &mut a, 21.0, |_| 0.0);
+        feed(&tap, &mut a, 6.0, |t| song(t, 141.0, 311.0, 1.0));
+        let looks = a.looks.take().expect("looks kept");
+        let mind = a.mind.as_mut().expect("a mind");
+        let (mut gate, mut shown, mut again) = (Gate::new(), Vec::new(), 0);
+        for look in &looks {
+            let (begins_again, through) = gate.pass(look);
+            again += begins_again as usize;
+            if through {
+                shown.push(*look);
+            }
+        }
+        assert_eq!((again, mind.begun_again), (1, 1));
+        let seen = mind.shown.take().expect("what it was shown");
+        assert!(
+            looks.len() - shown.len() >= 3 * 20,
+            "{} of {} shown",
+            shown.len(),
+            looks.len()
+        );
+        assert_eq!(shown.len(), seen.len());
+        assert!(
+            shown == seen,
+            "the mind was shown other looks than the gate lets through"
+        );
+    }
+
+    #[test]
+    fn a_break_is_no_other_song() {
+        // The drums fall silent and what is left plays three against the
+        // beat's four, which alone would be counted as another tempo: the
+        // grid keeps the beat the drums settled, and it is the same song.
+        let bpm = 124.0;
+        let tap = Tap::new();
+        let mut a = Analysis::new();
+        feed(&tap, &mut a, 16.0, |t| backbeat(t, bpm));
+        let (songs, bars) = (a.form.songs, a.grid.bars);
+        feed(&tap, &mut a, 60.0 / bpm * 16.0, |t| ticks(t, bpm, 0.75));
+        assert_eq!(a.grid.begun(), 0);
+        assert!(
+            (a.grid.tempo - bpm).abs() < bpm * 0.015,
+            "in the break, {}",
+            a.grid.tempo
+        );
+        feed(&tap, &mut a, 60.0 / bpm * 8.0, |t| backbeat(t, bpm));
+        assert_eq!(a.form.songs, songs);
+        assert!(
+            (a.grid.tempo - bpm).abs() < bpm * 0.015,
+            "after the break, {}",
+            a.grid.tempo
+        );
+        // (Six bars on, to the beat.)
+        assert!(
+            (a.grid.bars - bars - 6.0).abs() < 0.01,
+            "{} bars on",
+            a.grid.bars - bars
+        );
     }
 
     #[test]
@@ -3261,13 +5043,16 @@ pub(crate) mod tests {
                     beats: t * 2.0,
                     period: 0.5,
                     lock: 0.9,
+                    hold: 0.9,
                     meter: 4,
                     first: 0,
                 },
                 part: 5,
                 changes: 5.0,
                 age: (t - 5.0) as f32,
+                part_for: (t - 5.0) as f32,
                 next_in: AGE_CAP,
+                kind: None,
                 drops: 0.0,
                 drop_age: AGE_CAP,
                 drop_in: AGE_CAP,
@@ -3319,6 +5104,38 @@ pub(crate) mod tests {
         assert!(a.grid.lock < 0.1, "lock {}", a.grid.lock);
         // The clock runs on.
         assert!(a.grid.bars > beats);
+    }
+
+    #[test]
+    fn a_hitch_and_a_silence_tell_on_the_count_held() {
+        let tap = Tap::new();
+        let mut a = Analysis::new();
+        feed(&tap, &mut a, 12.0, |t| 0.6 * backbeat(t, 120.0));
+        assert!(a.grid.in_step(), "hold {}", a.grid.hold);
+        // A hitch that all of the music is caught up with after: held as
+        // firmly. And one that some of it went by unheard in: less so.
+        let held = a.grid.hold;
+        let mut at = 12 * 48_000;
+        let mut hitch = |a: &mut Analysis, long: usize| {
+            let missed: Vec<f32> = (at..at + long)
+                .map(|i| 0.6 * backbeat(i as f32 / 48_000.0, 120.0))
+                .collect();
+            at += long;
+            tap.push_interleaved(&missed, 1);
+            a.update(Some(&tap), 0.1);
+        };
+        hitch(&mut a, 24_000);
+        hitch(&mut a, 800);
+        assert_eq!(a.read_to, tap.written());
+        assert!(a.grid.hold > 0.95 * held, "{} after {held}", a.grid.hold);
+        hitch(&mut a, 96_000);
+        assert!(a.grid.hold < 0.95 * held, "{} after {held}", a.grid.hold);
+        // And a silence lets go of it.
+        for _ in 0..70 {
+            a.update(None, 1.0 / 60.0);
+        }
+        assert!(!a.grid.in_step(), "hold {}", a.grid.hold);
+        assert!(a.grid.hold < 0.01, "hold {}", a.grid.hold);
     }
 
     /// The demo track's chords, every two bars: Am9, Fmaj9, Cmaj7, Gadd9,
@@ -3421,6 +5238,49 @@ pub(crate) mod tests {
         assert!(a.stereo < 0.1, "stereo {}", a.stereo);
         let pan = a.tex[BINS * 5 + (x(440.0) * BINS as f32) as usize] as f32 / 255.0 * 2.0 - 1.0;
         assert!(pan.abs() < 0.05, "mono 440 Hz at {pan}");
+    }
+
+    /// The same at another rate, such as a headset's.
+    fn feed_rate(tap: &Tap, analysis: &mut Analysis, rate: u32, seconds: f32, f: impl Fn(f32) -> f32) {
+        tap.set_rate(rate);
+        let frame = rate as usize / 100;
+        for hop in 0..(seconds * 100.0) as usize {
+            let at = |i: usize| (hop * frame + i) as f32 / rate as f32;
+            let chunk: Vec<f32> = (0..frame).map(|i| f(at(i))).collect();
+            tap.push_interleaved(&chunk, 1);
+            analysis.update(Some(tap), 0.01);
+        }
+    }
+
+    /// A device that adds a trace of a constant offset to its silence comes
+    /// to rest all the same.
+    #[test]
+    fn an_offset_is_no_sound_at_any_rate() {
+        for rate in [8_000, 16_000, 24_000, 44_100, 48_000] {
+            let (tap, mut a) = (Tap::new(), Analysis::new());
+            feed_rate(&tap, &mut a, rate, 8.0, |_| 0.003);
+            assert!(a.idle > 0.9, "at {rate} Hz idle is {}", a.idle);
+        }
+    }
+
+    /// The level follows what sounds as soon at a headset's rates as it
+    /// does at others, or nearly.
+    #[test]
+    fn the_level_is_in_time_at_a_headsets_rates() {
+        for (rate, most) in [(8_000, 0.3), (16_000, 0.17), (48_000, 0.15)] {
+            let (tap, mut a) = (Tap::new(), Analysis::new());
+            let tone = |loud: f32| move |t: f32| loud * (TAU * 440.0 * t).sin();
+            feed_rate(&tap, &mut a, rate, 6.0, tone(0.02));
+            let before = a.level;
+            let mut levels = Vec::new();
+            for _ in 0..200 {
+                feed_rate(&tap, &mut a, rate, 0.01, tone(0.5));
+                levels.push(a.level);
+            }
+            let half = 0.5 * (before + levels[levels.len() - 1]);
+            let after = (levels.iter().position(|&l| l >= half).unwrap() + 1) as f32 * 0.01;
+            assert!(after <= most, "at {rate} Hz it is half way there after {after} s");
+        }
     }
 
     #[test]

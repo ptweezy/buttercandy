@@ -5,32 +5,64 @@
 
 pub mod ahead;
 pub mod analysis;
+pub mod arc;
 #[cfg(test)]
 pub mod band;
+#[cfg(test)]
+pub mod capture;
+#[cfg(test)]
+mod changes;
+#[cfg(test)]
+mod cues;
 pub mod demo;
 pub mod drums;
+pub mod ear;
+pub mod feel;
 mod fft;
 pub mod form;
 pub mod grid;
 pub mod harmony;
+pub mod hearing;
 mod id3;
 #[cfg(test)]
 pub mod judge;
+mod key;
+mod key_tables;
 #[cfg(test)]
 mod kit;
+pub mod level;
+pub mod looks;
+pub mod mind;
+pub mod net;
+pub mod parts;
+pub mod phrase;
 pub mod player;
+pub mod pull;
+mod pull_tables;
 #[cfg(test)]
 mod real;
 mod resample;
 pub mod ring;
+pub mod roles;
+#[cfg(test)]
+mod scores;
+pub mod sense;
 pub mod survey;
 #[cfg(test)]
+mod teach;
+#[cfg(test)]
 mod train;
+#[cfg(test)]
+mod trials;
+pub mod tune;
+pub mod who;
+pub mod whole;
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{ErrorKind, FromSample, Sample, SampleFormat, SizedSample, StreamConfig};
@@ -52,6 +84,9 @@ pub enum AudioEvent {
     Ended { id: u64 },
     /// Tags for a queued file, read in the background.
     Meta { id: u64, info: TrackInfo },
+    /// What was being captured has another device now, by this name: the
+    /// system plays through other speakers, say, or the one before is gone.
+    Moved(String),
     /// An audio device went away.
     DeviceLost(String),
 }
@@ -143,7 +178,9 @@ where
             }
         },
         move |err: cpal::Error| match err.kind() {
-            // cpal follows default-device changes by itself; these are not fatal.
+            // Not fatal: the stream goes on, on the new default device where
+            // that changed (macOS). Where it cannot, it is said to be invalid
+            // (Windows), and opened again (`poll`).
             ErrorKind::DeviceChanged | ErrorKind::Xrun | ErrorKind::RealtimeDenied => {
                 log::debug!("audio output: {err}")
             }
@@ -221,13 +258,20 @@ fn output_host() -> cpal::Host {
     cpal::default_host()
 }
 
+/// The host that knows what the system plays through.
+fn system_host() -> Option<cpal::Host> {
+    #[cfg(target_os = "linux")]
+    return cpal::host_from_id(cpal::HostId::PulseAudio).ok();
+    #[cfg(not(target_os = "linux"))]
+    Some(cpal::default_host())
+}
+
 /// The monitor source of the default output: whatever the system is playing.
 /// `None` if there is no PulseAudio-compatible sound server to ask.
 #[cfg(target_os = "linux")]
 fn output_monitor() -> Option<cpal::Device> {
-    let host = cpal::host_from_id(cpal::HostId::PulseAudio).ok()?;
-    let output = host.default_output_device()?.id().ok()?;
-    let monitor = format!("{}.monitor", output.id());
+    let host = system_host()?;
+    let monitor = output_id(&host)? + MONITOR;
     host.input_devices()
         .ok()?
         .find(|d| d.id().is_ok_and(|id| id.id() == monitor))
@@ -236,6 +280,104 @@ fn output_monitor() -> Option<cpal::Device> {
 #[cfg(not(target_os = "linux"))]
 fn output_monitor() -> Option<cpal::Device> {
     None
+}
+
+/// What a sound server adds to an output's name for its monitor's.
+const MONITOR: &str = ".monitor";
+
+/// What tells the device the system plays through now from any other.
+fn output_id(host: &cpal::Host) -> Option<String> {
+    Some(host.default_output_device()?.id().ok()?.id().to_string())
+}
+
+/// Looks out, while the system's sound is captured, for it to be played
+/// through another device.
+///
+/// A capture belongs to the device it was opened on. Once headphones are
+/// plugged in the system plays through those, and all there is to capture of
+/// the speakers is their silence. Windows says that such a capture is over;
+/// macOS and Linux say nothing. So the output device is asked for now and
+/// then, on a thread of its own, as a sound server may take longer to answer
+/// than a frame of the picture lasts.
+///
+/// (A microphone is not looked out for. It goes on hearing the room when
+/// another becomes the default, and to open that of a Bluetooth headset
+/// would spoil what its wearer listens to.)
+struct Lookout {
+    moved: Arc<AtomicBool>,
+    /// Dropped with the lookout, which ends its thread.
+    _stop: Sender<()>,
+}
+
+impl Lookout {
+    const EVERY: Duration = Duration::from_secs(1);
+
+    /// For a capture of what is played through `output` (its `output_id`).
+    fn new(output: String) -> Option<Self> {
+        let moved = Arc::new(AtomicBool::new(false));
+        let (stop, stopped) = mpsc::channel();
+        let told = moved.clone();
+        std::thread::Builder::new()
+            .name("device-lookout".into())
+            .spawn(move || {
+                let mut host = None;
+                while matches!(stopped.recv_timeout(Self::EVERY), Err(RecvTimeoutError::Timeout)) {
+                    // (A host that has no answer may have lost its sound
+                    // server, so it is asked for anew.)
+                    let now = host.as_ref().and_then(output_id);
+                    if now.is_none() {
+                        host = system_host();
+                    } else if now.as_ref() != Some(&output) {
+                        told.store(true, Ordering::Relaxed);
+                        return;
+                    }
+                }
+            })
+            .ok()?;
+        Some(Self { moved, _stop: stop })
+    }
+
+    fn moved(&self) -> bool {
+        self.moved.load(Ordering::Relaxed)
+    }
+}
+
+/// When a capture that was lost is begun again: at once, and then now and
+/// then, for as long as a device may take to come back (a headset that
+/// changes its mode, a sound server that begins again), until it has been
+/// tried too often.
+#[derive(Default)]
+struct Again {
+    /// How often it has been tried, since one last stayed.
+    tries: u32,
+    next: Option<Instant>,
+}
+
+impl Again {
+    const TRIES: u32 = 8;
+    const APART: Duration = Duration::from_millis(750);
+    /// How long a capture runs before it is taken to stay.
+    const STAYS: Duration = Duration::from_secs(5);
+
+    /// A capture that had run for `ran` was lost. False where it is given up.
+    fn lost(&mut self, now: Instant, ran: Duration) -> bool {
+        if ran >= Self::STAYS {
+            self.tries = 0;
+        }
+        self.next =
+            (self.tries < Self::TRIES).then(|| now + if self.tries == 0 { Duration::ZERO } else { Self::APART });
+        self.next.is_some()
+    }
+
+    /// Whether it is to be begun again now.
+    fn due(&mut self, now: Instant) -> bool {
+        let due = self.next.is_some_and(|next| now >= next);
+        if due {
+            self.next = None;
+            self.tries += 1;
+        }
+        due
+    }
 }
 
 fn device_name(device: &cpal::Device) -> String {
@@ -253,6 +395,12 @@ pub struct Engine {
     out_rate: u32,
     in_stream: Option<cpal::Stream>,
     in_failed: Arc<AtomicBool>,
+    /// When the capture began, and whether it is of the device asked for
+    /// (`start_capture`).
+    in_since: Instant,
+    in_as_asked: bool,
+    lookout: Option<Lookout>,
+    again: Again,
     commands: Sender<Cmd>,
     events_tx: Sender<AudioEvent>,
     events_rx: Receiver<AudioEvent>,
@@ -285,6 +433,10 @@ impl Engine {
             out_rate: 48_000,
             in_stream: None,
             in_failed: Arc::new(AtomicBool::new(false)),
+            in_since: Instant::now(),
+            in_as_asked: true,
+            lookout: None,
+            again: Again::default(),
             commands,
             events_tx,
             events_rx,
@@ -315,7 +467,8 @@ impl Engine {
 
     fn stop_capture(&mut self) {
         self.in_stream = None;
-        self.in_failed.store(false, Ordering::Relaxed);
+        self.lookout = None;
+        self.again = Again::default();
     }
 
     /// Start decoding and playing a file.
@@ -358,6 +511,14 @@ impl Engine {
     /// provide a monitor source, `loopback` falls back to the default input,
     /// which the user then has to route by hand.
     pub fn start_capture(&mut self, loopback: bool) -> Result<(String, bool), String> {
+        let started = self.capture(loopback, true)?;
+        self.again = Again::default();
+        Ok(started)
+    }
+
+    /// The same, for a capture that is begun again too, which may be told
+    /// not to fall back to the microphone (`or_input`).
+    fn capture(&mut self, loopback: bool, or_input: bool) -> Result<(String, bool), String> {
         // On a Mac without process taps, the functions cpal would call are
         // missing. Weak linking (build.rs) lets the program start there, but
         // calling one would crash it.
@@ -381,6 +542,7 @@ impl Engine {
         } else {
             let device = match monitor {
                 Some(device) => device,
+                None if loopback && !or_input => return Err("No audio output device to capture".into()),
                 None => host.default_input_device().ok_or("No audio input device found")?,
             };
             let config = device.default_input_config().map_err(|e| e.to_string())?;
@@ -395,18 +557,24 @@ impl Engine {
         if cfg!(target_os = "linux") && monitor_used {
             config.buffer_size = cpal::BufferSize::Fixed((rate / 100).max(64));
         }
-        self.in_failed.store(false, Ordering::Relaxed);
-        let stream = for_format!(
-            format,
-            input_stream(&device, config, self.tap.clone(), self.in_failed.clone())
-        )
-        .map_err(|e| format!("Could not start capture: {e}"))?;
+        // (A flag of its own: the stream before may still have its end to
+        // tell.)
+        let failed = Arc::new(AtomicBool::new(false));
+        let stream = for_format!(format, input_stream(&device, config, self.tap.clone(), failed.clone()))
+            .map_err(|e| format!("Could not start capture: {e}"))?;
         stream.play().map_err(|e| e.to_string())?;
 
         self.shared.mode.store(MODE_SILENT, Ordering::Relaxed);
         let _ = self.commands.send(Cmd::Stop);
         self.tap.set_rate(rate);
         self.in_stream = Some(stream);
+        self.in_failed = failed;
+        self.in_since = Instant::now();
+        self.in_as_asked = as_asked;
+        self.lookout = match device.id() {
+            Ok(id) if loopback && as_asked => Lookout::new(id.id().trim_end_matches(MONITOR).to_string()),
+            _ => None,
+        };
         self.source = if loopback { Source::System } else { Source::Mic };
         let name = device_name(&device);
         log::info!("capturing {name} @ {rate} Hz");
@@ -515,18 +683,88 @@ impl Engine {
         }
         if self.shared.failed.swap(false, Ordering::Relaxed) {
             // Reopen on whatever the default device is now.
+            let (rate, position) = (self.out_rate, self.position());
             self.out_stream = None;
-            if matches!(self.source, Source::Player | Source::Demo)
-                && let Err(e) = self.ensure_output()
-            {
-                self.stop();
-                events.push(AudioEvent::DeviceLost(e));
+            if matches!(self.source, Source::Player | Source::Demo) {
+                if let Err(e) = self.ensure_output() {
+                    self.stop();
+                    events.push(AudioEvent::DeviceLost(e));
+                } else if self.out_rate != rate {
+                    // What is queued, and the clock, count frames of the rate
+                    // before: go on from the same place in the file, or begin
+                    // the demo again.
+                    self.tap.set_rate(self.out_rate);
+                    let _ = self.commands.send(match self.source {
+                        Source::Demo => Cmd::Demo,
+                        _ => Cmd::Seek(position),
+                    });
+                }
             }
         }
-        if self.in_failed.swap(false, Ordering::Relaxed) && self.in_stream.is_some() {
-            self.stop();
-            events.push(AudioEvent::DeviceLost("The capture device went away".into()));
-        }
+        events.extend(self.follow_device(Instant::now()));
         events
+    }
+
+    /// Go on capturing where the default device is another one now, or the
+    /// one that was captured went away.
+    fn follow_device(&mut self, now: Instant) -> Option<AudioEvent> {
+        const GONE: &str = "The capture device went away";
+        let moved = self.lookout.as_ref().is_some_and(Lookout::moved);
+        if self.in_stream.is_some() && (moved || self.in_failed.load(Ordering::Relaxed)) {
+            (self.in_stream, self.lookout) = (None, None);
+            if !self.again.lost(now, now.duration_since(self.in_since)) {
+                self.stop();
+                return Some(AudioEvent::DeviceLost(GONE.into()));
+            }
+        }
+        if !self.again.due(now) {
+            return None;
+        }
+        // (Not the microphone in place of the system's sound, unless that is
+        // what it had been: nobody asked for it.)
+        match self.capture(self.source == Source::System, !self.in_as_asked) {
+            Ok((name, _)) => Some(AudioEvent::Moved(name)),
+            Err(e) => {
+                log::debug!("not captured again yet: {e}");
+                if self.again.lost(now, Duration::ZERO) {
+                    return None;
+                }
+                self.stop();
+                Some(AudioEvent::DeviceLost(GONE.into()))
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A capture that is lost is begun again at once, and one that is lost
+    /// each time, or finds no device, every so often for some seconds. Then
+    /// it is given up.
+    #[test]
+    fn a_lost_capture_is_begun_again_for_a_while() {
+        let minute = Duration::from_secs(60);
+        let mut now = Instant::now();
+        let mut again = Again::default();
+        assert!(!again.due(now), "nothing was lost yet");
+        for _ in 0..20 {
+            // Headphones plugged in, and out again.
+            now += minute;
+            assert!(again.lost(now, minute));
+            assert!(again.due(now), "at once");
+            assert!(!again.due(now), "once");
+        }
+        let (from, mut tries) = (now, 1);
+        while again.lost(now, Duration::ZERO) {
+            assert!(!again.due(now));
+            now += Again::APART;
+            assert!(again.due(now));
+            tries += 1;
+        }
+        assert_eq!(tries, Again::TRIES);
+        assert!((4.0..8.0).contains(&(now - from).as_secs_f32()));
+        assert!(!again.due(now + minute));
     }
 }

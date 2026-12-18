@@ -27,7 +27,11 @@ pub struct Tap {
 }
 
 impl Tap {
-    const LEN: usize = 1 << 16;
+    /// (Over a second of sound at any rate up to 192 kHz.)
+    const LEN: usize = 1 << 18;
+    /// How many of the newest frames may be read: not quite all, as the
+    /// oldest are written over while they are.
+    pub const HOLDS: u64 = (Self::LEN - Self::LEN / 16) as u64;
 
     pub fn new() -> Self {
         Self {
@@ -49,14 +53,21 @@ impl Tap {
 
     /// Push interleaved frames, as mid and side (the first two channels are
     /// left and right). Single writer at a time.
+    ///
+    /// A sample that is no number, as a broken file or another program may
+    /// hold, is taken for silence, and one far past full scale (1) is cut
+    /// off: the levels that the ear keeps would not come down from either
+    /// again, and it would be deaf from there on.
     pub fn push_interleaved(&self, data: &[f32], channels: usize) {
+        let sane = |x: f32| if x.is_finite() { x.clamp(-8.0, 8.0) } else { 0.0 };
         let channels = channels.max(1);
         let mut w = self.written.load(Ordering::Relaxed);
         for frame in data.chunks_exact(channels) {
             let (mid, side) = if channels == 1 {
-                (frame[0], 0.0)
+                (sane(frame[0]), 0.0)
             } else {
-                ((frame[0] + frame[1]) * 0.5, (frame[0] - frame[1]) * 0.5)
+                let (left, right) = (sane(frame[0]), sane(frame[1]));
+                ((left + right) * 0.5, (left - right) * 0.5)
             };
             let at = w as usize & self.mask;
             self.buf[at].store(mid.to_bits(), Ordering::Relaxed);
@@ -168,10 +179,25 @@ mod tests {
         assert_eq!(ring.len(), 0);
     }
 
+    /// Nothing that is no number gets in, nor anything so loud that the ear
+    /// would be deaf after it.
+    #[test]
+    fn what_is_no_sound_is_kept_out() {
+        let tap = Tap::new();
+        let bad = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 1e30, -1e30, 0.5];
+        tap.push_interleaved(&bad, 1);
+        tap.push_interleaved(&[f32::NAN, 1.0, 0.25, f32::INFINITY], 2);
+        let mut kept = Vec::new();
+        tap.each(0, tap.written(), |mid, side| kept.push((mid, side)));
+        let mids: Vec<f32> = kept.iter().map(|k| k.0).collect();
+        assert_eq!(mids, [0.0, 0.0, 0.0, 8.0, -8.0, 0.5, 0.5, 0.125]);
+        assert_eq!((kept[6].1, kept[7].1), (-0.5, 0.125));
+    }
+
     #[test]
     fn tap_returns_newest_window() {
         let tap = Tap::new();
-        let data: Vec<f32> = (0..100).map(|i| i as f32).collect();
+        let data: Vec<f32> = (0..100).map(|i| i as f32 / 64.0).collect();
         tap.push_interleaved(&data, 1);
         let newest = |tap: &Tap| {
             let (mut mids, mut sides) = (Vec::new(), Vec::new());
@@ -182,9 +208,10 @@ mod tests {
             (mids, sides)
         };
         assert_eq!(tap.written(), 100);
-        assert_eq!(newest(&tap).0, [96.0, 97.0, 98.0, 99.0]);
+        assert_eq!(newest(&tap).0, [96.0, 97.0, 98.0, 99.0].map(|i| i / 64.0));
         tap.push_interleaved(&[1.0, 3.0, 5.0, 7.0], 2);
         // Mono frames have no side; stereo ones half their difference.
-        assert_eq!(newest(&tap), (vec![98.0, 99.0, 2.0, 6.0], vec![0.0, 0.0, -1.0, -1.0]));
+        let mids = vec![98.0 / 64.0, 99.0 / 64.0, 2.0, 6.0];
+        assert_eq!(newest(&tap), (mids, vec![0.0, 0.0, -1.0, -1.0]));
     }
 }

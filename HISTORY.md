@@ -12,6 +12,25 @@
 - Older MP3s whose tags are at the end of the file now show their title, artist and album.
 - Music a Mac has copied or zipped no longer lists every song twice.
 - Playing a music file no longer crashes buttercandy when the song moves on to another part.
+- Press `E` to see what buttercandy hears: the song and its part, the bar of the phrase, the tempo and the beat, the key and the chord, how far from home the harmony is, and who is singing or playing.
+- The beat is followed better in real music, fast music such as drum and bass at its real tempo, and it is found sooner when a song begins, and again after a pause or a change of song.
+- The first beat of each bar is found right more often, and sooner when a song begins.
+- Bars keep their place when the tempo doubles or halves.
+- A music file's beats, bars and parts are worked out from the whole song.
+- The chord shown is right far more often, and changes less often.
+- The key shown is right more often, starts over with each new song, and changes by mistake far less often.
+- Changes from one part of a song to the next are found far more often, and a part that comes back is known again.
+- The kind of part playing (a verse, a chorus...) is named right more often.
+- In music from system audio or a microphone, a new song is noticed far more often, even when one runs straight into the next, and a pause is no longer taken for one.
+- Music from system audio or a microphone is no longer missed when the computer is briefly busy.
+- When you plug in headphones or switch speakers, buttercandy keeps listening to system audio.
+- A music file stays in step with the visuals when the sound moves to a device with another sample rate.
+- The visuals no longer speed up and then freeze when buttercandy runs for a day or more.
+- A glitch in the sound no longer leaves the visuals without drums and beat until buttercandy is restarted.
+- Snares and hi-hats are heard far better in real music, even under a whole band.
+- Drums are heard far better through a microphone, the snares and hi-hats above all.
+- Music heard through a Bluetooth headset's microphone is followed far better, and no longer late.
+- Pictures taken from the command line (`--shot`) can hear the music as if from system audio, a microphone or a file (`--hear`), and write down what was heard (`--trace`).
 
 ## 1.0.4
 
