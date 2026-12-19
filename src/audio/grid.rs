@@ -1610,7 +1610,6 @@ impl Grid {
     /// held firmly (`IN_STEP`) until it is hardly held at all
     /// (`OUT_OF_STEP`). For what counts beats or bars through a song, and
     /// would begin again where the count was lost.
-    #[cfg_attr(not(test), allow(dead_code))] // (only the tests, so far)
     pub fn in_step(&self) -> bool {
         self.stepping
     }
@@ -1618,7 +1617,6 @@ impl Grid {
     /// How many times the bars have moved: which beat of the music begins
     /// one, or how many beats they have. (`first()` is told of the count
     /// shown, so it changes where that is only renumbered too.)
-    #[cfg_attr(not(test), allow(dead_code))] // (only the tests, so far)
     pub fn bars_moved(&self) -> u32 {
         self.moves
     }
@@ -1627,7 +1625,6 @@ impl Grid {
     /// or enough beats have been told apart. Until then the beat that
     /// begins one is whichever looks most like it so far, and may be
     /// another at the next beat.
-    #[cfg_attr(not(test), allow(dead_code))] // (only the tests, so far)
     pub fn bars_known(&self) -> bool {
         if self.known.is_some() {
             true
@@ -1884,7 +1881,6 @@ impl Grid {
     /// sounded for `LET_GO` seconds, and whatever sounds next will be told
     /// of as a song beginning. For those that plan ahead of the music, and
     /// would not have what they planned land on a song's first sound.
-    #[cfg_attr(not(test), allow(dead_code))] // (only the tests, so far)
     pub fn expects(&self) -> bool {
         self.quiet >= LET_GO && !self.same
     }

@@ -506,12 +506,12 @@ hit the score holds when the song is played here (`src/audio/ahead.rs`), and
 otherwise one it foresees from the patterns of the drums it learns with
 `src/gfx/conductor.rs`. It picks each blow from a library of moves
 (`src/gfx/kata.rs`) and poses two jointed figures (`src/gfx/figure.rs`) so
-that the limb a blow is struck with arrives on the hit.
-
-A driver can act on a song's beginning, though none does yet. When another
-song begins, the count of songs goes up (`analysis.form.songs`), and before
-it `Grid::expects` says that one is awaited (a file has been loaded, or
-nothing has sounded for a second).
+that the limb a blow is struck with arrives on the hit. It is also the first
+to act on a song's beginning: when the count of songs goes up
+(`analysis.form.songs`) the two stop and bow to each other before they fight
+on. And since it plans ahead of the music, it asks whether a song is awaited
+(`Grid::expects`: a file has been loaded, or nothing has sounded for a
+second), and throws nothing for what will be a song's first sounds.
 
 A preset can also keep hidden state (`stateful` in the preset table). Instead
 of `scene` it defines `state`, four numbers a pixel that are kept from frame

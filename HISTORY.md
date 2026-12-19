@@ -12,6 +12,7 @@
 - Older MP3s whose tags are at the end of the file now show their title, artist and album.
 - Music a Mac has copied or zipped no longer lists every song twice.
 - Playing a music file no longer crashes buttercandy when the song moves on to another part.
+- In Marcus's Duel, the fighters bow to each other when a new song begins.
 - Press `E` to see what buttercandy hears: the song and its part, the bar of the phrase, the tempo and the beat, the key and the chord, how far from home the harmony is, and who is singing or playing.
 - The beat is followed better in real music, fast music such as drum and bass at its real tempo, and it is found sooner when a song begins, and again after a pause or a change of song.
 - The first beat of each bar is found right more often, and sooner when a song begins.
