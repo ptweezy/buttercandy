@@ -19,7 +19,7 @@ use crate::settings::Settings;
 use crate::stage::Stage;
 use crate::support::Support;
 use crate::ui::Input;
-use crate::ui::view::{Model, Popover, TrackRow, UpdateCheck};
+use crate::ui::view::{Loudness, Model, Popover, TrackRow, UpdateCheck};
 
 const RATE: u32 = 48_000;
 
@@ -274,6 +274,14 @@ fn take(
                 version_note: &version_note,
                 update_check: UpdateCheck::Ready,
                 support: if o.oldest { Support::oldest() } else { Support::detect() },
+                // The system's volume is not asked for a picture: it stands
+                // where the saved one does.
+                volume: Loudness {
+                    level: settings.volume,
+                    muted: settings.muted,
+                    system: matches!(source, Source::System | Source::Mic),
+                    locked: None,
+                },
             };
             stage.view.build(&mut stage.ui, &model);
         }

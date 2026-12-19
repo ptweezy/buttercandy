@@ -26,6 +26,7 @@ pub mod ring;
 pub mod survey;
 #[cfg(test)]
 mod train;
+pub mod volume;
 
 use std::path::PathBuf;
 use std::sync::Arc;
