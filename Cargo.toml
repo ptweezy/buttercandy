@@ -48,18 +48,33 @@ ureq = { version = "3.5", default-features = false, features = ["rustls", "platf
 # (the file dialogs use it, among others); this adds one feature of it.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_System_Registry"] }
+# The playback device's volume, which is the system's: COM interfaces, which
+# windows-sys leaves out (src/audio/volume/wasapi.rs). cpal builds on this
+# crate already.
+windows = { version = "0.62", features = [
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+] }
 
 # Asks which macOS this is (`available!`), for the features that need a
 # newer one than buttercandy itself does: src/support.rs. wgpu, winit and
 # cpal already build on it.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
+# Core Audio, asked for the output device's volume, which is the system's:
+# src/audio/volume/coreaudio.rs. cpal builds on it already.
+objc2-core-audio = { version = "0.3", default-features = false, features = ["std", "AudioHardware"] }
 
 # On Linux it is the sound server (PulseAudio, or PipeWire speaking its
 # protocol) that knows about monitor sources, which is how system audio is
 # captured there. This client is pure Rust: nothing extra to install.
 [target.'cfg(target_os = "linux")'.dependencies]
 cpal = { version = "0.18", features = ["pulseaudio"] }
+# The same server sets the volume of its default output, which is the
+# system's: src/audio/volume/pulse.rs. cpal builds on this client already.
+pulseaudio = "0.3"
 
 # Keep our own code quick to rebuild, but never run the decoders, DSP or text
 # shaping unoptimized: a debug build should still hold 60 fps.

@@ -206,7 +206,7 @@ shortcuts:
 | `K` | Show the key: which voice is which color, and what is playing |
 | `I` | About the preset on screen: what it is, and where the idea came from |
 | `C` | Auto-cycle presets |
-| `↑` `↓` | Volume |
+| `↑` `↓` | Volume (the system's, while listening) |
 | `N` `B` | Next / previous track |
 | `O` | Open music files |
 | `A` | Capture system audio |
@@ -218,6 +218,11 @@ shortcuts:
 | `S` | Save a screenshot (to `Pictures/buttercandy`) |
 | `?` | Shortcut reference |
 | `Esc` | Close a panel / leave fullscreen |
+
+The volume slider, the mute button and `↑` `↓` set how loud buttercandy plays
+a file or the demo. While it listens to system audio or the microphone it
+plays nothing itself, so they show and set the system's volume instead, the
+same one the system's own slider and the keyboard's volume keys move.
 
 Settings (preset, palette, volume, sensitivity, reactivity, glow, auto-cycle,
 graphics quality, target frame rate, updates) are saved to the platform config
@@ -317,7 +322,7 @@ Retina copy), laid out by [packaging/macos/dmg.json](packaging/macos/dmg.json).
 
 | Path | What lives there |
 | --- | --- |
-| `src/audio/` | The engine (`mod.rs`), decoder thread and seeking (`player.rs`, with `id3.rs` for the ID3 tags symphonia will not read), polyphase resampler, FFT, analysis (`analysis.rs`, with the drum net in `drums.rs`, the beat and the bars in `grid.rs` and the song's form in `form.rs`), the scorer that hears files and the demo ahead (`ahead.rs`), the survey that hears a whole file as it is loaded (`survey.rs`), demo synth and the lock-free buffers. Also what the analyzer is measured with: a test band (`band.rs`) and its judge (`judge.rs`), the made-up kits the drum net is taught on (`kit.rs`, `train.rs`) and the scoring against marked recordings (`real.rs`). |
+| `src/audio/` | The engine (`mod.rs`), decoder thread and seeking (`player.rs`, with `id3.rs` for the ID3 tags symphonia will not read), polyphase resampler, FFT, analysis (`analysis.rs`, with the drum net in `drums.rs`, the beat and the bars in `grid.rs` and the song's form in `form.rs`), the scorer that hears files and the demo ahead (`ahead.rs`), the survey that hears a whole file as it is loaded (`survey.rs`), demo synth, the lock-free buffers and the system's own volume (`volume/`, one file per system). Also what the analyzer is measured with: a test band (`band.rs`) and its judge (`judge.rs`), the made-up kits the drum net is taught on (`kit.rs`, `train.rs`) and the scoring against marked recordings (`real.rs`). |
 | `src/gfx/` | wgpu setup, the visualizer pipeline (`renderer.rs`), the preset table and each preset's story (`about.rs`), preset drivers and all WGSL (`shaders/`). |
 | `src/ui/` | The UI toolkit (`mod.rs`), text shaping and glyph atlas, icon and logo rasterizers, its renderer, and the interface itself (`view.rs`). |
 | `src/stage.rs` | Analysis + visualizer + interface, shared by the app and headless mode. |

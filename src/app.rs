@@ -14,6 +14,7 @@ use winit::window::{CursorIcon, Fullscreen, Theme, Window, WindowId};
 
 use crate::Opts;
 use crate::audio::analysis::BINS;
+use crate::audio::volume::SystemVolume;
 use crate::audio::{AudioEvent, Engine, Source};
 use crate::gfx::presets::{self, GENRES, PRESETS};
 use crate::gfx::{Gpu, pick_surface_format};
@@ -24,7 +25,7 @@ use crate::stage::Stage;
 use crate::support::Support;
 use crate::ui::Input;
 use crate::ui::logo;
-use crate::ui::view::{Action, Model, Popover, TrackRow, UpdateCheck};
+use crate::ui::view::{Action, Loudness, Model, Popover, TrackRow, UpdateCheck};
 use crate::update;
 
 pub enum UserEvent {
@@ -92,6 +93,9 @@ struct Running {
     update_check: UpdateCheck,
     /// What this system can do; the interface dims what it cannot.
     support: Support,
+    /// The system's own volume, which the volume controls show and set
+    /// while buttercandy listens and plays nothing itself.
+    system_volume: SystemVolume,
 }
 
 struct App {
@@ -292,6 +296,7 @@ impl Running {
             version_note: format!("Version {}", env!("CARGO_PKG_VERSION")),
             update_check: UpdateCheck::Ready,
             support: Support::detect(),
+            system_volume: SystemVolume::new(),
         };
         if opts.fullscreen {
             r.window.set_fullscreen(Some(Fullscreen::Borderless(None)));
@@ -497,11 +502,63 @@ impl Running {
         }
     }
 
+    /// Whether buttercandy is listening and not playing. Its own volume
+    /// then has nothing to act on, and the volume controls are the system's.
+    fn listening(&self) -> bool {
+        matches!(self.engine.source, Source::System | Source::Mic)
+    }
+
+    /// What the volume slider and the mute button show.
+    fn loudness(&self) -> Loudness {
+        if !self.listening() {
+            return Loudness {
+                level: self.settings.volume,
+                muted: self.settings.muted,
+                system: false,
+                locked: None,
+            };
+        }
+        match self.system_volume.level() {
+            Ok(level) => Loudness {
+                level: level.volume,
+                muted: level.muted,
+                system: true,
+                locked: None,
+            },
+            Err(why) => Loudness {
+                level: 0.0,
+                muted: false,
+                system: true,
+                locked: Some(why),
+            },
+        }
+    }
+
+    /// Move the volume slider: the system's volume while listening,
+    /// buttercandy's own otherwise.
     fn set_volume(&mut self, v: f32) {
-        self.settings.volume = v.clamp(0.0, 1.0);
+        let v = v.clamp(0.0, 1.0);
+        if self.listening() {
+            self.system_volume.set_volume(v);
+            return;
+        }
+        self.settings.volume = v;
         self.settings.muted = false;
         self.engine.set_volume(self.settings.volume);
         self.touch_settings();
+    }
+
+    /// Turn the volume up or down a step from the keyboard, and say where
+    /// it stands, or why it cannot be moved.
+    fn nudge_volume(&mut self, delta: f32) {
+        let loudness = self.loudness();
+        if let Some(why) = loudness.locked {
+            return self.toast(why);
+        }
+        self.set_volume(loudness.level + delta);
+        let now = self.loudness();
+        let what = if now.system { "System volume" } else { "Volume" };
+        self.toast(format!("{what} {:.0}%", now.level * 100.0));
     }
 
     fn toggle_fullscreen(&mut self) {
@@ -561,6 +618,8 @@ impl Running {
                 match self.engine.start_capture(loopback) {
                     Ok((name, as_asked)) => {
                         self.current = None;
+                        // From here the volume controls are the system's.
+                        self.system_volume.watch(true);
                         if as_asked {
                             self.toast(format!("Listening to {name}"));
                         } else {
@@ -606,6 +665,7 @@ impl Running {
                 }
             }
             Action::SetVolume(v) => self.set_volume(v),
+            Action::ToggleMute if self.listening() => self.system_volume.toggle_mute(),
             Action::ToggleMute => {
                 self.settings.muted = !self.settings.muted;
                 self.engine
@@ -809,8 +869,7 @@ impl Running {
                 } else {
                     -0.05
                 };
-                self.set_volume(self.settings.volume + delta);
-                self.toast(format!("Volume {:.0}%", self.settings.volume * 100.0));
+                self.nudge_volume(delta);
             }
             Key::Named(NamedKey::F11) if !repeat => self.toggle_fullscreen(),
             Key::Character(c) if !repeat => match c.to_lowercase().as_str() {
@@ -987,6 +1046,11 @@ impl Running {
             }
         }
 
+        // The system's volume is followed while buttercandy listens, and
+        // left alone otherwise.
+        self.system_volume.watch(self.listening());
+        let volume = self.loudness();
+
         let size = (self.config.width, self.config.height);
         let scale = self.window.scale_factor() as f32;
         self.stage.ui.begin(size, scale, dt, self.input);
@@ -1032,6 +1096,7 @@ impl Running {
             version_note: &self.version_note,
             update_check: self.update_check,
             support: self.support,
+            volume,
         };
         let actions = self.stage.view.build(&mut self.stage.ui, &model);
         // One-shot input has been consumed.

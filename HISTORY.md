@@ -12,6 +12,7 @@
 - Older MP3s whose tags are at the end of the file now show their title, artist and album.
 - Music a Mac has copied or zipped no longer lists every song twice.
 - Playing a music file no longer crashes buttercandy when the song moves on to another part.
+- While buttercandy listens to system audio or the microphone, the volume slider, the mute button and `↑` `↓` now set the system's volume. Before, they did nothing there.
 
 ## 1.0.4
 

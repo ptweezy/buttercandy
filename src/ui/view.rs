@@ -54,6 +54,23 @@ pub struct Model<'a> {
     /// What this system can do. What it cannot is drawn dimmed, with what
     /// it needs.
     pub support: Support,
+    /// What the volume slider and the mute button show.
+    pub volume: Loudness,
+}
+
+/// The volume the dock shows and sets. It is buttercandy's own for what it
+/// plays itself. While it listens it plays nothing, and the volume is the
+/// system's.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Loudness {
+    /// 0..1, where the slider stands when not muted.
+    pub level: f32,
+    pub muted: bool,
+    /// It is the system's volume, not buttercandy's own.
+    pub system: bool,
+    /// Why it cannot be changed, where it cannot: drawn dimmed, with this
+    /// as the tip.
+    pub locked: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -400,6 +417,23 @@ impl Cx<'_> {
         let knob = Rect::new(r.x + r.w * v - k * 0.5, r.cy() - k * 0.5, k, k);
         self.ui.glass(knob, k, bead().glow(h));
         out
+    }
+
+    /// A slider that cannot be moved: its track alone, dimmed.
+    fn locked_slider(&mut self, r: Rect) {
+        self.ui
+            .rect(Rect::new(r.x, r.cy() - 2.0, r.w, 4.0), 2.0, white(0.16 * 0.32));
+    }
+
+    /// Show `tip` once the pointer has rested on `r`, which belongs to a
+    /// widget with no tip of its own (the one drawn under `key`) or to
+    /// none. Nothing shows while something is being dragged.
+    fn resting_tip(&mut self, key: &str, r: Rect, tip: &str) {
+        let hit = Hit {
+            hover: self.ui.active.is_none() && self.ui.hovered(r),
+            ..Hit::default()
+        };
+        self.tip(id(key, 1), &hit, r, tip, r.cy() < 120.0);
     }
 
     /// A row of mutually exclusive choices. Returns the index clicked.
@@ -1316,21 +1350,53 @@ impl View {
         }
         x -= 17.0 + 12.0;
         let compact = dock.w < 900.0;
+        // While buttercandy listens, these two are the system's volume and
+        // say so. Where the system's cannot be set they are dimmed, and say
+        // why instead.
+        let volume = m.volume;
         if !compact {
             let vol = Rect::new(x - 84.0, cy - 9.0, 84.0, 18.0);
-            let shown = if m.settings.muted { 0.0 } else { m.settings.volume };
-            if let Some(v) = cx.slider("volume", vol, shown) {
-                cx.out.push(Action::SetVolume(v));
-            }
+            let shown = if volume.muted { 0.0 } else { volume.level };
+            let tip = match volume.locked {
+                Some(why) => {
+                    cx.locked_slider(vol);
+                    why
+                }
+                None => {
+                    if let Some(v) = cx.slider("volume", vol, shown) {
+                        cx.out.push(Action::SetVolume(v));
+                    }
+                    if volume.system {
+                        "System volume (↑ ↓)"
+                    } else {
+                        "Volume (↑ ↓)"
+                    }
+                }
+            };
+            cx.resting_tip("volume", vol, tip);
             x -= 84.0 + 10.0;
         }
         x -= 17.0;
-        let vol_icon = if m.settings.muted || m.settings.volume <= 0.001 {
+        let vol_icon = if volume.muted || volume.level <= 0.001 {
             Icon::Mute
         } else {
             Icon::Volume
         };
-        if cx.icon_button("mute", x, cy, 34.0, vol_icon, "Mute", Style::Bare, true) {
+        let mute_tip = match volume.locked {
+            Some(why) => why,
+            None if volume.system => "Mute the system",
+            None => "Mute",
+        };
+        if cx.icon_button(
+            "mute",
+            x,
+            cy,
+            34.0,
+            vol_icon,
+            mute_tip,
+            Style::Bare,
+            volume.locked.is_none(),
+        ) {
             cx.out.push(Action::ToggleMute);
         }
         x -= 17.0 + 9.0;
