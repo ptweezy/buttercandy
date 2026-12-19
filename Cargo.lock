@@ -285,7 +285,9 @@ dependencies = [
  "log",
  "naga",
  "objc2 0.6.5",
+ "objc2-core-audio",
  "pollster",
+ "pulseaudio",
  "rfd",
  "serde",
  "serde_json",
@@ -295,6 +297,7 @@ dependencies = [
  "tar",
  "ureq",
  "wgpu",
+ "windows",
  "windows-sys 0.61.2",
  "winit",
 ]

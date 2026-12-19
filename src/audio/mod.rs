@@ -55,6 +55,7 @@ mod train;
 #[cfg(test)]
 mod trials;
 pub mod tune;
+pub mod volume;
 pub mod who;
 pub mod whole;
 
