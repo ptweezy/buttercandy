@@ -827,6 +827,11 @@ mod tests {
     const RATE_IN: u32 = 44_100;
     const RATE_OUT: u32 = 48_000;
     const PEAK: f32 = 30_000.0 / 32_768.0;
+    /// How long a test waits for a whole song to be heard before it gives up.
+    /// Long: on a small machine that runs the other tests beside it, that
+    /// takes many times what it does alone. (The wait is only there so that
+    /// a hearing that never ends is told of.)
+    const PATIENCE: Duration = Duration::from_secs(300);
 
     /// A mono 16-bit WAV whose samples ramp from zero to `PEAK`, so the value
     /// of a sample says where in the file it came from.
@@ -963,7 +968,7 @@ mod tests {
             if shared.song.lock().unwrap().done {
                 break;
             }
-            assert!(start.elapsed() < Duration::from_secs(60), "the survey never ended");
+            assert!(start.elapsed() < PATIENCE, "the survey never ended");
             std::thread::sleep(Duration::from_millis(5));
         }
         {
@@ -1117,7 +1122,7 @@ mod tests {
         let (mut sought, mut since) = (false, 0u64);
         let start = Instant::now();
         loop {
-            assert!(start.elapsed() < Duration::from_secs(60), "timed out");
+            assert!(start.elapsed() < PATIENCE, "timed out");
             shared.honour_flush(tap.written());
             let n = shared.ring.pop(&mut buf);
             if n == 0 {
