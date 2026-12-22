@@ -1585,7 +1585,59 @@ fn pop() -> Track {
     b.finish()
 }
 
-/// The names of the band's songs.
+/// A ballad in 12/8 at 84: a kick on one and three, a snare on two and
+/// four, and three eighths to each beat, on the hats and in the piano's
+/// broken chords.
+fn ballad() -> Track {
+    let mut b = Band::new("ballad", 8 * 4, 4, |_| 84.0);
+    b.loose = 0.005;
+    b.truth.key = (9, true);
+    let chords = [(45, true), (41, false), (48, false), (43, false)];
+    for bar in 0..8 {
+        let (root, minor) = chords[bar % 4];
+        b.chord(b.bar(bar), 4.0, root, minor);
+        b.pat(Inst::Kick, bar, "x.....x.....", 1.0);
+        b.pat(Inst::Snare, bar, "...x.....x..", 1.0);
+        b.pat(Inst::Hat, bar, "xxxxxxxxxxxx", 0.8);
+        let (low, hand) = ((root - 12) as f32, triad(root + 12, minor));
+        b.line(Inst::PluckBass, bar, "x.....x.....", low, 1.0, 5.0, Role::Bass);
+        for beat in 0..4 {
+            let from = b.bar(bar) + beat as f64;
+            b.strike(Inst::Piano, from, 0.33, &hand, 0.5, 1.0 / 3.0, Role::Tune);
+        }
+    }
+    b.section(0, "verse");
+    b.finish()
+}
+
+/// Fast rock in fours at 146, the kick on one and three and the snare on
+/// two and four, under a riff on every third eighth.
+fn riff() -> Track {
+    let mut b = Band::new("riff", 12 * 4, 4, |_| 146.0);
+    b.loose = 0.003;
+    b.truth.key = (4, true);
+    let chords = [(40, true), (48, false), (43, false), (50, false)];
+    for bar in 0..12 {
+        let (root, minor) = chords[(bar / 2) % 4];
+        b.chord(b.bar(bar), 4.0, root, minor);
+        b.pat(Inst::KickHard, bar, "x...x...", 1.0);
+        b.pat(Inst::Snare, bar, "..x...x.", 0.8);
+        b.pat(Inst::Ride, bar, "xxxxxxxx", 0.9);
+        let low = root as f32;
+        for eighth in (0..8).filter(|eighth| (8 * bar + eighth) % 3 == 0) {
+            let from = b.bar(bar) + 0.5 * eighth as f64;
+            b.play(Inst::PluckBass, from, 1.2, low, 1.0, Role::Bass, 0.0);
+            let power = [low + 12.0, low + 19.0, low + 24.0];
+            b.strike(Inst::Guitar, from, 1.0, &power, 0.8, 0.006, Role::Tune);
+        }
+    }
+    b.section(0, "verse");
+    b.finish()
+}
+
+/// The names of the band's songs. (Not the ballad's nor the riff's, which
+/// are there for a test of the survey: what is scored on the band is
+/// scored on these.)
 pub const SONGS: [&str; 12] = [
     "house", "rock", "hiphop", "dnb", "waltz", "piano", "ambient", "funk", "shuffle", "edm", "change", "pop",
 ];
@@ -1605,6 +1657,8 @@ pub fn song(name: &str) -> Track {
         "edm" => edm(),
         "change" => change(),
         "pop" => pop(),
+        "ballad" => ballad(),
+        "riff" => riff(),
         other => panic!("the band has no song called {other}"),
     }
 }

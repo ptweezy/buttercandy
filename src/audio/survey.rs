@@ -735,6 +735,28 @@ mod tests {
         assert_eq!(song.at(truth.seconds + 5.0), None);
     }
 
+    /// The beats of a song in 12/8 are three eighths each: it is not counted
+    /// at one and a half times its tempo. But three eighths of a riff are no
+    /// beat where the drums go in fours: that song is not counted at two
+    /// thirds of its own.
+    #[test]
+    fn a_song_with_threes_in_it_is_counted_at_its_beat() {
+        for (name, bpm) in [("ballad", 84.0), ("riff", 146.0)] {
+            let (track, song) = surveyed(name);
+            for &beat in &track.truth.beats {
+                let known = song
+                    .at(beat)
+                    .unwrap_or_else(|| panic!("{name}: nothing known at {beat:.2} s"));
+                let (tempo, on) = (60.0 / known.time.period, known.time.beats);
+                assert!((tempo - bpm).abs() < 1.5, "{name}: tempo {tempo:.1} at {beat:.2} s");
+                assert!(
+                    (on - on.round()).abs() < 0.12,
+                    "{name}: the beat at {beat:.2} s is at {on:.2}"
+                );
+            }
+        }
+    }
+
     /// Where the whole of it is not known yet, a song's bars are the
     /// grid's as it counted them: its own, as the beats are, though the
     /// count shown runs apart from that one once the net has led it.

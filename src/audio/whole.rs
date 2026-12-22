@@ -1265,16 +1265,38 @@ fn find(moments: &[Moment], whole: Option<&Words>) -> Option<Found> {
     let by: Vec<f32> = o.iter().zip(&said).map(|(o, said)| o + word * said).collect();
     let mut pulses = lay(&by, &period);
     // A pulse that is three of something (the music's notes fall a third
-    // and two thirds of the way along it, and none halfway) is no level
-    // of the music's: it is laid again at two of them.
+    // and two thirds of the way along it, and none halfway) is most often
+    // no level of the music's, and is laid again at two of them. But the
+    // beats of a song in 12/8 are three of something too: a net that heard
+    // the song whole says which it is, unless the kick and the snare
+    // plainly take turns at two of them. Then the threes are a riff's,
+    // played across the beat, and may have led the net astray.
     let within = |pulses: &[usize], from: usize, to: usize| -> Vec<usize> {
         pulses.iter().copied().filter(|&t| t >= from && t < to).collect()
     };
     let mut dotted = false;
     for &(a, b, from, to) in &runs {
         let pulse = periods[a..b].iter().sum::<f32>() / (b - a) as f32;
-        if signs(&curves, &within(&pulses, from, to)).inside >= INSIDE && pulse * 2.0 / 3.0 >= SHORTEST as f32 {
-            period[from..to].iter_mut().for_each(|p| *p *= 2.0 / 3.0);
+        let two_thirds = pulse * 2.0 / 3.0;
+        let is_three = signs(&curves, &within(&pulses, from, to)).inside >= INSIDE;
+        if !is_three || two_thirds < SHORTEST as f32 {
+            continue;
+        }
+        let shorter: Vec<f32> = period[from..to].iter().map(|p| p * 2.0 / 3.0).collect();
+        // How likely the net has a tempo, at the level it has likeliest.
+        // (None for either where no net heard it: the notes alone decide.)
+        let likely = |period: f32| {
+            let said = whole.and_then(|w| said_of_run(w, period, from, to))?;
+            said.held.into_iter().flatten().reduce(f32::max)
+        };
+        // Whether the drums plainly go in fours at two of the three. (Laid by
+        // the new sound alone, for it is the net's word that is in doubt.)
+        let drummed = || {
+            let laid: Vec<usize> = lay(&o[from..to], &shorter).iter().map(|t| t + from).collect();
+            matches!(plain_level(&signs(&curves, &laid), two_thirds), Some((_, 4)))
+        };
+        if likely(pulse) <= likely(two_thirds) || drummed() {
+            period[from..to].copy_from_slice(&shorter);
             periods[a..b].iter_mut().for_each(|p| *p *= 2.0 / 3.0);
             dotted = true;
         }
