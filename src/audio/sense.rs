@@ -36,7 +36,7 @@
 //!   first song that sounds within a second of the analyzer's own start, so
 //!   a part is whole from its `Default`; nor of a pause, nor of the music
 //!   taken up at another place in the song, which looks like one
-//!   (`expect_same`).
+//!   (`expect_same`, `expect_leap`), unless that begins in silence.
 //! - A file is heard up to three times over: as it plays, seconds ahead of
 //!   that (ahead.rs), and through from its start (survey.rs). The parts
 //!   hear it each time, but for what is told only where there is a mind.

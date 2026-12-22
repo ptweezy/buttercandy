@@ -1832,19 +1832,26 @@ impl Analysis {
     }
 
     /// What sounds next is another song: for whoever plays the music to
-    /// say when a file is loaded. (Music from elsewhere is heard to be
-    /// another song: after a silence, or where it plainly becomes other
-    /// music.)
+    /// say when a file is loaded, or begun again. (Music from elsewhere is
+    /// heard to be another song: after a silence, or where it plainly
+    /// becomes other music.)
     pub fn expect_song(&mut self) {
         self.grid.expect_another();
     }
 
-    /// What sounds next is the same song going on: after a pause, or from
-    /// another place in it. (Whatever the mind makes of the leap, for the
-    /// next few seconds it is no other song.)
+    /// What sounds next is the same song going on, after a pause. (Whatever
+    /// the mind makes of the gap, for the next few seconds it is no other
+    /// song.)
     pub fn expect_same(&mut self) {
         self.grid.expect_same();
         self.same_for = SAME_FOR;
+    }
+
+    /// What sounds next is the same song from another place in it: at what
+    /// bar of its lines it goes on is not known.
+    pub fn expect_leap(&mut self) {
+        self.expect_same();
+        self.phrase.leap();
     }
 
     /// Show the music's time and form as they are `known` from having

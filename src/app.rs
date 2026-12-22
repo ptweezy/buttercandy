@@ -664,6 +664,7 @@ impl Running {
                 // Like every player: back restarts the song unless it just began.
                 if self.engine.source == Source::Player && self.engine.position() > 3.0 {
                     self.engine.seek(0.0);
+                    self.stage.analysis.expect_song();
                 } else {
                     self.step_track(-1);
                 }
@@ -672,8 +673,7 @@ impl Running {
                 let d = self.engine.duration();
                 if d > 0.0 {
                     self.engine.seek(f as f64 * d);
-                    // (Another place in the same song, and no new one.)
-                    self.stage.analysis.expect_same();
+                    self.stage.analysis.expect_leap();
                 }
             }
             Action::SetVolume(v) => self.set_volume(v),
