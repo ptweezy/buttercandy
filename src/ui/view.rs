@@ -560,6 +560,13 @@ impl View {
         self.popover = if self.popover == p { Popover::None } else { p };
     }
 
+    /// Whether something open has the place of the ear readout, whenever the
+    /// interface is not faded away.
+    pub fn is_over_readout(&self) -> bool {
+        let hidden = self.hidden && self.popover == Popover::None;
+        !hidden && (self.queue_open || matches!(self.popover, Popover::Palette | Popover::Settings))
+    }
+
     /// Any key press or pointer activity counts as "the user is here".
     pub fn wake(&mut self) {
         self.idle = 0.0;
@@ -686,13 +693,20 @@ impl View {
                 self.hero(&mut cx, w, dock.y, sheet.as_ref());
             }
             self.dock(&mut cx, dock);
-            if self.queue_open {
-                self.queue(&mut cx, queue);
-            }
             if m.settings.show_fps {
                 let label = format!("{:.0} fps", m.fps);
                 cx.ui.text(&label, pad + 2.0, 66.0, 12.0, MEDIUM, dim(0.55));
             }
+        }
+
+        // The voices key and the readout stay up when the rest fades. What is
+        // opened goes over them, and the readout makes way for what opens on
+        // its side, from under which it would stick out.
+        voices_key(&mut cx, dock.y, sheet.as_ref().map(|s| s.rect), landing);
+        ear_readout(&mut cx, dock.y, w, !(show && self.is_over_readout()));
+        cx.ui.alpha = vis;
+        if vis > 0.004 && self.queue_open {
+            self.queue(&mut cx, queue);
         }
 
         // The sheet stays up when the rest fades, to be read beside the
@@ -725,8 +739,6 @@ impl View {
             m_pos.1 < 76.0 || dock.inset(-10.0).contains(m_pos) || (self.queue_open && queue.contains(m_pos));
 
         // ---- always-visible layers ------------------------------------------
-        voices_key(&mut cx, dock.y, sheet.as_ref().map(|s| s.rect), landing);
-        ear_readout(&mut cx, dock.y, w);
         cx.ui.alpha = 1.0;
         self.draw_toasts(&mut cx, w, dock.y, dt);
         if m.dropping {
@@ -2223,11 +2235,11 @@ fn readout_rect(dock_top: f32, w: f32, n: usize, shrink: bool) -> (Rect, f32) {
 /// its key. It is there to hold the ear against what one hears oneself,
 /// so it says only what the analyzer believes, right or wrong, and dims
 /// what it is unsure of. It sits at the right edge, across from the voices
-/// key, and stays up when the rest of the interface fades away.
-fn ear_readout(cx: &mut Cx, dock_top: f32, w: f32) {
-    let shown = cx
-        .ui
-        .anim(id("ear-readout", 0), cx.m.settings.show_ear as u32 as f32, 14.0);
+/// key, and stays up when the rest of the interface fades away, for as long
+/// as a file is loaded or the app listens, and that side is `free`.
+fn ear_readout(cx: &mut Cx, dock_top: f32, w: f32, free: bool) {
+    let wanted = cx.m.settings.show_ear && cx.m.source != Source::None && free;
+    let shown = cx.ui.anim(id("ear-readout", 0), wanted as u32 as f32, 14.0);
     if shown < 0.004 {
         return;
     }
@@ -2369,10 +2381,14 @@ fn ear_readout(cx: &mut Cx, dock_top: f32, w: f32) {
                 None => words(cx, i, x, "–", said(0.0)),
             },
             // The part, where the bar is in its lines of four or eight, and
-            // what the music is about to do.
+            // what the music is about to do. (What kind of part it is goes
+            // last and never leaves, only dims: how sure the net is of it
+            // goes up and down with every look.)
             EarRow::Part => {
                 let part = format!("{}  ·  {}", e.part_name(), ear::clock(e.part_for));
                 words(cx, i, x, &part, said(live));
+                let sure = cx.ui.anim(id("ear-kind", 0), e.kind_sure, 2.0);
+                words(cx, i, x + 92.0, e.kind_name(), said(sure * live));
             }
             EarRow::Phrase => {
                 let [bar, four, eight, _] = e.phrase;
@@ -2616,6 +2632,24 @@ mod tests {
             "",
         ];
         assert_eq!(names, today);
+    }
+
+    #[test]
+    fn the_ear_readout_makes_way_for_what_is_open_on_its_side() {
+        for (popover, queue_open, hidden, makes_way) in [
+            (Popover::None, false, false, false),
+            (Popover::Genre, false, false, false),
+            (Popover::Settings, false, true, true),
+            (Popover::None, true, false, true),
+            // (Hidden, the queue is not there to see until something else is
+            // opened.)
+            (Popover::None, true, true, false),
+            (Popover::Help, true, true, true),
+        ] {
+            let mut view = View::new();
+            (view.popover, view.queue_open, view.hidden) = (popover, queue_open, hidden);
+            assert_eq!(view.is_over_readout(), makes_way, "{popover:?}, {queue_open}, {hidden}");
+        }
     }
 
     #[test]

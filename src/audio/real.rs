@@ -989,8 +989,8 @@ pub(super) fn table(text: &str, by: char) -> impl Iterator<Item = Vec<f64>> + '_
 /// and its name in quotes.
 /// How the kind of part was told of a song heard whole, every half second
 /// where the marks name an intro, a verse, a chorus or an ending: how many
-/// such moments, how many told right; and how many named (as sure as the
-/// readout must be to name one: ear.rs), and of those how many right.
+/// such moments, how many told right; and how many named (`KIND_SURE`), and
+/// of those how many right.
 pub(super) fn kinds_told(song: &Song, sections: &[(f64, String)], seconds: f64) -> [usize; 4] {
     kinds_of(sections, seconds, |at| song.kind_at(at).unwrap_or((0, 0.0)))
 }
@@ -1003,6 +1003,13 @@ pub(super) fn kinds_live(frames: &[judge::Frame], sections: &[(f64, String)], se
             .map_or((0, 0.0), |f| (f.kind, f.kind_sure))
     })
 }
+
+/// How sure the form must be of the kind of part for it to count as named.
+/// (On songs the form nets were never taught on it is then right about three
+/// times in four as the music plays, and is that sure two times in three; of
+/// a file heard through ahead, four times in five, and that sure three times
+/// in four.)
+pub(super) const KIND_SURE: f32 = 0.6;
 
 /// Of every half second where the marks name an intro, a verse, a
 /// chorus or an ending, what `told` says (the kind, how sure) scored.
@@ -1020,7 +1027,7 @@ pub(super) fn kinds_of(sections: &[(f64, String)], seconds: f64, told: impl Fn(f
             _ => continue,
         };
         let (told, sure) = told(at);
-        let named = sure >= super::ear::KIND_SURE;
+        let named = sure >= KIND_SURE;
         out[0] += 1;
         out[1] += (told == kind) as usize;
         out[2] += named as usize;

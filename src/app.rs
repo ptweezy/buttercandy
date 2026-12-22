@@ -913,6 +913,17 @@ impl Running {
                 "e" => {
                     self.settings.show_ear = !self.settings.show_ear;
                     self.touch_settings();
+                    // (It may not be there to see.)
+                    let once = match self.engine.source {
+                        Source::None => Some("something plays"),
+                        _ => self.stage.view.is_over_readout().then_some("this is closed"),
+                    };
+                    if let Some(once) = once {
+                        self.toast(match self.settings.show_ear {
+                            true => format!("Ear readout on · it shows once {once}"),
+                            false => "Ear readout off".into(),
+                        });
+                    }
                 }
                 "s" => self.snapshot(),
                 "?" | "/" => view.toggle(Popover::Help),
