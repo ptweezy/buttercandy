@@ -2995,13 +2995,14 @@ fn after_another() {
 /// How evenly a count ran between two times (seconds), from where it
 /// stood after every hop. Of the frames of a picture drawn 240 times a
 /// second to sound that comes ten milliseconds at a time, as most sound
-/// cards hand it over: how many, and in how many of them the count shown
-/// went back (between one arrival and the next the picture runs the count
-/// on at its tempo, as the analyzer has it do, and each arrival puts it
-/// where the count is). Of the twentieths of a second: how many, and in
-/// how many the count ran more than a quarter off its own pace, the middle
-/// one of the second about them. And of the hops: how many, and at how
-/// many the count shown was the pulse net's.
+/// cards hand it over: how many, and at how many of them the count went
+/// back, which a picture waits out (`Grid::show`; between one arrival and
+/// the next the picture runs the count on at its tempo, as the analyzer
+/// has it do, and each arrival puts it where the count is). Of the
+/// twentieths of a second: how many, and in how many the count ran more
+/// than a quarter off its own pace, the middle one of the second about
+/// them. And of the hops: how many, and at how many the count shown was
+/// the pulse net's.
 fn evenness(frames: &[judge::Frame], from: f64, to: f64) -> [usize; 6] {
     const FPS: f64 = 240.0;
     const ARRIVES: f64 = 2.0 * PACE;

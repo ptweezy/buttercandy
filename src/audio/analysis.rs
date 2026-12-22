@@ -3784,6 +3784,23 @@ pub(crate) mod tests {
         }
     }
 
+    /// As a song begins its count is put right again and again, but no
+    /// picture is shown it going back, at any frame rate: what is drawn by
+    /// it would cross a beat twice, or take it for a count begun again, as
+    /// Groove does, and lose what it has gathered.
+    #[test]
+    fn the_count_never_goes_back() {
+        for fps in RATES {
+            let mut was = 0.0;
+            demo(None, 12.0, fps, |frame, a| {
+                let beats = a.grid.beats();
+                assert!(beats >= was, "from {was} to {beats} at frame {frame}, at {fps} fps");
+                was = beats;
+            });
+            assert!(was > 12.0, "only {was} beats in twelve seconds, at {fps} fps");
+        }
+    }
+
     /// With nothing playing, the count shown runs on evenly at the pace of
     /// the picture and never back: where nothing has sounded yet, at the
     /// grid's own tempo, and after music the grid had no hold of yet, at
@@ -3863,9 +3880,9 @@ pub(crate) mod tests {
     /// for a few seconds, the count shown runs on evenly through it: here
     /// as system audio hands it over, to a picture drawn 240 times a
     /// second. (The net names a beat in talk too, now here and now there.
-    /// A count that followed it all the while went back in one frame of
-    /// five, and a picture drawn by the count stuttered.) Not at every
-    /// frame: a word the net is sure of is taken still.
+    /// A picture drawn by a count that followed it all the while would
+    /// stutter.) Not at every frame: a word the net is sure of is taken
+    /// still.
     #[test]
     fn the_count_runs_evenly_through_talk() {
         const FPS: usize = 240;
@@ -3880,7 +3897,7 @@ pub(crate) mod tests {
             a.songs_by_ear(true);
             a.heard_by(crate::audio::Source::System);
             let (mut owed, mut sent, mut was) = (0, 0, 0.0);
-            let (mut frames, mut back, mut off) = (0, 0, 0);
+            let (mut frames, mut off) = (0, 0);
             for frame in 0..FPS * LONG {
                 owed += 48_000 / FPS;
                 while owed >= PIECE {
@@ -3894,17 +3911,14 @@ pub(crate) mod tests {
                 if frame >= FPS * FROM {
                     let step = 1.0 / FPS as f64 / a.grid.period() as f64;
                     frames += 1;
-                    back += (beats < was - 1e-9) as usize;
                     off += (((beats - was) / step - 1.0).abs() > 0.5) as usize;
                 }
                 was = beats;
             }
-            let share = |n: usize| 100.0 * n as f64 / frames as f64;
+            let off = 100.0 * off as f64 / frames as f64;
             assert!(
-                share(back) < 2.0 && share(off) < 3.0,
-                "voice {seed}: from {FROM} s on the count went back in {:.1}% of the frames, and on by half as much again as its pace or half as little in {:.1}%",
-                share(back),
-                share(off)
+                off < 3.0,
+                "voice {seed}: from {FROM} s on the count went on by half as much again as its pace, or half as little, in {off:.1}% of the frames"
             );
         }
     }
@@ -4549,15 +4563,50 @@ pub(crate) mod tests {
             time: grid::Known { beats: 10.0, ..time },
             ..known
         }));
-        assert!(a.grid.beats() >= count - 0.5, "{} after {count}", a.grid.beats());
+        assert!(a.grid.beats() >= count, "{} after {count}", a.grid.beats());
         assert_eq!(a.grid.beat_of_bar, 0.0, "beat 10 begins a bar too");
         // And no song: the grid's own time again.
         let count = a.grid.beats();
         a.follow(None);
         assert_eq!(a.grid.meter(), 4);
         assert!((a.grid.tempo - 120.0).abs() < 2.0);
-        assert!(a.grid.beats() >= count - 0.5);
+        assert!(a.grid.beats() >= count);
         assert_eq!(a.form.next_in, AGE_CAP);
+    }
+
+    /// As a file is paused, the picture's clock falls back to the last of
+    /// its sound, a little at every picture, and the count known of the file
+    /// with it. The count shown stands still all the while.
+    #[test]
+    fn the_count_stands_still_through_a_pause() {
+        const FPS: u64 = 144;
+        let tap = Tap::new();
+        let mut a = Analysis::new();
+        let mut picture = |tap: Option<&Tap>| {
+            a.update(tap, 1.0 / FPS as f32);
+            a.grid.know(Some(grid::Known {
+                beats: a.heard_to() as f64 / 24_000.0,
+                period: 0.5,
+                lock: 0.9,
+                hold: 0.9,
+                meter: 4,
+                first: 0,
+            }));
+            a.grid.show(a.lead);
+            a.grid.beats()
+        };
+        // (The sound comes six pictures' worth at a time, and is paused just
+        // before more of it would have come.)
+        let mut was = 0.0;
+        for frame in 0..FPS {
+            if frame % 6 == 0 {
+                tap.push_interleaved(&[0.0; 2 * 6 * 48_000 / FPS as usize], 2);
+            }
+            was = picture(Some(&tap));
+        }
+        for frame in 0..3 * FPS {
+            assert_eq!(picture(None), was, "{frame} pictures into the pause");
+        }
     }
 
     /// A tick every `beats` beats of `bpm` a minute: no kick and no snare.

@@ -495,11 +495,12 @@ const HELD: f32 = 0.9;
 /// Measured on talk that had no part in choosing these numbers (three
 /// interviews, and meetings recorded from across a table), heard clean, as
 /// a computer plays it and across a living room: of the frames of a
-/// picture drawn 240 times a second, 17 to 21 in a hundred went back, and
-/// 2 to 4 do now; of the twentieths of a second, the count ran more than a
-/// quarter off its own pace in 6 of 10, and does in 1 (5 to 15 in a
-/// hundred). Through a microphone with nothing playing, 31 frames in a
-/// hundred went back for 2. The marked recordings kept back are counted
+/// picture drawn 240 times a second, the count went back at 17 to 21 in a
+/// hundred, and does at 2 to 4 now (a picture waits there: `Grid::show`);
+/// of the twentieths of a second, it ran more than a quarter off its own
+/// pace in 6 of 10, and does in 1 (5 to 15 in a hundred). Through a
+/// microphone with nothing playing, it went back at 31 frames in a
+/// hundred, for 2 now. The marked recordings kept back are counted
 /// as before, but that the dances lose a quarter of a point at most (F
 /// 82.95 to 82.72 across a living room, their first ten seconds within
 /// 0.2). And a piece that begins straight after a minute of talk has 1
@@ -682,6 +683,9 @@ const ROUND: usize = 12;
 /// How many beats the count shown may go on by at once, and still be the
 /// same count gone on (a picture that stood still a while), not another.
 const LEAP: f64 = 8.0;
+/// And how many it may go back by: as it is put right, and as a file is
+/// paused, when the picture's clock falls back to the last of its sound.
+const STEP_BACK: f64 = 0.5;
 
 /// The music's time at a moment (the one the picture's clock stands at),
 /// as known from having heard the song through before (survey.rs): the
@@ -746,12 +750,10 @@ pub struct Grid {
     /// a test may turn it on or off).
     pub(super) carries: bool,
     /// The music's time as known from having heard the song before, if it
-    /// is, and whether it was when last shown; how many beats what is
-    /// shown counts ahead of that (or of the grid's own count); and what
-    /// is shown: the seconds a beat takes, which beat begins the bar, and
-    /// the beats to the bar.
+    /// is; how many beats what is shown counts ahead of that (or of the
+    /// grid's own count); and what is shown: the seconds a beat takes,
+    /// which beat begins the bar, and the beats to the bar.
     known: Option<Known>,
-    was_known: bool,
     shift: i64,
     showing: (f64, usize, usize),
 
@@ -872,10 +874,11 @@ pub struct Grid {
     clock: f64,
     nudge: f64,
     /// The count as the picture is shown it: a moment on from the last of
-    /// the music that was listened to (see `show`). And how far the picture
-    /// is ahead of the sound being heard, in seconds, where it was not
-    /// heard as it came (`Analysis::update` says).
+    /// the music that was listened to (see `show`); and as the last picture
+    /// was. And how far the picture is ahead of the sound being heard, in
+    /// seconds, where it was not heard as it came (`Analysis::update` says).
     shown: f64,
+    pictured: f64,
     pub ahead: f32,
     /// How far off the beats the clock has been found lately, in beats: a
     /// clock that has hold of the music is found where it should be, look
@@ -1129,7 +1132,6 @@ impl Grid {
             carried: false,
             carries: Self::carries(),
             known: None,
-            was_known: false,
             shift: 0,
             showing: (0.5, 0, 4),
             strength: vec![0.0; SPAN],
@@ -1192,6 +1194,7 @@ impl Grid {
             clock: 0.0,
             nudge: 0.0,
             shown: 0.0,
+            pictured: 0.0,
             ahead: 0.0,
             wander: 0.25,
             elsewhere: 0.0,
@@ -1524,13 +1527,26 @@ impl Grid {
             self.sure *= (-dt / 1.2).exp();
         }
 
-        self.show(self.ahead);
+        // (From hop to hop the count may step back; only a picture waits.
+        // Held here too, it would run ahead of the music where a picture
+        // that has stood still catches up.)
+        self.set_count(self.ahead, f64::MIN);
     }
 
     /// Tell the picture where in the music it is: `lead` seconds on from
     /// the last of the music that was listened to, the clock having run on
-    /// at the tempo meanwhile.
+    /// at the tempo meanwhile. From one picture to the next the count never
+    /// goes back: where it has come a little too far, it waits there for
+    /// the music. (Put back, it would have what is drawn by it cross a beat
+    /// twice, and be taken for a count begun again.)
     pub fn show(&mut self, lead: f32) {
+        self.set_count(lead, self.pictured);
+        self.pictured = self.shown;
+    }
+
+    /// Put the count shown where the music is, `lead` seconds on from the
+    /// last of it that was listened to, but no lower than `least`.
+    fn set_count(&mut self, lead: f32, least: f64) {
         let led = !self.held && self.lead.0 <= 1.0;
         let (count, period, first, meter) = match self.known {
             // (Known where the picture's clock stands, not `lead` behind it.)
@@ -1567,23 +1583,15 @@ impl Grid {
         };
         self.was_led = led;
         // The count shown only ever runs forward (but for the small steps
-        // back that put it right), and without a leap. Where what is known
-        // counts from somewhere else (another song, another place in this
-        // one, the grid's own count again), it goes on from where it was,
-        // and the bars with it.
-        // (The grid's own count may step back a little, a known one
-        // hardly at all: it is taken up a beat on instead.)
+        // back that put it right, which a picture waits out), and without a
+        // leap. Where what is known counts from somewhere else (another
+        // song, another place in this one, the grid's own count again), it
+        // goes on from where it was, and the bars with it.
         let on = count + self.shift as f64 - self.shown;
-        let back = if self.known.is_some() || self.was_known {
-            0.05
-        } else {
-            0.5
-        };
-        if !(-back..=LEAP).contains(&on) {
+        if !(-STEP_BACK..=LEAP).contains(&on) {
             self.shift += (-on).ceil() as i64;
         }
-        self.was_known = self.known.is_some();
-        self.shown = count + self.shift as f64;
+        self.shown = (count + self.shift as f64).max(least);
         let first = (first as i64 + self.shift).rem_euclid(meter as i64) as usize;
         self.showing = (period, first, meter);
         let whole = self.shown.floor();
