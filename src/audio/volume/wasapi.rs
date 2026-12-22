@@ -3,8 +3,10 @@
 //! keyboard's volume keys show and set.
 
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
-use windows::Win32::Media::Audio::{IMMDeviceEnumerator, MMDeviceEnumerator, eConsole, eRender};
-use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
+use windows::Win32::Media::Audio::{IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator, eConsole, eRender};
+use windows::Win32::System::Com::{
+    CLSCTX_ALL, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
+};
 
 use super::{Level, Output, Unavailable};
 
@@ -19,18 +21,19 @@ pub struct Endpoint {
 }
 
 impl Endpoint {
+    fn default_output(&self) -> Result<IMMDevice, Unavailable> {
+        // SAFETY: a plain COM call on an interface this thread created; the
+        // result is an owned interface, released when dropped.
+        unsafe { self.devices.GetDefaultAudioEndpoint(eRender, eConsole) }.map_err(|_| NO_DEVICE)
+    }
+
     fn volume(&self) -> Result<IAudioEndpointVolume, Unavailable> {
-        // SAFETY: plain COM calls on an interface this thread created; the
-        // results are owned interfaces, released when dropped.
+        // SAFETY: as above.
         unsafe {
-            let device = self
-                .devices
-                .GetDefaultAudioEndpoint(eRender, eConsole)
-                .map_err(|_| NO_DEVICE)?;
-            device
+            self.default_output()?
                 .Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None)
-                .map_err(|_| NO_VOLUME)
         }
+        .map_err(|_| NO_VOLUME)
     }
 }
 
@@ -39,8 +42,11 @@ impl Output for Endpoint {
         // SAFETY: COM is set up for this thread before anything else is
         // asked of it. The thread is the volume's own and keeps COM until
         // it ends. "Already set up" is as good as done.
+        // (Not `COINIT_MULTITHREADED`: with that on any thread of a program,
+        // cpal may not get the default output open again once a sound device
+        // has gone: https://github.com/RustAudio/cpal/issues/1402.)
         unsafe {
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
             let devices = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).map_err(|e| {
                 log::debug!("system volume: {e}");
                 NO_DEVICE
@@ -79,17 +85,36 @@ impl Output for Endpoint {
         // SAFETY: as above.
         unsafe { volume.SetMute(muted, std::ptr::null()).map_err(|_| NO_VOLUME) }
     }
+
+    fn id(&mut self) -> Option<String> {
+        let output = self.default_output().ok()?;
+        // SAFETY: as above; the text is ours to free, once it is read. (cpal
+        // does not free it, and this is asked several times a second.)
+        unsafe {
+            let id = output.GetId().ok()?;
+            let text = id.to_string().ok();
+            CoTaskMemFree(Some(id.as_ptr().cast()));
+            text
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audio::output_host;
+    use cpal::traits::{DeviceTrait, HostTrait};
 
     /// Whatever this machine's output is (a build machine may have none),
     /// asking must answer one way or the other, and an answer must be in
     /// range. Nothing is changed.
     #[test]
     fn asking_this_machine_answers() {
+        // The output is told by the id that what is captured is told by.
+        let id = Endpoint::open().ok().and_then(|mut endpoint| endpoint.id());
+        println!("its id: {id:?}");
+        let cpals = output_host().default_output_device().and_then(|d| d.id().ok());
+        assert_eq!(id.as_deref(), cpals.as_ref().map(|id| id.id()));
         match Endpoint::open().and_then(|mut endpoint| endpoint.level()) {
             Ok(level) => {
                 println!("the default output here: {level:?}");

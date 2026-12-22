@@ -282,7 +282,10 @@ moves either slider one step at a time.
   monitor source, e.g. in `pavucontrol` under *Recording*.
 
 On all three, when the system begins to play through another device (you plug
-in headphones, say), buttercandy goes on listening there.
+in headphones, say), buttercandy goes on listening there. The exception is a
+device on a Mac that also has inputs, such as an audio interface: only those
+can be heard, so buttercandy stops and says so, and listens to them only if
+you ask for system audio yourself.
 
 ### Command line
 
@@ -393,7 +396,7 @@ that ask which of them are known (the bits in
 
 | Path | What lives there |
 | --- | --- |
-| `src/audio/` | The engine (`mod.rs`), decoder thread and seeking (`player.rs`, with `id3.rs` for the ID3 tags symphonia will not read), polyphase resampler, FFT, analysis (`analysis.rs`, with the drum net in `drums.rs`, the beat and the bars in `grid.rs`, the song's form in `form.rs`, the kind of beat in `feel.rs`, the phrases in `phrase.rs`, the chord, the key and their pull in `harmony.rs`, `key.rs` and `pull.rs`, the net that weighs up the song in `mind.rs`, and the nets that follow the song's fingerprint, its beat, its chords, its parts and who is heard in `net.rs` and `who.rs`, all from the looks of `looks.rs`; `ear.rs` gathers what is believed for the readout), the scorer that hears files and the demo ahead (`ahead.rs`), the survey that hears a whole file as it is loaded (`survey.rs`) and finds its beats and bars (`whole.rs`) and its parts (`parts.rs`) in the whole of it, demo synth, the lock-free buffers and the system's own volume (`volume/`, one file per system). Also what the analyzer is measured with: a test band (`band.rs`) and its judge (`judge.rs`), the made-up kits the drum net is taught on (`kit.rs`, `train.rs`), the scoring against marked recordings (`real.rs`, and `changes.rs` for one song following another), and what writes out the music as the nets are taught it (`teach.rs`). |
+| `src/audio/` | The engine (`mod.rs`), listening to the system or a microphone (`listen.rs`), decoder thread and seeking (`player.rs`, with `id3.rs` for the ID3 tags symphonia will not read), polyphase resampler, FFT, analysis (`analysis.rs`, with the drum net in `drums.rs`, the beat and the bars in `grid.rs`, the song's form in `form.rs`, the kind of beat in `feel.rs`, the phrases in `phrase.rs`, the chord, the key and their pull in `harmony.rs`, `key.rs` and `pull.rs`, the net that weighs up the song in `mind.rs`, and the nets that follow the song's fingerprint, its beat, its chords, its parts and who is heard in `net.rs` and `who.rs`, all from the looks of `looks.rs`; `ear.rs` gathers what is believed for the readout), the scorer that hears files and the demo ahead (`ahead.rs`), the survey that hears a whole file as it is loaded (`survey.rs`) and finds its beats and bars (`whole.rs`) and its parts (`parts.rs`) in the whole of it, demo synth, the lock-free buffers and the system's own volume (`volume/`, one file per system). Also what the analyzer is measured with: a test band (`band.rs`) and its judge (`judge.rs`), the made-up kits the drum net is taught on (`kit.rs`, `train.rs`), the scoring against marked recordings (`real.rs`, and `changes.rs` for one song following another), and what writes out the music as the nets are taught it (`teach.rs`). |
 | `teach/` | The scripts that teach the nets, with PyTorch; not needed to build or run buttercandy. See [teach/README.md](teach/README.md). |
 | `src/gfx/` | wgpu setup, the visualizer pipeline (`renderer.rs`), the preset table and each preset's story (`about.rs`), preset drivers and all WGSL (`shaders/`). |
 | `src/ui/` | The UI toolkit (`mod.rs`), text shaping and glyph atlas, icon and logo rasterizers, its renderer, and the interface itself (`view.rs`). |
@@ -401,8 +404,8 @@ that ask which of them are known (the bits in
 | `src/app.rs` | Window, input, playlist and actions. |
 | `src/shot.rs` | Headless rendering. |
 
-The audio callbacks never lock, block or allocate: samples cross threads
-through atomics-backed ring buffers (`src/audio/ring.rs`).
+The audio callbacks never wait for a lock, block or allocate: samples cross
+threads through atomics-backed ring buffers (`src/audio/ring.rs`).
 
 When a file is loaded, a second analyzer on a thread of its own hears it
 from end to end, some twenty times faster than it plays

@@ -14,6 +14,10 @@
 //! (wasapi.rs). The thread looks a few times a second while it is being
 //! [watched](SystemVolume::watch), and not at all otherwise. Nothing here
 //! changes the system's volume unless it is told to.
+//!
+//! The thread asks for the default output each time it looks, so it also
+//! says which that is: what is captured of the system has to follow it
+//! (listen.rs).
 
 #[cfg(target_os = "macos")]
 mod coreaudio;
@@ -65,7 +69,15 @@ trait Output: Sized {
     fn level(&mut self) -> Result<Level, Unavailable>;
     fn set_volume(&mut self, volume: f32) -> Result<(), Unavailable>;
     fn set_muted(&mut self, muted: bool) -> Result<(), Unavailable>;
+    /// What tells it from any other output, as cpal has it. `None` where it
+    /// is not known. (Asked for after its level.)
+    fn id(&mut self) -> Option<String> {
+        None
+    }
 }
+
+#[cfg(target_os = "macos")]
+pub use coreaudio::output_is_virtual;
 
 #[cfg(target_os = "linux")]
 type Native = pulse::Sink;
@@ -102,9 +114,19 @@ enum Cmd {
     Watch(bool),
 }
 
+/// The output the system plays through.
+#[derive(Clone, Debug)]
+pub struct Found {
+    /// What tells it from any other (cpal's id of it).
+    pub id: Arc<str>,
+    /// When the system was asked.
+    pub at: Instant,
+}
+
 /// What the thread last saw.
 struct Seen {
     state: Result<Level, Unavailable>,
+    output: Option<Found>,
     /// How many changes of ours had been made when `state` was read.
     applied: u64,
     /// How many times the system has been read.
@@ -145,6 +167,7 @@ impl SystemVolume {
             shared: Arc::new(Shared {
                 seen: Mutex::new(Seen {
                     state: Err(NOT_READ),
+                    output: None,
                     applied: 0,
                     looks: 0,
                 }),
@@ -211,6 +234,11 @@ impl SystemVolume {
             level.muted = self.asked_muted.unwrap_or(level.muted);
         }
         Ok(level)
+    }
+
+    /// The output the system plays through, as the last look found it.
+    pub fn output(&self) -> Option<Found> {
+        self.shared.seen().output.clone()
     }
 
     /// Forget what was asked for once all of it has been done.
@@ -330,6 +358,8 @@ fn run<O: Output>(commands: Receiver<Cmd>, shared: &Shared) {
             // restarted): once more, from the start.
             state = turn(&mut output, volume, muted, &mut last);
         }
+        // (Asked of an output without a volume too, as a display's is.)
+        let id = output.as_mut().and_then(O::id);
         if state.is_err() {
             output = None;
             last = None;
@@ -337,6 +367,10 @@ fn run<O: Output>(commands: Receiver<Cmd>, shared: &Shared) {
         {
             let mut seen = shared.seen();
             seen.state = state;
+            seen.output = id.map(|id| Found {
+                id: id.into(),
+                at: began,
+            });
             seen.applied += changes;
             seen.looks += 1;
         }
@@ -398,6 +432,10 @@ mod tests {
     static MUTED: Mutex<bool> = Mutex::new(false);
     static CAN_MUTE: Mutex<bool> = Mutex::new(true);
     static BROKEN: Mutex<bool> = Mutex::new(false);
+    static FIXED: Mutex<bool> = Mutex::new(false);
+    static NAME: Mutex<&str> = Mutex::new("speaker");
+    /// When it was last asked who it is.
+    static ASKED: Mutex<Option<Instant>> = Mutex::new(None);
     static WRITES: AtomicU32 = AtomicU32::new(0);
     /// The tests share the one pretend output, so they take turns.
     static TURN: Mutex<()> = Mutex::new(());
@@ -411,6 +449,9 @@ mod tests {
             }
         }
         fn level(&mut self) -> Result<Level, Unavailable> {
+            if *FIXED.lock().unwrap() {
+                return Err("This sound output has no volume control");
+            }
             Ok(Level {
                 volume: *VOLUME.lock().unwrap(),
                 muted: *MUTED.lock().unwrap(),
@@ -426,18 +467,31 @@ mod tests {
             *MUTED.lock().unwrap() = muted;
             Ok(())
         }
+        fn id(&mut self) -> Option<String> {
+            *ASKED.lock().unwrap() = Some(Instant::now());
+            Some(NAME.lock().unwrap().to_string())
+        }
     }
 
-    /// The pretend output at `volume`, and a watcher of it. The thread is
-    /// the pretend output's from its first command on, whatever is asked of
-    /// the watcher afterwards.
-    fn watched(volume: f32) -> (MutexGuard<'static, ()>, SystemVolume) {
+    /// The pretend output at `volume`, as every test finds it, for as long as
+    /// the test has its turn.
+    fn fresh(volume: f32) -> MutexGuard<'static, ()> {
         let turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
         *VOLUME.lock().unwrap() = volume;
         *MUTED.lock().unwrap() = false;
         *CAN_MUTE.lock().unwrap() = true;
         *BROKEN.lock().unwrap() = false;
+        *FIXED.lock().unwrap() = false;
+        *NAME.lock().unwrap() = "speaker";
         WRITES.store(0, Ordering::Relaxed);
+        turn
+    }
+
+    /// The same, and a watcher of it. The thread is the pretend output's
+    /// from its first command on, whatever is asked of the watcher
+    /// afterwards.
+    fn watched(volume: f32) -> (MutexGuard<'static, ()>, SystemVolume) {
+        let turn = fresh(volume);
         let mut sv = SystemVolume::new();
         sv.watch_as::<Stepped>(true);
         (turn, sv)
@@ -506,6 +560,28 @@ mod tests {
         looked_again(&sv);
         let level = sv.level().unwrap();
         assert_eq!((level.volume, level.muted), (0.75, true));
+    }
+
+    #[test]
+    fn says_which_output_it_is_and_when_it_was_asked() {
+        let began = Instant::now();
+        let (_turn, sv) = watched(0.25);
+        let first = sv.output().expect("an output");
+        assert_eq!(&*first.id, "speaker");
+        // (From before it was asked: by the time it is told, the output may
+        // be another.)
+        assert!(first.at >= began && Some(first.at) <= *ASKED.lock().unwrap());
+        let moved = Instant::now();
+        *NAME.lock().unwrap() = "headphones";
+        looked_again(&sv);
+        let second = sv.output().expect("another output");
+        assert_eq!(&*second.id, "headphones");
+        assert!(second.at >= moved);
+        // (A display's sound has no volume, and is an output all the same.)
+        *FIXED.lock().unwrap() = true;
+        looked_again(&sv);
+        assert!(sv.level().is_err());
+        assert_eq!(&*sv.output().expect("still an output").id, "headphones");
     }
 
     #[test]
@@ -602,9 +678,8 @@ mod tests {
 
     #[test]
     fn says_why_when_there_is_no_output_and_recovers() {
-        let turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+        let turn = fresh(0.25);
         *BROKEN.lock().unwrap() = true;
-        WRITES.store(0, Ordering::Relaxed);
         let mut sv = SystemVolume::new();
         sv.watch_as::<Stepped>(true);
         assert_eq!(sv.level(), Err("No sound output found"));
@@ -613,7 +688,6 @@ mod tests {
         sv.toggle_mute();
         settled(&sv);
         assert_eq!(WRITES.load(Ordering::Relaxed), 0);
-        *VOLUME.lock().unwrap() = 0.25;
         *BROKEN.lock().unwrap() = false;
         looked_again(&sv);
         assert_eq!(sv.level().map(|level| level.volume), Ok(0.25));

@@ -16,7 +16,7 @@ use crate::Opts;
 use crate::audio::analysis::BINS;
 use crate::audio::ear::Ear;
 use crate::audio::volume::SystemVolume;
-use crate::audio::{AudioEvent, Engine, Source};
+use crate::audio::{AudioEvent, Engine, Source, hears_system};
 use crate::gfx::presets::{self, GENRES, PRESETS};
 use crate::gfx::{Gpu, pick_surface_format};
 use crate::library;
@@ -312,7 +312,7 @@ impl Running {
                 Some(_) => {}
                 // Left to itself, buttercandy listens to whatever the
                 // computer is playing; any other choice is a click away.
-                None if Engine::system_audio_available() => r.apply(Action::StartSystem, None),
+                None if hears_system() => r.apply(Action::StartSystem, None),
                 None => {}
             }
         }
@@ -628,6 +628,10 @@ impl Running {
                         self.system_volume.watch(true);
                         if as_asked {
                             self.toast(format!("Listening to {name}"));
+                        } else if cfg!(target_os = "macos") {
+                            self.toast(format!(
+                                "Listening to the inputs of {name}: what it plays cannot be heard"
+                            ));
                         } else {
                             // No monitor source to be found: we are on the default
                             // input until the user points us at one.
@@ -793,7 +797,7 @@ impl Running {
     }
 
     fn audio_events(&mut self) {
-        for event in self.engine.poll() {
+        for event in self.engine.poll(self.system_volume.output()) {
             let current_id = self.current.and_then(|c| self.tracks.get(c)).map(|t| t.id);
             match event {
                 AudioEvent::Loaded { id, info } | AudioEvent::Meta { id, info } => {
@@ -854,7 +858,8 @@ impl Running {
                     self.toast(format!("Listening to {name}"));
                     self.device = name;
                 }
-                AudioEvent::DeviceLost(msg) => self.toast(msg),
+                // (Long, for someone who is looking elsewhere as it comes.)
+                AudioEvent::DeviceLost(why) => self.stage.view.toast_for(why, 8.0),
             }
         }
     }
@@ -1071,8 +1076,8 @@ impl Running {
             }
         }
 
-        // The system's volume is followed while buttercandy listens, and
-        // left alone otherwise.
+        // The system's volume is followed while buttercandy listens, and with
+        // it the output it plays through. Both are left alone otherwise.
         self.system_volume.watch(self.listening());
         let volume = self.loudness();
 
