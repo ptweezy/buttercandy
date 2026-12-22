@@ -103,6 +103,7 @@ use super::figure::{
     reach, smoothstep, sub, unit,
 };
 use super::kata::{self, BLADE, GRAVITY, Limb, Mv, STANCE, Weight, Zone};
+use crate::audio::ahead::Ahead;
 use crate::audio::analysis::Analysis;
 
 // ---- The table --------------------------------------------------------------
@@ -1658,9 +1659,11 @@ pub struct Duel {
     told: [u64; 4],
     /// The frame the analyzer has heard to, and frames a second.
     now: Option<(u64, f32)>,
-    /// The kicks the score holds to come: seconds until each; and how far
-    /// ahead the score has been heard, in seconds.
+    /// What the score has of the kicks: the seconds until each to come; the
+    /// longest gap between two, those of the last few seconds counted too;
+    /// and how far ahead it has been heard, in seconds.
     coming: Vec<f32>,
+    longest_gap: f32,
     seen: f32,
     beats: f64,
     period: f32,
@@ -1795,6 +1798,7 @@ impl Duel {
             told: [0; 4],
             now: None,
             coming: Vec::new(),
+            longest_gap: 0.0,
             seen: 0.0,
             beats: 0.0,
             period: 0.5,
@@ -2087,6 +2091,18 @@ impl Duel {
         });
     }
 
+    /// What the score has of the kicks now.
+    fn read_kicks(&mut self, s: &Ahead) {
+        self.now = Some((s.now, s.rate));
+        self.seen = s.secs(s.reach) as f32;
+        let kicks = s.hits.iter().filter(|h| h.voice == 0).map(|h| s.secs(h.at) as f32);
+        self.coming.clear();
+        self.coming.extend(kicks.clone().filter(|&t| t > 0.0));
+        // (Of one kick alone there is no saying when the next would come.)
+        let gaps = kicks.clone().zip(kicks.skip(1)).map(|(one, next)| next - one);
+        self.longest_gap = gaps.reduce(f32::max).unwrap_or(f32::INFINITY);
+    }
+
     /// The seconds until the first kick to come later than `after` seconds
     /// from now, as far as is known or can be guessed.
     fn next_kick(&self, after: f32) -> Option<f32> {
@@ -2337,11 +2353,17 @@ impl Duel {
         self.may_end(c) && self.seen - self.last_kick(c) >= (1.6 * self.kick_gap).max(0.8)
     }
 
-    /// Whether the drums may be about to fall silent: the score has no kick
-    /// where the next would come after its last, though too little of the
-    /// quiet after it has been heard yet to be sure (`ending`).
+    /// Whether the drums may be about to fall silent: the kick after the
+    /// score's last is longer in coming than any was lately (drums that are
+    /// only slow, or uneven, go on), though too little of the quiet has been
+    /// heard yet to be sure (`ending`).
     fn may_end(&self, c: &Cue) -> bool {
-        self.now.is_some() && self.kicks >= 8 && self.last_kick(c) - c.until < 1.6 && self.beats - self.finished > 16.0
+        let last = self.last_kick(c);
+        self.now.is_some()
+            && self.kicks >= 8
+            && last - c.until < 1.6
+            && self.seen - last > 1.1 * self.longest_gap
+            && self.beats - self.finished > 16.0
     }
 
     /// The blow to end on, and whose it is (`a`'s if it can be), if the
@@ -2951,9 +2973,7 @@ impl Duel {
     /// or by the grid's bars where it has not rolled yet, or not for long.
     /// They are counted in time, at the tempo as it is now: the count of
     /// beats runs wrong while the grid is still finding the tempo, which is
-    /// just when the drums come in. None where the score shows no kick
-    /// there, or shows the drums falling silent: that is the last blow's
-    /// moment, not the room's.
+    /// just when the drums come in. None where the score has no kick there.
     fn line(&self) -> Option<(f32, Option<u64>)> {
         let period = self.period;
         if self.drop.is_some() || self.idle > 0.5 || self.since_kick > 2.5 * period {
@@ -3021,15 +3041,23 @@ impl Duel {
             .copied()
             .filter(|&t| near(t))
             .min_by(|p, q| (p - to).abs().total_cmp(&(q - to).abs()))?;
-        let last = self.coming.iter().copied().fold(t, f32::max);
-        if self.kicks >= 8 && self.seen - last >= (1.6 * self.kick_gap).max(0.8) {
-            return None;
-        }
         Some((t, Some(now + (t as f64 * rate as f64).round() as u64)))
     }
 
+    /// The same, if the room is to roll on it: none where the score shows
+    /// the drums falling silent after it, which is the last blow's moment
+    /// and not the room's.
+    fn rolls_on(&self) -> Option<(f32, Option<u64>)> {
+        self.line().filter(|&(t, sounds)| {
+            let last = self.coming.iter().copied().fold(t, f32::max);
+            sounds.is_none() || self.kicks < 8 || self.seen - last < (1.6 * self.kick_gap).max(0.8)
+        })
+    }
+
     /// Whether the two leave the ground for a roll within `beats` beats of
-    /// a blow `until` seconds off: it should leave them both on their feet.
+    /// a blow `until` seconds off, if the drums go on: it should leave them
+    /// both on their feet. (Drums that look to be falling silent may only
+    /// be slow, or uneven.)
     fn rolls_after(&self, until: f32, beats: f32) -> bool {
         self.line()
             .is_some_and(|(t, _)| until > t - self.air() - beats * self.period)
@@ -3038,7 +3066,7 @@ impl Duel {
     /// Whether a hit `until` seconds off sounds while the two are leaving
     /// the ground for a roll, or in the air over it: it gets no blow.
     fn rolls_over(&self, until: f32) -> bool {
-        self.line()
+        self.rolls_on()
             .is_some_and(|(t, _)| until > t - self.air() - 0.1 && until < t + 0.3)
     }
 
@@ -3081,7 +3109,7 @@ impl Duel {
         // Or the first kick of a phrase: as they leave the ground for it on
         // the kick two beats before.
         if land.is_none()
-            && let Some((t, sounds)) = self.line()
+            && let Some((t, sounds)) = self.rolls_on()
             && t >= air + 0.02
             && t <= air + 0.3
             && (sounds.is_some() || self.now.is_none())
@@ -4827,15 +4855,10 @@ impl Driver for Duel {
                     self.told = [s.now; 4];
                     self.forget();
                 }
-                self.now = Some((s.now, s.rate));
-                self.seen = s.secs(s.reach) as f32;
+                self.read_kicks(s);
                 self.heard.clear();
-                self.coming.clear();
                 for h in &s.hits {
                     let secs = s.secs(h.at);
-                    if h.voice == 0 && h.at > s.now {
-                        self.coming.push(secs as f32);
-                    }
                     if h.at > s.now {
                         if h.at > self.asked[h.voice] && secs <= PLAN[h.voice] {
                             self.asked[h.voice] = h.at;
@@ -5139,6 +5162,115 @@ mod tests {
             "{both} blows for a kick and a snare, {} for the snare alone",
             landed(1)
         );
+    }
+
+    /// `fights` fights over a kick and a snare known ahead, as a file's are,
+    /// for `seconds` and then four seconds of nothing: the kick on the steps
+    /// marked in `kicks`, sixteen to the bar, and the snare on two and four.
+    fn drummed(kicks: &str, bpm: f64, seconds: f64, fights: u64) -> Vec<Duel> {
+        use crate::audio::ahead::{Hit, REACH};
+        use crate::audio::{grid, survey};
+        const RATE: f64 = 48_000.0;
+        const FPS: f64 = 60.0;
+        let step = 15.0 / bpm;
+        let mut hits = Vec::new();
+        for k in 0..(seconds / step) as usize {
+            for (voice, steps) in [kicks, "....x.......x..."].into_iter().enumerate() {
+                if steps.as_bytes()[k % 16] == b'x' {
+                    hits.push(Hit {
+                        at: (k as f64 * step * RATE) as u64,
+                        voice,
+                        hit: 0.9,
+                        pitch: 0.5,
+                    });
+                }
+            }
+        }
+        let mut a = Analysis::new();
+        a.idle = 0.0;
+        let mut fights: Vec<Duel> = (0..fights)
+            .map(|seed| {
+                let mut d = Duel::new();
+                d.shuffle(seed);
+                d
+            })
+            .collect();
+        for frame in 1..=((seconds + 4.0) * FPS) as usize {
+            let t = frame as f64 / FPS;
+            let now = (t * RATE) as u64;
+            a.ahead = Some(Ahead::of(&hits, 1, now, now + (REACH * RATE) as u64, RATE as u32));
+            let time = grid::Known {
+                beats: t * bpm / 60.0,
+                period: (60.0 / bpm) as f32,
+                lock: 1.0,
+                hold: 1.0,
+                meter: 4,
+                first: 0,
+            };
+            a.follow(Some(survey::Known {
+                time,
+                part: 0,
+                changes: 0.0,
+                age: t as f32,
+                part_for: t as f32,
+                next_in: 60.0,
+                kind: None,
+                drops: 0.0,
+                drop_age: 60.0,
+                drop_in: 60.0,
+            }));
+            fights.iter_mut().for_each(|d| d.update(&a, 1.0 / FPS as f32));
+        }
+        fights
+    }
+
+    /// Before the drums stop nobody is put down, so that the last blow finds
+    /// the two on their feet; but while they go on, slow or uneven as they
+    /// may be, the fight has its falls, though none as the room is about to
+    /// roll.
+    #[test]
+    fn only_drums_that_stop_keep_the_two_on_their_feet() {
+        let down = |l: &&Landed| matches!(l.out, "launch" | "down" | "throw");
+        for (kicks, bpm) in [
+            ("x.......x.......", 90.0),
+            ("x.....x.x.......", 110.0),
+            ("x......x..x.....", 110.0),
+        ] {
+            // (How long it is from each to the next roll.)
+            let mut falls = Vec::new();
+            for d in drummed(kicks, bpm, 90.0, 12) {
+                for l in d.landed.iter().filter(down) {
+                    let roll = d.landed.iter().find(|r| r.out == "slam" && r.at > l.at);
+                    falls.push(roll.map_or(f64::MAX, |r| r.at - l.at));
+                }
+            }
+            let last = falls.iter().copied().fold(f64::MAX, f64::min);
+            assert!(
+                falls.len() >= 10 && last > 3.0,
+                "{} falls in 18 minutes of {kicks} at {bpm}, one of them {last:.1} s before a roll",
+                falls.len()
+            );
+        }
+        // (Stopping on each beat of the bar in turn.)
+        let ended: usize = (0..4)
+            .map(|beat| {
+                let stop = 14.0 + beat as f64 * 60.0 / 140.0;
+                let last = |l: &Landed| l.out == "finish" && l.at > stop - 1.0;
+                let fights = drummed("x...x...x...x...", 140.0, stop, 15);
+                fights.iter().filter(|d| d.landed.iter().any(last)).count()
+            })
+            .sum();
+        assert!(ended >= 54, "{ended} of 60 fights ended on a last blow");
+        // (And where no roll is near that would keep them on their feet too.)
+        let fell: usize = (0..3)
+            .map(|beat| {
+                let stop = 14.0 + beat as f64 * 60.0 / 100.0;
+                let fights = drummed("x...x...x...x...", 100.0, stop, 100);
+                let late = |l: &&Landed| l.at > stop - 1.7;
+                fights.iter().flat_map(|d| &d.landed).filter(down).filter(late).count()
+            })
+            .sum();
+        assert_eq!(fell, 0, "falls in 300 fights as the drums were about to stop");
     }
 
     /// The room rolls with every phrase: on the first kick of each eight
