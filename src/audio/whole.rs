@@ -582,6 +582,13 @@ const ABOUT: f64 = 0.015;
 /// along a pulse than halfway, beside what falls on the pulses, for the
 /// pulse to be three of something.
 const INSIDE: f32 = 0.15;
+/// Where the net that heard the song whole has two thirds of a pulse over
+/// this many times as likely as the pulse, each at the level it has
+/// likeliest, its word alone makes the pulse three of something. (From 2.5
+/// times on, that lost no right tempo in 1,400 songs, made up and real. The
+/// net is not asked about three halves: in a fast waltz whose pulse is two
+/// beats they are the bar, and it may well count the bars.)
+const NET_THREES: f32 = 5.0;
 /// What makes a beat plain (see `map`), each from where it counts for
 /// nothing to where it counts in full (or, of the third, from where it
 /// takes nothing away to where it leaves nothing): how many times the
@@ -1270,7 +1277,10 @@ fn find(moments: &[Moment], whole: Option<&Words>) -> Option<Found> {
     // beats of a song in 12/8 are three of something too: a net that heard
     // the song whole says which it is, unless the kick and the snare
     // plainly take turns at two of them. Then the threes are a riff's,
-    // played across the beat, and may have led the net astray.
+    // played across the beat, and may have led the net astray. And where
+    // that net is far surer of two of them than of the pulse, its word is
+    // taken alone: the notes may be too soft to show the threes, or fall
+    // halfway as well (six sixteenths, with a stab on every third).
     let within = |pulses: &[usize], from: usize, to: usize| -> Vec<usize> {
         pulses.iter().copied().filter(|&t| t >= from && t < to).collect()
     };
@@ -1278,10 +1288,7 @@ fn find(moments: &[Moment], whole: Option<&Words>) -> Option<Found> {
     for &(a, b, from, to) in &runs {
         let pulse = periods[a..b].iter().sum::<f32>() / (b - a) as f32;
         let two_thirds = pulse * 2.0 / 3.0;
-        let is_three = signs(&curves, &within(&pulses, from, to)).inside >= INSIDE;
-        if !is_three || two_thirds < SHORTEST as f32 {
-            continue;
-        }
+        let is_three = two_thirds >= SHORTEST as f32 && signs(&curves, &within(&pulses, from, to)).inside >= INSIDE;
         let shorter: Vec<f32> = period[from..to].iter().map(|p| p * 2.0 / 3.0).collect();
         // How likely the net has a tempo, at the level it has likeliest.
         // (None for either where no net heard it: the notes alone decide.)
@@ -1295,7 +1302,11 @@ fn find(moments: &[Moment], whole: Option<&Words>) -> Option<Found> {
             let laid: Vec<usize> = lay(&o[from..to], &shorter).iter().map(|t| t + from).collect();
             matches!(plain_level(&signs(&curves, &laid), two_thirds), Some((_, 4)))
         };
-        if likely(pulse) <= likely(two_thirds) || drummed() {
+        // (Two of the three may be shorter than any beat: the level told below
+        // is then twice that.)
+        let (own, other) = (likely(pulse), likely(two_thirds));
+        let sure = own.zip(other).is_some_and(|(own, other)| other > NET_THREES * own);
+        if sure || is_three && (own <= other || drummed()) {
             period[from..to].copy_from_slice(&shorter);
             periods[a..b].iter_mut().for_each(|p| *p *= 2.0 / 3.0);
             dotted = true;
@@ -1628,6 +1639,32 @@ mod tests {
         // And on the click, where it is on the beat.
         let on = (map.beats[10] * RATE - SETTLE + LATE as f64 * RATE).rem_euclid(50.0);
         assert!(on.min(50.0 - on) < 1.5, "{on:.1} moments off the click");
+    }
+
+    #[test]
+    fn a_click_in_threes_is_counted_at_the_beat_the_net_is_sure_of() {
+        for (every, sure_of, beat) in [
+            // Three sixteenths at 122 to the minute, two thirds of which are
+            // too short for a beat; and six.
+            (37, 49.3, 49.3),
+            (74, 49.3, 49.3),
+            // Two beats of a waltz at 182, where the net counts the bars.
+            (66, 99.0, 33.0),
+        ] {
+            let step = A_DOUBLING * (60.0 * RATE as f32 / sure_of / SLOWEST).log2();
+            let mut tempos = [0.005; TEMPOS];
+            tempos[step.round() as usize] = 0.8;
+            let words = Words {
+                said: vec![Said::default(); 1200],
+                tempos: vec![tempos; 1200],
+            };
+            let beats = map_with(&clicks(every, 0, 0), Some(&words)).beats;
+            let apart = (beats[beats.len() - 1] - beats[0]) / (beats.len() - 1) as f64 * RATE;
+            assert!(
+                (apart - beat).abs() < 0.5,
+                "a click every {every}: beats {apart:.1} apart"
+            );
+        }
     }
 
     #[test]

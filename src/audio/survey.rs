@@ -738,10 +738,11 @@ mod tests {
     /// The beats of a song in 12/8 are three eighths each: it is not counted
     /// at one and a half times its tempo. But three eighths of a riff are no
     /// beat where the drums go in fours: that song is not counted at two
-    /// thirds of its own.
+    /// thirds of its own. Nor are three sixteenths, from one stab to the next,
+    /// where the kick is on every beat: that one is not counted at four thirds.
     #[test]
     fn a_song_with_threes_in_it_is_counted_at_its_beat() {
-        for (name, bpm) in [("ballad", 84.0), ("riff", 146.0)] {
+        for (name, bpm) in [("ballad", 84.0), ("riff", 146.0), ("stabs", 128.0)] {
             let (track, song) = surveyed(name);
             for &beat in &track.truth.beats {
                 let known = song

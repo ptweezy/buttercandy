@@ -20,6 +20,7 @@
 - The first beat of each bar is found right more often, and sooner when a song begins.
 - Bars keep their place when the tempo doubles or halves.
 - A music file's beats, bars and parts are worked out from the whole song.
+- Songs with stabs or a riff in threes across the beat, as in much dance music, are counted at the right tempo more often when played from a file.
 - The chord shown is right far more often, and changes less often.
 - The key shown is right more often, starts over with each new song, and changes by mistake far less often.
 - Changes from one part of a song to the next are found far more often, and a part that comes back is known again.

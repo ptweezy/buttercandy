@@ -1635,9 +1635,33 @@ fn riff() -> Track {
     b.finish()
 }
 
-/// The names of the band's songs. (Not the ballad's nor the riff's, which
-/// are there for a test of the survey: what is scored on the band is
-/// scored on these.)
+/// House at 128, the kick on every beat and the snare on two and four,
+/// under a stab and a bass note on every third sixteenth.
+fn stabs() -> Track {
+    let mut b = Band::new("stabs", 12 * 4, 4, |_| 128.0);
+    b.loose = 0.002;
+    b.truth.key = (4, true);
+    let chords = [(40, true), (48, false), (43, false), (50, false)];
+    for bar in 0..12 {
+        let (root, minor) = chords[(bar / 2) % 4];
+        b.chord(b.bar(bar), 4.0, root, minor);
+        b.pat(Inst::Kick, bar, "x...x...x...x...", 1.0);
+        b.pat(Inst::Snare, bar, "....x.......x...", 0.9);
+        b.pat(Inst::Hat, bar, "xoxoxoxoxoxoxoxo", 1.2);
+        let hand = seventh(root + 24, minor);
+        for sixteenth in (0..16).filter(|sixteenth| (16 * bar + sixteenth) % 3 == 0) {
+            let from = b.bar(bar) + 0.25 * sixteenth as f64;
+            b.play(Inst::SynthBass, from, 0.6, root as f32, 1.0, Role::Bass, 0.0);
+            b.strike(Inst::Stab, from, 0.3, &hand, 1.0, 0.0, Role::Tune);
+        }
+    }
+    b.section(0, "groove");
+    b.finish()
+}
+
+/// The names of the band's songs. (Not those of the ballad, the riff and
+/// the stabs, which are there for a test of the survey: what is scored on
+/// the band is scored on these.)
 pub const SONGS: [&str; 12] = [
     "house", "rock", "hiphop", "dnb", "waltz", "piano", "ambient", "funk", "shuffle", "edm", "change", "pop",
 ];
@@ -1659,6 +1683,7 @@ pub fn song(name: &str) -> Track {
         "pop" => pop(),
         "ballad" => ballad(),
         "riff" => riff(),
+        "stabs" => stabs(),
         other => panic!("the band has no song called {other}"),
     }
 }
