@@ -582,12 +582,16 @@ const ABOUT: f64 = 0.015;
 /// along a pulse than halfway, beside what falls on the pulses, for the
 /// pulse to be three of something.
 const INSIDE: f32 = 0.15;
-/// Where the net that heard the song whole has two thirds of a pulse over
-/// this many times as likely as the pulse, each at the level it has
-/// likeliest, its word alone makes the pulse three of something. (From 2.5
-/// times on, that lost no right tempo in 1,400 songs, made up and real. The
-/// net is not asked about three halves: in a fast waltz whose pulse is two
-/// beats they are the bar, and it may well count the bars.)
+/// Where the net that heard the song whole has two thirds of a pulse, or
+/// twice that, over this many times as likely as the pulse at the level it
+/// has likeliest, its word alone makes the pulse three of something. (From
+/// 2.5 times on, that lost no right tempo in 1,400 songs, made up and real.
+/// It does lose made-up ones whose slow beat goes in half time under hats
+/// in triplets, where the net itself is wrong. The net is not asked about
+/// half of two thirds: a slow beat with triplets in it is no less the beat
+/// where the net counts the triplets. Nor about three halves: in a fast
+/// waltz whose pulse is two beats they are the bar, and it may well count
+/// the bars.)
 const NET_THREES: f32 = 5.0;
 /// What makes a beat plain (see `map`), each from where it counts for
 /// nothing to where it counts in full (or, of the third, from where it
@@ -1290,12 +1294,13 @@ fn find(moments: &[Moment], whole: Option<&Words>) -> Option<Found> {
         let two_thirds = pulse * 2.0 / 3.0;
         let is_three = two_thirds >= SHORTEST as f32 && signs(&curves, &within(&pulses, from, to)).inside >= INSIDE;
         let shorter: Vec<f32> = period[from..to].iter().map(|p| p * 2.0 / 3.0).collect();
-        // How likely the net has a tempo, at the level it has likeliest.
-        // (None for either where no net heard it: the notes alone decide.)
-        let likely = |period: f32| {
-            let said = whole.and_then(|w| said_of_run(w, period, from, to))?;
-            said.held.into_iter().flatten().reduce(f32::max)
+        // How likely the net has a tempo at each level, and at the likeliest
+        // of some. (None where no net heard it: the notes alone decide.)
+        let levels = |period: f32| {
+            let said = whole.and_then(|w| said_of_run(w, period, from, to));
+            said.map_or([None; LEVELS.len()], |said| said.held)
         };
+        let likeliest = |held: &[Option<f32>]| held.iter().flatten().copied().reduce(f32::max);
         // Whether the drums plainly go in fours at two of the three. (Laid by
         // the new sound alone, for it is the net's word that is in doubt.)
         let drummed = || {
@@ -1304,9 +1309,11 @@ fn find(moments: &[Moment], whole: Option<&Words>) -> Option<Found> {
         };
         // (Two of the three may be shorter than any beat: the level told below
         // is then twice that.)
-        let (own, other) = (likely(pulse), likely(two_thirds));
-        let sure = own.zip(other).is_some_and(|(own, other)| other > NET_THREES * own);
-        if sure || is_three && (own <= other || drummed()) {
+        let (own, other) = (likeliest(&levels(pulse)), levels(two_thirds));
+        let sure = own
+            .zip(likeliest(&other[1..]))
+            .is_some_and(|(own, other)| other > NET_THREES * own);
+        if sure || is_three && (own <= likeliest(&other) || drummed()) {
             period[from..to].copy_from_slice(&shorter);
             periods[a..b].iter_mut().for_each(|p| *p *= 2.0 / 3.0);
             dotted = true;
@@ -1650,6 +1657,9 @@ mod tests {
             (74, 49.3, 49.3),
             // Two beats of a waltz at 182, where the net counts the bars.
             (66, 99.0, 33.0),
+            // A slow beat at 54, counted twice as fast, where the net counts
+            // the triplets in it.
+            (111, 37.0, 55.5),
         ] {
             let step = A_DOUBLING * (60.0 * RATE as f32 / sure_of / SLOWEST).log2();
             let mut tempos = [0.005; TEMPOS];
