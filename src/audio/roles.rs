@@ -29,7 +29,8 @@ impl Analysis {
     /// `note_pitch` follows it for `FOLLOW` longer: where it settled stands
     /// there by then, the newest note's first, until four more have come.
     ///
-    /// Called before the hop's look is heard, and before another song that
-    /// is told in the same hop: that song's `begin_song_roles` follows.
+    /// Called before another song that is told in the same hop: that song's
+    /// `begin_song_roles` follows. (And before `hear_roles` is told of a
+    /// look up to six hops older than the note.)
     pub(super) fn hear_note(&mut self, _pitch: f32, _hard: f32, _at: f64) {}
 }

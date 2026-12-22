@@ -164,7 +164,7 @@ pub(super) struct KeyBelief {
     /// The form net's last word on how long ago the part began, in half
     /// seconds (and longer ago than it tells); how long that is on average;
     /// and how long the song has gone on (seconds).
-    ago: [f32; SINCE + 1],
+    pub(super) ago: [f32; SINCE + 1],
     age: f32,
     song: f32,
     weighed: Box<Weighed>,

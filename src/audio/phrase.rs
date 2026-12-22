@@ -581,9 +581,8 @@ impl Phrase {
 }
 
 impl Analysis {
-    /// A hop of the music, after the nets (which have something new to say
-    /// only where a look came in it): the lines go on with the grid's own
-    /// bars, and with the form net's word.
+    /// A hop of the music, after the nets: the lines go on with the grid's
+    /// own bars, and with the form net's word.
     pub(super) fn hear_phrase(&mut self) {
         let at = At::of(&self.grid, &self.form);
         self.phrase.hear(&at, self.pace);

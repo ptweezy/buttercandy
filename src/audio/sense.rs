@@ -16,10 +16,11 @@
 //! time (`analysis::PACE`, 200 a second), and makes a look of it twenty
 //! times a second (looks.rs):
 //!
-//! - `hear_level` and `hear_arc` are told of each look, and `hear_roles`
+//! - `hear_level` is told of each look as it comes, `hear_arc` six hops
+//!   later, after the nets (`Analysis::hear_look`), and so is `hear_roles`
 //!   where there is a mind; `hear_phrase` and `hear_pull` of each hop,
-//!   whether a look came in it or not (what the nets say is new only where
-//!   one did); `hear_note` of each note, where there is a mind.
+//!   whether a net said something new in it or not; `hear_note` of each
+//!   note, where there is a mind.
 //! - Hops and looks go on through silences and pauses, as silence. Music
 //!   is taken to have stopped a second and a half after its last sound
 //!   (through a microphone, which goes on hearing the room, only where that

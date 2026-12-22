@@ -673,6 +673,8 @@ fn correlation(v: &[f32; 12], p: impl Fn(usize) -> f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    use super::super::analysis::Analysis;
+    use super::super::ring::Tap;
     use super::*;
 
     /// Chroma holding these pitch classes, at these strengths.
@@ -936,5 +938,27 @@ mod tests {
         h.hear_net(&answer);
         assert!(h.chords_heard[16] > 0.9999 && h.chords_heard[0] < 1e-4);
         assert!(h.keys_heard.iter().all(|p| (p - 0.04).abs() < 1e-6));
+    }
+
+    #[test]
+    fn the_key_is_told_where_a_part_begins() {
+        // At every look, by the form net's word on that same look.
+        let tap = Tap::new();
+        let mut a = Analysis::new();
+        let mut told = 0;
+        for hop in 0..400 {
+            let sound = |t: f32| [262.0, 330.0, 392.0].map(|hz| 0.1 * (std::f32::consts::TAU * hz * t).sin());
+            let piece: Vec<f32> = (0..240)
+                .map(|i| sound((hop * 240 + i) as f32 / 48_000.0).iter().sum())
+                .collect();
+            tap.push_interleaved(&piece, 1);
+            a.update(Some(&tap), 0.005);
+            // (Once there has been music for a while.)
+            if let Some(said) = a.form_said.filter(|_| hop >= 100) {
+                assert_eq!(a.chords.believed_by_song.ago, said.ago, "at hop {hop}");
+                told += 1;
+            }
+        }
+        assert_eq!(told, 30);
     }
 }

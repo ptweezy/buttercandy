@@ -410,7 +410,12 @@ mod tests {
             let looks = read_looks(&dir.join(format!("{name}.looks")));
             let lines = std::fs::read_to_string(dir.join(format!("{name}.tsv"))).expect("its lines");
             let thinks = lines.lines().filter(|l| l.starts_with("think\t")).count();
-            let cues = thought(&looks);
+            let mut cues = thought(&looks);
+            // (A stream may end before the mind has had its turn at the last
+            // look: `Analysis::hear_look`.)
+            if cues.len() == thinks + 1 {
+                cues.pop_if(|(at, _)| *at + 1 == looks.len());
+            }
             let mut text = String::new();
             for (k, (at, c)) in cues.iter().enumerate() {
                 write!(text, "{name}\t{k}\t{at}").unwrap();
