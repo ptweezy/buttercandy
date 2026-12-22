@@ -30,7 +30,7 @@ use super::demo::DemoSynth;
 use super::id3;
 use super::resample::Resampler;
 use super::ring::SpscRing;
-use super::survey::{Song, Surveyor};
+use super::survey::{self, Song, Surveyor};
 
 /// Size of the decoded cover art handed to the UI.
 pub const ART_SIZE: u32 = 256;
@@ -641,19 +641,18 @@ fn survey(shared: &Arc<PlayerShared>, stop: &mut Arc<AtomicBool>, file: Option<(
     let Some((_, path)) = file else { return };
     *stop = Arc::new(AtomicBool::new(false));
     let (shared, stop, path) = (shared.clone(), stop.clone(), path.to_path_buf());
-    let rate = shared.rate.load(Ordering::Relaxed);
     let _ = std::thread::Builder::new().name("survey".into()).spawn(move || {
-        let Ok(mut stream) = open(&path).and_then(|opened| Stream::new(opened, rate)) else {
+        let Ok(mut stream) = open(&path).and_then(|opened| Stream::new(opened, survey::RATE)) else {
             return;
         };
-        let mut surveyor = Surveyor::new(rate);
+        let mut surveyor = Surveyor::new();
         // (Written here, and handed over a piece at a time: the render
         // thread never waits on the hearing.)
         let mut heard = Song::new(id);
         let mut piece = Vec::new();
         while !heard.done {
             piece.clear();
-            let more = matches!(stream.pump(rate, &mut piece), Ok(true));
+            let more = matches!(stream.pump(survey::RATE, &mut piece), Ok(true));
             surveyor.hear(&piece, &mut heard);
             if !more {
                 surveyor.finish(&mut heard);
@@ -907,7 +906,7 @@ mod tests {
         }
     }
 
-    /// Interleaved stereo at `RATE_OUT` as a 16-bit WAV.
+    /// Interleaved stereo at `RATE_IN` as a 16-bit WAV.
     fn stereo_wav(path: &Path, audio: &[f32]) {
         let n = (audio.len() / 2) as u32;
         let mut bytes = Vec::with_capacity(44 + audio.len() * 2);
@@ -917,8 +916,8 @@ mod tests {
         bytes.extend_from_slice(&16u32.to_le_bytes());
         bytes.extend_from_slice(&1u16.to_le_bytes()); // PCM
         bytes.extend_from_slice(&2u16.to_le_bytes()); // stereo
-        bytes.extend_from_slice(&RATE_OUT.to_le_bytes());
-        bytes.extend_from_slice(&(RATE_OUT * 4).to_le_bytes());
+        bytes.extend_from_slice(&RATE_IN.to_le_bytes());
+        bytes.extend_from_slice(&(RATE_IN * 4).to_le_bytes());
         bytes.extend_from_slice(&4u16.to_le_bytes());
         bytes.extend_from_slice(&16u16.to_le_bytes());
         bytes.extend_from_slice(b"data");
@@ -947,10 +946,14 @@ mod tests {
     fn a_file_is_heard_through_when_it_is_loaded() {
         let track = crate::audio::band::song("house");
         let path = std::env::temp_dir().join(format!("buttercandy-survey-{}.wav", std::process::id()));
-        stereo_wav(&path, &track.audio);
+        // (File and output are at a rate at which a hop is no whole number of
+        // samples: what is told of the song keeps time with it all the same.)
+        let mut audio = Vec::new();
+        Resampler::new(RATE_OUT, RATE_IN).process(&track.audio, &mut audio);
+        stereo_wav(&path, &audio);
 
         let shared = Arc::new(PlayerShared::new());
-        shared.rate.store(RATE_OUT, Ordering::Relaxed);
+        shared.rate.store(RATE_IN, Ordering::Relaxed);
         let (commands, command_rx) = mpsc::channel();
         let (events, _event_rx) = mpsc::channel();
         let thread_shared = shared.clone();
@@ -980,9 +983,12 @@ mod tests {
             assert!(song.at(track.truth.seconds - 2.0).is_some());
             // Its beats are the ones found in the whole of it: in the
             // intro, where only what falls between the beats sounds, they
-            // are where the kick has them once it comes in.
-            for &beat in track.truth.beats.iter().filter(|b| (1.0..7.0).contains(*b)) {
-                let on = song.at(beat).expect("known in the intro").time.beats;
+            // are where the kick has them once it comes in. And in its last
+            // seconds they are still where the song has them.
+            let end = track.truth.seconds;
+            let looked_at = |b: &&f64| (1.0..7.0).contains(*b) || (end - 7.0..end - 1.0).contains(*b);
+            for &beat in track.truth.beats.iter().filter(looked_at) {
+                let on = song.at(beat).expect("known at both its ends").time.beats;
                 assert!((on - on.round()).abs() < 0.12, "the beat at {beat:.2} s is at {on:.2}");
             }
         }

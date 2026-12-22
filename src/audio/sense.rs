@@ -939,7 +939,7 @@ pub(crate) mod tests {
     #[test]
     fn a_file_is_sensed_alike_at_every_frame_rate() {
         let audio = &band::song("pop").audio[..2 * 24 * band::RATE as usize];
-        let (mut song, mut surveyor) = (Song::new(1), Surveyor::new(band::RATE));
+        let (mut song, mut surveyor) = (Song::new(1), Surveyor::new());
         surveyor.hear(audio, &mut song);
         surveyor.finish(&mut song);
         // (A beat, at 116 a minute, is seen at seven moments at most.)

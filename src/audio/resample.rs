@@ -1,8 +1,9 @@
 //! Polyphase windowed-sinc resampler for interleaved stereo.
 //!
 //! Decoded audio arrives at the file's sample rate and has to leave at the
-//! output device's. A 32-tap Kaiser-windowed sinc with 256 interpolated phases
-//! is transparent for playback and costs a few million multiply-adds a second.
+//! output device's, or at the one a file is heard through at (survey.rs). A
+//! 32-tap Kaiser-windowed sinc with 256 interpolated phases is transparent for
+//! playback and costs a few million multiply-adds a second.
 
 const TAPS: usize = 32;
 const PHASES: usize = 256;

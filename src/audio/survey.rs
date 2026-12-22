@@ -20,7 +20,7 @@
 //! Until the first of those, and past where the last of them reaches,
 //! the beats are the ones the surveyor's own grid counted as it went:
 //! what the render thread's own analyzer would have found, hearing the
-//! same sound the same way; but with more of the song to go by, a bar
+//! same sound much the same way; but with more of the song to go by, a bar
 //! begins where it does for most of the bars around; and the song's
 //! beginning, which a grid hears before it has hold of the music, is
 //! counted backwards: a second grid is told the song's first minute from
@@ -38,8 +38,15 @@ use super::parts::Parts;
 use super::ring::Tap;
 use super::whole::{self, Heard, Map};
 
-/// How often the surveyor looks at what its analyzer has heard, in seconds.
-const STEP: f64 = 0.01;
+/// The rate a file is heard through at, whatever rate it is played at. Its
+/// beats, bars and parts, as found in the whole of it, are timed by counting
+/// hops, each as `PACE` long, and at this rate a hop is just that: 240
+/// samples. (At 44.1 kHz it is half a sample longer: four minutes into a
+/// song they would be told half a second early.)
+pub const RATE: u32 = 48_000;
+/// How often the surveyor looks at what its analyzer has heard: every
+/// hundredth of a second, in frames.
+const STEP: u64 = RATE as u64 / 100;
 /// How firmly the grid must hold the music, and for how many beats
 /// running at one tempo (each as long as the middle one of them, to
 /// within `STEADY`), before its beats are written down, and the song's
@@ -336,19 +343,16 @@ fn back(hops: &[Hop]) -> Vec<f64> {
 pub struct Surveyor {
     analysis: Analysis,
     tap: Tap,
-    rate: u32,
-    /// Frames to a step; frames heard, and at which the next step is.
-    step: u64,
+    /// Frames heard, and at which the next step is.
     fed: u64,
     next: u64,
     scribe: Scribe,
 }
 
 impl Surveyor {
-    pub fn new(rate: u32) -> Self {
+    pub fn new() -> Self {
         let tap = Tap::new();
-        tap.set_rate(rate);
-        let step = (STEP * rate as f64).round().max(1.0) as u64;
+        tap.set_rate(RATE);
         let mut analysis = Analysis::new();
         analysis.hops = Some(Vec::new());
         analysis.looks = Some(Vec::new());
@@ -356,16 +360,14 @@ impl Surveyor {
         Self {
             analysis,
             tap,
-            rate,
-            step,
             fed: 0,
-            next: step,
+            next: STEP,
             scribe: Scribe::new(),
         }
     }
 
-    /// Hear `frames` more of the file (interleaved stereo), writing what
-    /// is found in them into `song`.
+    /// Hear `frames` more of the file (interleaved stereo at `RATE`),
+    /// writing what is found in them into `song`.
     pub fn hear(&mut self, frames: &[f32], song: &mut Song) {
         let mut rest = &frames[..frames.len() & !1];
         while !rest.is_empty() {
@@ -374,9 +376,8 @@ impl Surveyor {
             self.fed += (n / 2) as u64;
             rest = &rest[n..];
             if self.fed >= self.next {
-                self.analysis
-                    .update(Some(&self.tap), self.step as f32 / self.rate as f32);
-                let seconds = self.fed as f64 / self.rate as f64;
+                self.analysis.update(Some(&self.tap), STEP as f32 / RATE as f32);
+                let seconds = self.fed as f64 / RATE as f64;
                 if let Some(hops) = &mut self.analysis.hops {
                     hops.drain(..).for_each(|hop| self.scribe.keep(hop));
                 }
@@ -385,10 +386,10 @@ impl Surveyor {
                 }
                 self.scribe
                     .look(seconds, &self.analysis.grid, &self.analysis.form, song);
-                self.next += self.step;
+                self.next += STEP;
             }
         }
-        song.heard = self.fed as f64 / self.rate as f64;
+        song.heard = self.fed as f64 / RATE as f64;
     }
 
     /// The file has been heard to its end: write what is found in the
@@ -651,7 +652,7 @@ mod tests {
     /// A song of the band's, surveyed whole.
     fn surveyed(name: &str) -> (band::Track, Song) {
         let track = band::song(name);
-        let mut surveyor = Surveyor::new(band::RATE);
+        let mut surveyor = Surveyor::new();
         let mut song = Song::new(1);
         for piece in track.audio.chunks(4096) {
             surveyor.hear(piece, &mut song);
@@ -670,7 +671,7 @@ mod tests {
         for name in band::SONGS {
             let track = band::song(name);
             let start = std::time::Instant::now();
-            let mut surveyor = Surveyor::new(band::RATE);
+            let mut surveyor = Surveyor::new();
             let mut song = Song::new(1);
             for piece in track.audio.chunks(4096) {
                 surveyor.hear(piece, &mut song);
@@ -780,7 +781,7 @@ mod tests {
     #[test]
     fn a_songs_beats_are_found_again_as_more_of_it_is_heard() {
         let track = band::song("house");
-        let mut surveyor = Surveyor::new(band::RATE);
+        let mut surveyor = Surveyor::new();
         let mut song = Song::new(1);
         // Half a minute in: found once, in the first twenty seconds, and
         // known from the first second, where the grid that heard them

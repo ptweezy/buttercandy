@@ -34,7 +34,9 @@ use crate::support::Support;
 use crate::ui::Input;
 use crate::ui::view::{Loudness, Model, Popover, TrackRow, UpdateCheck};
 
-const RATE: u32 = 48_000;
+/// The rate of a take's music: the one a file is heard through at, for its
+/// survey is handed the music as it is.
+const RATE: u32 = crate::audio::survey::RATE;
 
 fn mock_tracks() -> Vec<TrackRow> {
     [
@@ -424,7 +426,7 @@ fn demo_file(solo: Option<usize>, played: u64) -> Vec<f32> {
 /// before it plays, if that is infinite), handing over what it has found as
 /// it goes, and what it finds in the whole of the file once at its end.
 fn survey(music: &[f32], speed: f32, fps: f32, frames: usize) -> Vec<Option<Known>> {
-    let mut surveyor = Surveyor::new(RATE);
+    let mut surveyor = Surveyor::new();
     // (Written by the survey, and taken by the picture's copy.)
     let mut heard = Song::new(1);
     let mut song = Song::new(1);
