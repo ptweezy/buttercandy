@@ -30,7 +30,7 @@ use super::demo::DemoSynth;
 use super::id3;
 use super::resample::Resampler;
 use super::ring::SpscRing;
-use super::survey::{Song, Surveyor};
+use super::survey::{self, Song, Surveyor};
 
 /// Size of the decoded cover art handed to the UI.
 pub const ART_SIZE: u32 = 256;
@@ -421,13 +421,24 @@ fn decode_art(bytes: &[u8]) -> Option<Vec<u8>> {
     Some(img.to_rgba8().into_raw())
 }
 
+/// No file is at so low a rate but a broken one. (At a rate of nothing, what
+/// is made of its first samples would never end.)
+const LEAST_RATE: u32 = 1000;
+
+fn playable(rate: u32) -> Result<u32, String> {
+    match rate {
+        ..LEAST_RATE => Err(format!("unsupported file (a sample rate of {rate} Hz)")),
+        _ => Ok(rate),
+    }
+}
+
 impl Stream {
     fn new(opened: Opened, out_rate: u32) -> Result<Self, String> {
         let options = AudioDecoderOptions::default().gapless(opened.gapless);
         let decoder = symphonia::default::get_codecs()
             .make_audio_decoder(&opened.params, &options)
             .map_err(|e| format!("unsupported codec ({e})"))?;
-        let in_rate = opened.params.sample_rate.unwrap_or(44_100);
+        let in_rate = playable(opened.params.sample_rate.unwrap_or(44_100))?;
         Ok(Self {
             format: opened.format,
             decoder,
@@ -472,7 +483,7 @@ impl Stream {
             // seek bar, and the song as heard through); in MP3, as a silent
             // frame in its place, so that the sound before it dies away.
             let rate = match rate.or_else(|| self.stand_in(&packet)) {
-                Some(rate) => rate,
+                Some(rate) => playable(rate)?,
                 None => {
                     let frames = silence(self.heard_dur(&packet), self.time_base, self.in_rate);
                     if frames == 0 {
@@ -630,25 +641,29 @@ fn survey(shared: &Arc<PlayerShared>, stop: &mut Arc<AtomicBool>, file: Option<(
     let Some((_, path)) = file else { return };
     *stop = Arc::new(AtomicBool::new(false));
     let (shared, stop, path) = (shared.clone(), stop.clone(), path.to_path_buf());
-    let rate = shared.rate.load(Ordering::Relaxed);
     let _ = std::thread::Builder::new().name("survey".into()).spawn(move || {
-        let Ok(mut stream) = open(&path).and_then(|opened| Stream::new(opened, rate)) else {
+        let Ok(mut stream) = open(&path).and_then(|opened| Stream::new(opened, survey::RATE)) else {
             return;
         };
-        let mut surveyor = Surveyor::new(rate);
+        let mut surveyor = Surveyor::new();
         // (Written here, and handed over a piece at a time: the render
         // thread never waits on the hearing.)
         let mut heard = Song::new(id);
         let mut piece = Vec::new();
         while !heard.done {
             piece.clear();
-            heard.done = !matches!(stream.pump(rate, &mut piece), Ok(true));
+            let more = matches!(stream.pump(survey::RATE, &mut piece), Ok(true));
             surveyor.hear(&piece, &mut heard);
+            if !more {
+                surveyor.finish(&mut heard);
+            }
             if stop.load(Ordering::Relaxed) {
                 return;
             }
             match shared.song.lock() {
-                Ok(mut song) if song.id == id => song.take(&heard),
+                // (The same file may have been begun again since the sign was
+                // looked for: the song is another one then, of the same id.)
+                Ok(mut song) if song.id == id && !stop.load(Ordering::Relaxed) => song.take(&heard),
                 _ => return,
             }
         }
@@ -811,6 +826,11 @@ mod tests {
     const RATE_IN: u32 = 44_100;
     const RATE_OUT: u32 = 48_000;
     const PEAK: f32 = 30_000.0 / 32_768.0;
+    /// How long a test waits for a whole song to be heard before it gives up.
+    /// Long: on a small machine that runs the other tests beside it, that
+    /// takes many times what it does alone. (The wait is only there so that
+    /// a hearing that never ends is told of.)
+    const PATIENCE: Duration = Duration::from_secs(300);
 
     /// A mono 16-bit WAV whose samples ramp from zero to `PEAK`, so the value
     /// of a sample says where in the file it came from.
@@ -886,7 +906,7 @@ mod tests {
         }
     }
 
-    /// Interleaved stereo at `RATE_OUT` as a 16-bit WAV.
+    /// Interleaved stereo at `RATE_IN` as a 16-bit WAV.
     fn stereo_wav(path: &Path, audio: &[f32]) {
         let n = (audio.len() / 2) as u32;
         let mut bytes = Vec::with_capacity(44 + audio.len() * 2);
@@ -896,8 +916,8 @@ mod tests {
         bytes.extend_from_slice(&16u32.to_le_bytes());
         bytes.extend_from_slice(&1u16.to_le_bytes()); // PCM
         bytes.extend_from_slice(&2u16.to_le_bytes()); // stereo
-        bytes.extend_from_slice(&RATE_OUT.to_le_bytes());
-        bytes.extend_from_slice(&(RATE_OUT * 4).to_le_bytes());
+        bytes.extend_from_slice(&RATE_IN.to_le_bytes());
+        bytes.extend_from_slice(&(RATE_IN * 4).to_le_bytes());
         bytes.extend_from_slice(&4u16.to_le_bytes());
         bytes.extend_from_slice(&16u16.to_le_bytes());
         bytes.extend_from_slice(b"data");
@@ -908,14 +928,32 @@ mod tests {
         File::create(path).unwrap().write_all(&bytes).unwrap();
     }
 
+    /// A broken file whose header gives it a rate of nothing is refused. (It
+    /// was resampled without end, into all the memory there is.)
+    #[test]
+    fn a_file_at_no_rate_is_refused() {
+        let path = std::env::temp_dir().join(format!("buttercandy-no-rate-{}.wav", std::process::id()));
+        ramp_wav(&path, 0.1);
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes[24..28].fill(0);
+        std::fs::write(&path, &bytes).unwrap();
+        let refused = decode(&path, RATE_OUT).expect_err("a rate of nothing");
+        assert!(refused.starts_with("unsupported file ("), "{refused}");
+        let _ = std::fs::remove_file(&path);
+    }
+
     #[test]
     fn a_file_is_heard_through_when_it_is_loaded() {
         let track = crate::audio::band::song("house");
         let path = std::env::temp_dir().join(format!("buttercandy-survey-{}.wav", std::process::id()));
-        stereo_wav(&path, &track.audio);
+        // (File and output are at a rate at which a hop is no whole number of
+        // samples: what is told of the song keeps time with it all the same.)
+        let mut audio = Vec::new();
+        Resampler::new(RATE_OUT, RATE_IN).process(&track.audio, &mut audio);
+        stereo_wav(&path, &audio);
 
         let shared = Arc::new(PlayerShared::new());
-        shared.rate.store(RATE_OUT, Ordering::Relaxed);
+        shared.rate.store(RATE_IN, Ordering::Relaxed);
         let (commands, command_rx) = mpsc::channel();
         let (events, _event_rx) = mpsc::channel();
         let thread_shared = shared.clone();
@@ -933,7 +971,7 @@ mod tests {
             if shared.song.lock().unwrap().done {
                 break;
             }
-            assert!(start.elapsed() < Duration::from_secs(60), "the survey never ended");
+            assert!(start.elapsed() < PATIENCE, "the survey never ended");
             std::thread::sleep(Duration::from_millis(5));
         }
         {
@@ -943,6 +981,16 @@ mod tests {
             let known = song.at(1.0).expect("the song's time, a second in");
             assert!((60.0 / known.time.period - 124.0).abs() < 1.5);
             assert!(song.at(track.truth.seconds - 2.0).is_some());
+            // Its beats are the ones found in the whole of it: in the
+            // intro, where only what falls between the beats sounds, they
+            // are where the kick has them once it comes in. And in its last
+            // seconds they are still where the song has them.
+            let end = track.truth.seconds;
+            let looked_at = |b: &&f64| (1.0..7.0).contains(*b) || (end - 7.0..end - 1.0).contains(*b);
+            for &beat in track.truth.beats.iter().filter(looked_at) {
+                let on = song.at(beat).expect("known at both its ends").time.beats;
+                assert!((on - on.round()).abs() < 0.12, "the beat at {beat:.2} s is at {on:.2}");
+            }
         }
         // Stopped, there is no song.
         commands.send(Cmd::Stop).unwrap();
@@ -1080,7 +1128,7 @@ mod tests {
         let (mut sought, mut since) = (false, 0u64);
         let start = Instant::now();
         loop {
-            assert!(start.elapsed() < Duration::from_secs(60), "timed out");
+            assert!(start.elapsed() < PATIENCE, "timed out");
             shared.honour_flush(tap.written());
             let n = shared.ring.pop(&mut buf);
             if n == 0 {

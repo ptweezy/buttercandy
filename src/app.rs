@@ -14,6 +14,7 @@ use winit::window::{CursorIcon, Fullscreen, Theme, Window, WindowId};
 
 use crate::Opts;
 use crate::audio::analysis::BINS;
+use crate::audio::ear::Ear;
 use crate::audio::volume::SystemVolume;
 use crate::audio::{AudioEvent, Engine, Source};
 use crate::gfx::presets::{self, GENRES, PRESETS};
@@ -66,7 +67,7 @@ struct Running {
     /// The preset last shown in each genre, to come back to.
     last_in_genre: Vec<usize>,
     palette: usize,
-    last_cycle: f32,
+    last_cycle: f64,
 
     input: Input,
     dropping: bool,
@@ -394,7 +395,11 @@ impl Running {
         let Some(track) = self.tracks.get(index) else { return };
         self.has_art = false;
         match self.engine.play_file(track.id, track.path.clone()) {
-            Ok(()) => self.current = Some(index),
+            Ok(()) => {
+                self.current = Some(index);
+                // (Another song, from its first sound.)
+                self.stage.analysis.expect_song();
+            }
             Err(e) => self.toast(e),
         }
     }
@@ -609,6 +614,7 @@ impl Running {
             Action::StartDemo => match self.engine.start_demo() {
                 Ok(()) => {
                     self.current = None;
+                    self.stage.analysis.expect_song();
                     self.toast("Playing the demo track");
                 }
                 Err(e) => self.toast(e),
@@ -643,6 +649,10 @@ impl Running {
                 Source::Player | Source::Demo => {
                     let paused = !self.engine.paused();
                     self.engine.set_paused(paused);
+                    if !paused {
+                        // (The same song going on, and no new one.)
+                        self.stage.analysis.expect_same();
+                    }
                 }
                 Source::System | Source::Mic => {
                     self.engine.stop();
@@ -662,6 +672,8 @@ impl Running {
                 let d = self.engine.duration();
                 if d > 0.0 {
                     self.engine.seek(f as f64 * d);
+                    // (Another place in the same song, and no new one.)
+                    self.stage.analysis.expect_same();
                 }
             }
             Action::SetVolume(v) => self.set_volume(v),
@@ -838,6 +850,10 @@ impl Running {
                         self.step_track(1);
                     }
                 }
+                AudioEvent::Moved(name) => {
+                    self.toast(format!("Listening to {name}"));
+                    self.device = name;
+                }
                 AudioEvent::DeviceLost(msg) => self.toast(msg),
             }
         }
@@ -887,6 +903,10 @@ impl Running {
                 "g" => self.step_genre(1),
                 "k" => {
                     self.settings.show_key = !self.settings.show_key;
+                    self.touch_settings();
+                }
+                "e" => {
+                    self.settings.show_ear = !self.settings.show_ear;
                     self.touch_settings();
                 }
                 "s" => self.snapshot(),
@@ -1025,6 +1045,11 @@ impl Running {
         }
         self.audio_events();
 
+        // (Music from elsewhere is listened to for where its songs begin;
+        // of a file or the demo, the app knows.)
+        let elsewhere = matches!(self.engine.source, Source::System | Source::Mic);
+        self.stage.analysis.songs_by_ear(elsewhere);
+        self.stage.analysis.heard_by(self.engine.source);
         self.stage.analysis.update(self.engine.active_tap(), dt);
         // What the music holds next, when it is played here.
         let a = &self.stage.analysis;
@@ -1037,7 +1062,7 @@ impl Running {
         // if no beat comes).
         let cycle = self.settings.auto_cycle as f32;
         if cycle > 0.0 {
-            let elapsed = self.stage.time - self.last_cycle;
+            let elapsed = (self.stage.time - self.last_cycle) as f32;
             // (A beat that has only just been told: within this frame, or
             // the burst of sound it arrived in.)
             let on_beat = self.stage.analysis.beat.ages[0] < dt + 0.03;
@@ -1091,6 +1116,7 @@ impl Running {
                     a.melody,
                 ]
             },
+            ear: Ear::of(&self.stage.analysis),
             dropping: self.dropping,
             updates: self.updater.is_some(),
             version_note: &self.version_note,

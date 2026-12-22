@@ -53,8 +53,9 @@ const LOOK_EVERY: Duration = Duration::from_millis(200);
 /// hear (a Bluetooth speaker is told of each): those in between are
 /// dropped, and the last one always arrives.
 const PACE: Duration = Duration::from_millis(15);
-/// How long [`SystemVolume::watch`] waits for the first answer.
-const FIRST_LOOK: Duration = Duration::from_millis(150);
+/// How long [`SystemVolume::watch`] waits for the first answer. (Longer in
+/// a test: on a busy machine the thread may be late in getting its turn.)
+const FIRST_LOOK: Duration = Duration::from_millis(if cfg!(test) { 5_000 } else { 150 });
 /// Two levels closer than this are the same.
 const SAME: f32 = 1e-4;
 
