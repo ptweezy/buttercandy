@@ -4,12 +4,11 @@ use std::path::{Path, PathBuf};
 
 use super::super::analysis::{Analysis, PACE};
 use super::super::band::{self, RATE, Track};
-use super::super::ear::KIND_SURE;
 use super::super::form::{Form, KIND, KINDS, SINCE, Said};
 use super::super::grid::{Grid, Told};
 use super::super::judge::Score;
 use super::super::phrase::{At, HELD, Phrase, SURE};
-use super::super::real::{self, each, keep};
+use super::super::real::{self, KIND_SURE, each, keep};
 use super::super::ring::Tap;
 use super::super::{player, scores};
 

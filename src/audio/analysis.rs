@@ -1266,6 +1266,9 @@ pub struct Analysis {
     /// asks for them kept.
     pub(super) looker: Looker,
     pub looks: Option<Vec<Look>>,
+    /// The newest look, until each net has been asked about it, and how
+    /// many hops ago it came (`hear_look`).
+    look: Option<(Look, usize)>,
     /// The net that weighs up the song from those looks (mind.rs), where
     /// this analyzer has one: see `mindful`.
     pub(super) mind: Option<Mind>,
@@ -1532,6 +1535,7 @@ impl Analysis {
             told: None,
             looker: Looker::new(),
             looks: None,
+            look: None,
             mind: None,
             pulse: pulse_net(),
             first: 0.0,
@@ -1828,19 +1832,26 @@ impl Analysis {
     }
 
     /// What sounds next is another song: for whoever plays the music to
-    /// say when a file is loaded. (Music from elsewhere is heard to be
-    /// another song: after a silence, or where it plainly becomes other
-    /// music.)
+    /// say when a file is loaded, or begun again. (Music from elsewhere is
+    /// heard to be another song: after a silence, or where it plainly
+    /// becomes other music.)
     pub fn expect_song(&mut self) {
         self.grid.expect_another();
     }
 
-    /// What sounds next is the same song going on: after a pause, or from
-    /// another place in it. (Whatever the mind makes of the leap, for the
-    /// next few seconds it is no other song.)
+    /// What sounds next is the same song going on, after a pause. (Whatever
+    /// the mind makes of the gap, for the next few seconds it is no other
+    /// song.)
     pub fn expect_same(&mut self) {
         self.grid.expect_same();
         self.same_for = SAME_FOR;
+    }
+
+    /// What sounds next is the same song from another place in it: at what
+    /// bar of its lines it goes on is not known.
+    pub fn expect_leap(&mut self) {
+        self.expect_same();
+        self.phrase.leap();
     }
 
     /// Show the music's time and form as they are `known` from having
@@ -1901,10 +1912,9 @@ impl Analysis {
     /// - by the silence before it, or on the word of whoever plays the
     ///   music: about a tenth of a second after its first sound;
     /// - by the mind, some seconds in: at the hop after the one the mind says
-    ///   so in, whose look and notes the parts heard as before, or later
-    ///   where it was held back (`tell_allowed`). The grid takes the last
-    ///   second and a half for the new song's (and as much more as it was
-    ///   held back for);
+    ///   so in, whose notes the parts heard as before, or later where it was
+    ///   held back (`tell_allowed`). The grid takes the last second and a
+    ///   half for the new song's (and as much more as it was held back for);
     /// - by the grid, where the music goes on at another tempo with another
     ///   sound: the last four seconds are the new song's.
     ///
@@ -2611,31 +2621,53 @@ impl Analysis {
         if let (Some(look), Some(looks)) = (look, &mut self.looks) {
             looks.push(look);
         }
-        let look = look.map(|look| if room { looks::silenced(&look) } else { look });
+        if let Some(look) = look {
+            self.look = Some((if room { looks::silenced(&look) } else { look }, 0));
+        }
         // (Each part begins again with another song too, whose first sounds
-        // it has heard by now; before this hop's look, which is the new
-        // song's.)
+        // it has heard by now.)
         if begun {
             self.begin_song_parts(self.song_ago());
         }
-        // The nets' word on each look, and each part's.
-        if let Some(look) = &look {
-            self.hear_pulse(look);
-            self.hear_level(look);
-            self.hear_chords(look, music);
-            self.hear_form(look);
-            self.hear_who(look);
-        }
-        // (The mind may say that another song has begun, with no silence
-        // before it and at whatever tempo: the grid is told, and counts it
-        // unless it has told of that song itself.)
         self.same_for = (self.same_for - dt).max(0.0);
-        if let Some(look) = &look {
-            self.hear_mind(look);
-            self.hear_arc(look);
-        }
+        self.hear_look();
         self.hear_phrase();
         self.hear_pull();
+    }
+
+    /// The nets' word on the newest look, and each part's. The nets take
+    /// turns, two hops apart: asked all at once they would make that one hop
+    /// several times as long as the rest, and the frame of the picture it is
+    /// heard in late. (Two, so that a piece of sound of 10 ms, which is
+    /// heard in one frame, has one of them at most. A Mac's pieces are a
+    /// little longer, and have two now and then.) So the last of them has
+    /// its say 30 ms after the first.
+    fn hear_look(&mut self) {
+        let Some((look, hops)) = self.look.take() else {
+            return;
+        };
+        match hops {
+            0 => {
+                self.hear_pulse(&look);
+                self.hear_level(&look);
+            }
+            // (These two together: the key goes by both.)
+            2 => {
+                self.hear_chords(&look);
+                self.hear_form(&look);
+            }
+            4 => self.hear_who(&look),
+            // (The mind may say that another song has begun, with no silence
+            // before it and at whatever tempo: the grid is told, and counts
+            // it unless it has told of that song itself.)
+            6 => {
+                self.hear_mind(&look);
+                self.hear_arc(&look);
+                return;
+            }
+            _ => {}
+        }
+        self.look = Some((look, hops + 1));
     }
 
     /// The pulse net's word on where the bar is, for the grid's next
@@ -2672,9 +2704,8 @@ impl Analysis {
 
     /// The harmony net's word on the chord and the key, for the chords'
     /// next hops. Of its answers, 25 are for the chord and 25 for the
-    /// key: each of the 24, and none at all. (`music`: whether music is
-    /// arriving, rather than nothing or a silence.)
-    fn hear_chords(&mut self, look: &Look, _music: bool) {
+    /// key: each of the 24, and none at all.
+    fn hear_chords(&mut self, look: &Look) {
         let Some(net) = &mut self.chord_net else {
             return;
         };
@@ -5029,10 +5060,50 @@ pub(crate) mod tests {
             shown.len(),
             looks.len()
         );
-        assert_eq!(shown.len(), seen.len());
         assert!(
-            shown == seen,
+            shown.starts_with(&seen),
             "the mind was shown other looks than the gate lets through"
+        );
+        // (All but the last, whose turn has not come yet: `hear_look`.)
+        assert!(shown.len() - seen.len() <= 1);
+    }
+
+    #[test]
+    fn the_nets_take_turns_after_a_look() {
+        // Heard hop by hop: how many hops after the look each of them has its
+        // say.
+        let tap = Tap::new();
+        let mut a = Analysis::new().mindful();
+        a.looks = Some(Vec::new());
+        a.mind.as_mut().expect("a mind").shown = Some(Vec::new());
+        let came = |a: &Analysis| a.looks.as_ref().map_or(0, Vec::len);
+        let shown = |a: &Analysis| a.mind().and_then(|mind| mind.shown.as_ref()).map_or(0, Vec::len);
+        let (mut turns, mut since) = (std::collections::BTreeSet::new(), 0);
+        for hop in 0..400 {
+            let (looks, looked) = (came(&a), shown(&a));
+            let (chords, who) = (a.chord_answer.clone(), a.who_kinds);
+            let piece: Vec<f32> = (0..240)
+                .map(|i| song((hop * 240 + i) as f32 / 48_000.0, 100.0, 220.0, 0.0))
+                .collect();
+            tap.push_interleaved(&piece, 1);
+            a.update(Some(&tap), PACE as f32);
+            since = if came(&a) > looks { 0 } else { since + 1 };
+            for (net, spoke) in [
+                ("pulse", a.said_for == 0.0),
+                ("chords", a.chord_answer != chords),
+                ("form", a.form_said.is_some()),
+                ("who", a.who_kinds != who),
+                ("mind", shown(&a) > looked),
+            ] {
+                if spoke {
+                    turns.insert((since, net));
+                }
+            }
+        }
+        let turns: Vec<_> = turns.into_iter().collect();
+        assert_eq!(
+            turns,
+            [(0, "pulse"), (2, "chords"), (2, "form"), (4, "who"), (6, "mind")]
         );
     }
 

@@ -16,7 +16,7 @@ use crate::Opts;
 use crate::audio::analysis::BINS;
 use crate::audio::ear::Ear;
 use crate::audio::volume::SystemVolume;
-use crate::audio::{AudioEvent, Engine, Source};
+use crate::audio::{AudioEvent, Engine, Source, hears_system};
 use crate::gfx::presets::{self, GENRES, PRESETS};
 use crate::gfx::{Gpu, pick_surface_format};
 use crate::library;
@@ -24,9 +24,10 @@ use crate::palette::{self, PALETTES};
 use crate::settings::{self, Settings};
 use crate::stage::Stage;
 use crate::support::Support;
-use crate::ui::Input;
 use crate::ui::logo;
+use crate::ui::panels::Panel;
 use crate::ui::view::{Action, Loudness, Model, Popover, TrackRow, UpdateCheck};
+use crate::ui::{Input, Pointer};
 use crate::update;
 
 pub enum UserEvent {
@@ -81,7 +82,7 @@ struct Running {
     display_hz: Option<u32>,
     display_checked: Instant,
     cursor_hidden: bool,
-    cursor_pointer: bool,
+    cursor: Pointer,
     exit_at: Option<Instant>,
     window_shot: Option<String>,
     /// False for smoke-test runs, which must not touch the saved settings.
@@ -289,7 +290,7 @@ impl Running {
             display_hz: None,
             display_checked: Instant::now(),
             cursor_hidden: false,
-            cursor_pointer: false,
+            cursor: Pointer::Arrow,
             exit_at: opts.exit_after.map(|s| Instant::now() + Duration::from_secs_f32(s)),
             window_shot: opts.window_shot.clone(),
             persist,
@@ -312,7 +313,7 @@ impl Running {
                 Some(_) => {}
                 // Left to itself, buttercandy listens to whatever the
                 // computer is playing; any other choice is a click away.
-                None if Engine::system_audio_available() => r.apply(Action::StartSystem, None),
+                None if hears_system() => r.apply(Action::StartSystem, None),
                 None => {}
             }
         }
@@ -320,7 +321,7 @@ impl Running {
     }
 
     fn touch_settings(&mut self) {
-        self.settings_dirty.get_or_insert_with(Instant::now);
+        self.settings_dirty = Some(Instant::now());
     }
 
     fn toast(&mut self, text: impl Into<String>) {
@@ -628,6 +629,10 @@ impl Running {
                         self.system_volume.watch(true);
                         if as_asked {
                             self.toast(format!("Listening to {name}"));
+                        } else if cfg!(target_os = "macos") {
+                            self.toast(format!(
+                                "Listening to the inputs of {name}: what it plays cannot be heard"
+                            ));
                         } else {
                             // No monitor source to be found: we are on the default
                             // input until the user points us at one.
@@ -664,6 +669,7 @@ impl Running {
                 // Like every player: back restarts the song unless it just began.
                 if self.engine.source == Source::Player && self.engine.position() > 3.0 {
                     self.engine.seek(0.0);
+                    self.stage.analysis.expect_song();
                 } else {
                     self.step_track(-1);
                 }
@@ -672,8 +678,7 @@ impl Running {
                 let d = self.engine.duration();
                 if d > 0.0 {
                     self.engine.seek(f as f64 * d);
-                    // (Another place in the same song, and no new one.)
-                    self.stage.analysis.expect_same();
+                    self.stage.analysis.expect_leap();
                 }
             }
             Action::SetVolume(v) => self.set_volume(v),
@@ -732,6 +737,31 @@ impl Running {
             }
             Action::ToggleFps => {
                 self.settings.show_fps = !self.settings.show_fps;
+                self.touch_settings();
+            }
+            Action::TogglePanel(panel) => {
+                self.stage.view.toggle_panel(panel, &mut self.settings);
+                // (Whether the others are open is not kept.)
+                if matches!(panel, Panel::Key | Panel::Ear) {
+                    self.touch_settings();
+                }
+                if panel == Panel::Ear {
+                    // (It may not be there to see.)
+                    let once = match self.engine.source {
+                        Source::None => Some("something plays"),
+                        _ if self.stage.view.is_over_readout(&self.settings.places) => Some("this is closed"),
+                        _ => None,
+                    };
+                    if let Some(once) = once {
+                        self.toast(match self.settings.show_ear {
+                            true => format!("Ear readout on · it shows once {once}"),
+                            false => "Ear readout off".into(),
+                        });
+                    }
+                }
+            }
+            Action::MovePanel(panel, place) => {
+                self.settings.places.set(panel, place);
                 self.touch_settings();
             }
             Action::ToggleAutoUpdate => {
@@ -793,7 +823,7 @@ impl Running {
     }
 
     fn audio_events(&mut self) {
-        for event in self.engine.poll() {
+        for event in self.engine.poll(self.system_volume.output()) {
             let current_id = self.current.and_then(|c| self.tracks.get(c)).map(|t| t.id);
             match event {
                 AudioEvent::Loaded { id, info } | AudioEvent::Meta { id, info } => {
@@ -854,7 +884,8 @@ impl Running {
                     self.toast(format!("Listening to {name}"));
                     self.device = name;
                 }
-                AudioEvent::DeviceLost(msg) => self.toast(msg),
+                // (Long, for someone who is looking elsewhere as it comes.)
+                AudioEvent::DeviceLost(why) => self.stage.view.toast_for(why, 8.0),
             }
         }
     }
@@ -866,12 +897,15 @@ impl Running {
         let view = &mut self.stage.view;
         match key {
             Key::Named(NamedKey::Escape) if !repeat => {
+                let open = |panel: &Panel| match panel {
+                    Panel::Queue => view.queue_open,
+                    Panel::About => view.about_open,
+                    _ => false,
+                };
                 if view.popover != Popover::None {
                     view.popover = Popover::None;
-                } else if view.queue_open {
-                    view.queue_open = false;
-                } else if view.about_open {
-                    view.about_open = false;
+                } else if let Some(top) = view.panels.stack().into_iter().rev().find(open) {
+                    self.apply(Action::TogglePanel(top), Some(proxy));
                 } else if self.window.fullscreen().is_some() {
                     self.window.set_fullscreen(None);
                 }
@@ -896,21 +930,15 @@ impl Running {
                 "a" => self.apply(Action::StartSystem, Some(proxy)),
                 "m" => self.apply(Action::StartMic, Some(proxy)),
                 "d" => self.apply(Action::StartDemo, Some(proxy)),
-                "q" => view.queue_open = !view.queue_open,
+                "q" => self.apply(Action::TogglePanel(Panel::Queue), Some(proxy)),
                 "f" => self.toggle_fullscreen(),
                 "h" => view.hidden = !view.hidden,
-                "i" => view.about_open = !view.about_open,
+                "i" => self.apply(Action::TogglePanel(Panel::About), Some(proxy)),
                 "g" => self.step_genre(1),
-                "k" => {
-                    self.settings.show_key = !self.settings.show_key;
-                    self.touch_settings();
-                }
-                "e" => {
-                    self.settings.show_ear = !self.settings.show_ear;
-                    self.touch_settings();
-                }
+                "k" => self.apply(Action::TogglePanel(Panel::Key), Some(proxy)),
+                "e" => self.apply(Action::TogglePanel(Panel::Ear), Some(proxy)),
                 "s" => self.snapshot(),
-                "?" | "/" => view.toggle(Popover::Help),
+                "?" | "/" => self.apply(Action::TogglePanel(Panel::Help), Some(proxy)),
                 "-" | "_" | "=" | "+" => {
                     let step = if matches!(c.as_str(), "-" | "_") { -0.1 } else { 0.1 };
                     let r = ((self.settings.reactivity + step) * 10.0).round() / 10.0;
@@ -1071,8 +1099,8 @@ impl Running {
             }
         }
 
-        // The system's volume is followed while buttercandy listens, and
-        // left alone otherwise.
+        // The system's volume is followed while buttercandy listens, and with
+        // it the output it plays through. Both are left alone otherwise.
         self.system_volume.watch(self.listening());
         let volume = self.loudness();
 
@@ -1133,20 +1161,22 @@ impl Running {
             self.apply(action, Some(proxy));
         }
 
-        // Cursor: hidden with the chrome, a hand over anything clickable.
+        // Cursor: hidden with the chrome, a hand over anything clickable,
+        // and one to grab a panel with over its glass.
         let hide = self.stage.view.hide_cursor && self.input.inside;
         if hide != self.cursor_hidden {
             self.window.set_cursor_visible(!hide);
             self.cursor_hidden = hide;
         }
-        let pointer = self.stage.ui.hovering;
-        if pointer != self.cursor_pointer {
-            self.window.set_cursor(if pointer {
-                CursorIcon::Pointer
-            } else {
-                CursorIcon::Default
+        let pointer = self.stage.ui.pointer;
+        if pointer != self.cursor {
+            self.window.set_cursor(match pointer {
+                Pointer::Arrow => CursorIcon::Default,
+                Pointer::Hand => CursorIcon::Pointer,
+                Pointer::Grab => CursorIcon::Grab,
+                Pointer::Grabbing => CursorIcon::Grabbing,
             });
-            self.cursor_pointer = pointer;
+            self.cursor = pointer;
         }
 
         if !self.surface_ready && now >= self.surface_retry {
@@ -1241,16 +1271,14 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::CursorEntered { .. } => r.input.inside = true,
             WindowEvent::CursorLeft { .. } => r.input.inside = false,
+            // The system can take the pointer in the middle of a press, as
+            // when windows are switched. It never comes up here then.
+            WindowEvent::Focused(false) => r.input.down = false,
             WindowEvent::MouseInput {
                 state,
                 button: MouseButton::Left,
                 ..
-            } => {
-                let down = state == ElementState::Pressed;
-                r.input.pressed |= down && !r.input.down;
-                r.input.released |= !down && r.input.down;
-                r.input.down = down;
-            }
+            } => r.input.button(state == ElementState::Pressed),
             WindowEvent::MouseWheel { delta, .. } => {
                 r.input.scroll += match delta {
                     MouseScrollDelta::LineDelta(_, y) => y,

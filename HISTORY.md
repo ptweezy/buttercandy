@@ -5,6 +5,7 @@
 - Windows now has an installer, with a Start menu entry and an optional desktop shortcut. The standalone `.exe` is still there.
 - A new Classic, Cat's Eye: a glass marble ruled with fine lines, that the drums light. A new palette, Filament, comes with it.
 - Press `I` for a sheet that tells what the preset on screen is and where the idea for it came from.
+- Drag the panels that `K`, `I`, `E`, `Q` and `?` open to wherever you like, and close them with the × on their corner. A double click puts one back.
 - What a kick sets off lasts its full length again, in every preset. Since 1.0.3 it was over in half the time.
 - Some MP3s that would not open now play, with their titles and covers.
 - MP3s that don't say how long they are now show their real length and play to the very end.
@@ -27,7 +28,8 @@
 - The kind of part playing (a verse, a chorus...) is named right more often.
 - In music from system audio or a microphone, a new song is noticed far more often, even when one runs straight into the next, and a pause is no longer taken for one.
 - Music from system audio or a microphone is no longer missed when the computer is briefly busy.
-- When you plug in headphones or switch speakers, buttercandy keeps listening to system audio.
+- When you plug in headphones or switch speakers, buttercandy keeps listening.
+- On a Mac, buttercandy no longer starts out listening to the inputs of an audio interface. Press `A` to listen to them.
 - A music file stays in step with the visuals when the sound moves to a device with another sample rate.
 - The visuals no longer speed up and then freeze when buttercandy runs for a day or more.
 - A glitch in the sound no longer leaves the visuals without drums and beat until buttercandy is restarted.

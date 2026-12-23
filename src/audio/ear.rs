@@ -26,9 +26,6 @@ pub const NEXT: [&str; 2] = ["Lift", "New part"];
 /// keys it says of nearly everything, and winds it mostly misses.
 pub const SHOWN: [usize; 4] = [0, 1, 4, 6];
 
-/// How sure the form must be of the kind of part to name it.
-pub const KIND_SURE: f32 = 0.6;
-
 /// How many bars the song so far is drawn as, and how many of the lead's
 /// notes are drawn.
 pub const ARC_BARS: usize = 48;
@@ -433,17 +430,13 @@ impl Ear {
     fn of_roles(&mut self, _a: &Analysis) {}
 
     /// The part by its letter: A for the first heard, B for the next.
-    /// And the kind of part it is, where the form is fairly sure of it
-    /// (measured on songs the form nets were never taught on, it is then
-    /// right about three times in four as the music plays, and sure that
-    /// much two times in three; of a file heard through ahead, four times
-    /// in five, and sure that much three times in four).
-    pub fn part_name(&self) -> String {
-        let letter = (b'A' + (self.part % 26) as u8) as char;
-        match super::form::KIND.get(self.kind) {
-            Some(kind) if self.kind > 0 && self.kind_sure >= KIND_SURE => format!("{letter}  ·  {kind}"),
-            _ => letter.to_string(),
-        }
+    pub fn part_name(&self) -> char {
+        (b'A' + (self.part % 26) as u8) as char
+    }
+
+    /// The kind of part it is, if the form has one for it.
+    pub fn kind_name(&self) -> &'static str {
+        super::form::KIND.get(self.kind).copied().unwrap_or_default()
     }
 
     /// The key in words: "A minor".
@@ -640,17 +633,8 @@ mod tests {
             meter: 3,
             ..Default::default()
         };
-        assert_eq!(ear.part_name(), "C");
-        // The kind of part, where the form is fairly sure of it.
-        let chorus = |sure| {
-            Ear {
-                kind: 3,
-                kind_sure: sure,
-                ..ear
-            }
-            .part_name()
-        };
-        assert_eq!((chorus(0.8).as_str(), chorus(0.5).as_str()), ("C  ·  Chorus", "C"));
+        assert_eq!((ear.part_name(), ear.kind_name()), ('C', ""));
+        assert_eq!(Ear { kind: 3, ..ear }.kind_name(), "Chorus");
         assert_eq!(ear.key_name(), "A minor");
         assert_eq!(ear.meter_name(), "3/4");
         assert_eq!(clock(102.7), "1:42");

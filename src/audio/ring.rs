@@ -2,7 +2,7 @@
 //!
 //! Samples are stored as `AtomicU32` bit patterns, which keeps both buffers
 //! entirely in safe Rust: the audio callback never blocks, never allocates and
-//! never takes a lock.
+//! never waits for a lock.
 
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 

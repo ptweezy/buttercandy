@@ -103,6 +103,11 @@ const WIDE: f64 = 0.5;
 const COMING: usize = 6;
 const SAID: f64 = SAID_OF as f64 * LOOK + WIDE + LOOK;
 
+/// How many seconds after a leap in the song a bar line has to be for what
+/// the net says of it to count: to the net the leap itself is the beginning
+/// of a part. (One that does begin so soon after it is missed for that.)
+const LEAPT: f64 = 1.25;
+
 /// The least chance the net's word leaves that a part began, or that none did.
 const EVER: f64 = 0.003;
 
@@ -242,8 +247,10 @@ pub struct Phrase {
     clock: f64,
     silent: bool,
     lock: f64,
-    /// When the song began, where that is known to the bar.
+    /// When the song began, where that is known to the bar, and when it was
+    /// last taken up at another place.
     began: Option<f64>,
+    leapt: f64,
     /// The grid's own beats since then, the one under way last, and its
     /// number; and how the grid has its bars (the beat that begins one, and
     /// the beats to one).
@@ -283,6 +290,7 @@ impl Phrase {
             silent: false,
             lock: 0.0,
             began: None,
+            leapt: f64::NEG_INFINITY,
             beats: VecDeque::new(),
             count: i64::MIN,
             bars: (0, 1),
@@ -306,6 +314,15 @@ impl Phrase {
         self.phrases = 0.0;
         self.lay();
         self.work_out(0);
+        self.place = self.best().0;
+    }
+
+    /// The music goes on from another place in the song, so its lines are to
+    /// be found again. (Those gone by are the song's still.)
+    pub fn leap(&mut self) {
+        self.leapt = self.clock;
+        self.forget(f64::INFINITY);
+        self.lay();
         self.place = self.best().0;
     }
 
@@ -485,6 +502,9 @@ impl Phrase {
     /// How many times likelier what the form net has had of a bar line makes
     /// it that a part began there. `under_way`: it is the last line there is.
     fn told_of(&self, at: f64, under_way: bool) -> f64 {
+        if at < self.leapt + LEAPT {
+            return 1.0;
+        }
         let after = self.looks.partition_point(|l| l.at < at);
         let ((a, b), x) = if under_way {
             let before = self.looks.range(after.saturating_sub(COMING)..after);
@@ -581,9 +601,8 @@ impl Phrase {
 }
 
 impl Analysis {
-    /// A hop of the music, after the nets (which have something new to say
-    /// only where a look came in it): the lines go on with the grid's own
-    /// bars, and with the form net's word.
+    /// A hop of the music, after the nets: the lines go on with the grid's
+    /// own bars, and with the form net's word.
     pub(super) fn hear_phrase(&mut self) {
         let at = At::of(&self.grid, &self.form);
         self.phrase.hear(&at, self.pace);
@@ -842,6 +861,37 @@ mod tests {
         assert!(phrase.counts() && phrase.phrases == 1.0);
         PLAIN.heard(&mut phrase, 30.1);
         assert!(phrase.best().1 < 0.5 && phrase.lines.len() == 3);
+    }
+
+    #[test]
+    fn a_leap_forgets_the_lines() {
+        let mut a = Analysis::new();
+        a.phrase = begun();
+        PLAIN.heard(&mut a.phrase, 24.1);
+        assert!(a.phrase.best().1 > 0.5);
+        a.expect_leap();
+        let phrase = &mut a.phrase;
+        phrase.show(0.5, 0, false, 2.0);
+        assert_eq!((phrase.odds(), phrase.shown), (EVEN, NOTHING));
+        // The line gone by before it is still the song's. Where the bars
+        // after it lie is not said surely until a part begins.
+        assert!(phrase.counts() && phrase.phrases == 1.0);
+        PLAIN.heard(phrase, 30.1);
+        assert!(phrase.best().1 < 0.5 && phrase.lines.len() == 3);
+    }
+
+    #[test]
+    fn a_leap_is_not_taken_for_the_beginning_of_a_part() {
+        // (The form net has it that one began a second after the leap, and
+        // then of another where one did.)
+        for (part, found) in [(26.0, false), (28.0, true)] {
+            let mut phrase = begun();
+            PLAIN.heard(&mut phrase, 25.0);
+            phrase.leap();
+            let changes = &[part];
+            Music { changes, ..PLAIN }.heard(&mut phrase, 31.9);
+            assert_eq!(phrase.best().1 > 0.5, found, "{part}: {:?}", phrase.best());
+        }
     }
 
     #[test]

@@ -144,32 +144,36 @@ impl Layer {
     }
 
     /// As 3 by 3 filters over planes `h` by `w` (nothing beyond their
-    /// edges), nothing under 0.
-    fn filter(&self, input: &[f32], h: usize, w: usize, out: &mut Vec<f32>) {
-        let (ins, outs) = (input.len() / (h * w), self.bias.len());
+    /// edges), nothing under 0. (`framed` is room to work in.)
+    fn filter(&self, input: &[f32], h: usize, w: usize, framed: &mut Vec<f32>, out: &mut Vec<f32>) {
+        // Each plane in a frame of nothing, so that every place has all nine
+        // about it, and a row is added up in one go.
+        let (ins, wide) = (input.len() / (h * w), w + 2);
+        framed.clear();
+        framed.resize(ins * (h + 2) * wide, 0.0);
+        for (plane, framed) in input.chunks_exact(h * w).zip(framed.chunks_exact_mut((h + 2) * wide)) {
+            for (row, framed) in plane.chunks_exact(w).zip(framed.chunks_exact_mut(wide).skip(1)) {
+                framed[1..=w].copy_from_slice(row);
+            }
+        }
         out.clear();
-        out.resize(outs * h * w, 0.0);
-        for (o, plane) in out.chunks_exact_mut(h * w).enumerate() {
-            plane.fill(self.bias[o]);
-            for (i, from) in input.chunks_exact(h * w).enumerate() {
-                for ky in 0..3 {
-                    for kx in 0..3 {
-                        let weight = self.weights[((o * ins + i) * 3 + ky) * 3 + kx];
-                        let (y0, y1) = (1usize.saturating_sub(ky), (h + 1 - ky).min(h));
-                        let (x0, x1) = (1usize.saturating_sub(kx), (w + 1 - kx).min(w));
-                        for y in y0..y1 {
-                            // (Place x takes from place x + kx - 1 of the
-                            // row ky - 1 below.)
-                            let at = (y + ky - 1) * w + x0 + kx - 1;
-                            let (to, of) = (&mut plane[y * w + x0..y * w + x1], &from[at..at + x1 - x0]);
-                            for (to, of) in to.iter_mut().zip(of) {
-                                *to += weight * of;
-                            }
+        for (weights, &bias) in self.weights.chunks_exact(9 * ins).zip(&self.bias) {
+            let from = out.len();
+            out.resize(from + h * w, bias);
+            let plane = &mut out[from..];
+            let weights = weights.as_chunks::<3>().0.as_chunks::<3>().0;
+            for (framed, weights) in framed.chunks_exact((h + 2) * wide).zip(weights) {
+                for (y, row) in plane.chunks_exact_mut(w).enumerate() {
+                    let [over, level, under] =
+                        std::array::from_fn(|i| framed[(y + i) * wide..][..wide].array_windows::<3>());
+                    for (((sum, over), level), under) in row.iter_mut().zip(over).zip(level).zip(under) {
+                        for (by, x) in weights.iter().zip([over, level, under]) {
+                            *sum = *sum + by[0] * x[0] + by[1] * x[1] + by[2] * x[2];
                         }
                     }
                 }
             }
-            for v in plane.iter_mut() {
+            for v in plane {
                 *v = v.max(0.0);
             }
         }
@@ -367,7 +371,7 @@ pub struct Mind {
     told: f32,
     sure_for: u32,
     /// (Rows of numbers to work in.)
-    work: [Vec<f32>; 7],
+    work: [Vec<f32>; 8],
     /// (For a test that tells of songs itself, where it knows they begin:
     /// the mind then tells of none. And how many times it has thought, for
     /// a test to see when it has.)
@@ -561,7 +565,7 @@ impl Mind {
         {
             self.thoughts += 1;
         }
-        let [spec, rest, a, b, gates, kept, new] = &mut self.work;
+        let [spec, rest, a, b, gates, kept, new, framed] = &mut self.work;
         // The chunk as the net is shown it: oldest look first.
         let looks = (0..CHUNK).map(|i| &self.looks[(self.seen + i) % CHUNK]);
         let power = looks.clone().map(|l| l[..BANDS].iter().sum::<f32>()).sum::<f32>() / CHUNK as f32;
@@ -595,11 +599,11 @@ impl Mind {
         // 5 by 8, and across the looks what is left is averaged.
         let net = &self.net;
         let (mut h, mut w) = (CHUNK, BANDS);
-        net.spec[0].filter(spec, h, w, a);
+        net.spec[0].filter(spec, h, w, framed, a);
         for (layer, by) in net.spec[1..].iter().zip([(1, 2), (2, 2), (2, 2)]) {
             pool(a, h, w, by, b);
             (h, w) = (h / by.0, w / by.1);
-            layer.filter(b, h, w, a);
+            layer.filter(b, h, w, framed, a);
         }
         b.clear();
         for plane in a.chunks_exact(h * w) {
@@ -788,8 +792,8 @@ mod tests {
             weights: vec![1.0; 9],
             bias: vec![0.5],
         };
-        let mut out = Vec::new();
-        layer.filter(&[1.0; 6], 2, 3, &mut out);
+        let (mut framed, mut out) = (Vec::new(), Vec::new());
+        layer.filter(&[1.0; 6], 2, 3, &mut framed, &mut out);
         assert_eq!(out, [4.5, 6.5, 4.5, 4.5, 6.5, 4.5]);
         // A filter that takes only what is to the upper left.
         let mut weights = vec![0.0; 9];
@@ -798,15 +802,51 @@ mod tests {
             weights,
             bias: vec![0.0],
         };
-        layer.filter(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0], 2, 3, &mut out);
+        layer.filter(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0], 2, 3, &mut framed, &mut out);
         assert_eq!(out, [0.0, 0.0, 0.0, 0.0, 1.0, 2.0]);
         // Two planes in, two filters out; and nothing under 0.
         let layer = Layer {
             weights: [[0.0; 9], [1.0; 9], [-1.0; 9], [0.0; 9]].concat(),
             bias: vec![0.0, 0.0],
         };
-        layer.filter(&[1.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0], 2, 2, &mut out);
+        layer.filter(&[1.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0], 2, 2, &mut framed, &mut out);
         assert_eq!(out, [8.0, 8.0, 8.0, 8.0, 0.0, 0.0, 0.0, 0.0]);
+    }
+
+    /// A row at a time comes to what place by place comes to, to the last
+    /// bit: the same numbers are added up in the same order.
+    #[test]
+    fn a_filter_adds_up_as_place_by_place_would() {
+        let mut seed = 1u32;
+        let mut some = |n: usize| -> Vec<f32> {
+            let mut next = || {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                seed as f32 / u32::MAX as f32 - 0.5
+            };
+            (0..n).map(|_| next()).collect()
+        };
+        let (ins, outs, h, w) = (3, 4, 5, 8);
+        let layer = Layer {
+            weights: some(outs * ins * 9),
+            bias: some(outs),
+        };
+        let input = some(ins * h * w);
+        let (mut framed, mut out) = (Vec::new(), Vec::new());
+        layer.filter(&input, h, w, &mut framed, &mut out);
+        let mut slowly = Vec::new();
+        for o in 0..outs {
+            for (y, x) in (0..h).flat_map(|y| (0..w).map(move |x| (y, x))) {
+                let mut sum = layer.bias[o];
+                for (i, k) in (0..ins).flat_map(|i| (0..9).map(move |k| (i, k))) {
+                    let (y, x) = (y + k / 3, x + k % 3);
+                    if (1..=h).contains(&y) && (1..=w).contains(&x) {
+                        sum += layer.weights[(o * ins + i) * 9 + k] * input[(i * h + y - 1) * w + x - 1];
+                    }
+                }
+                slowly.push(sum.max(0.0));
+            }
+        }
+        assert_eq!(out, slowly);
     }
 
     #[test]

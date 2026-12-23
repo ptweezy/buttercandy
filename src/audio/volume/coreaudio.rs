@@ -12,11 +12,13 @@ use std::ptr::NonNull;
 use objc2_core_audio::{
     AudioObjectGetPropertyData, AudioObjectHasProperty, AudioObjectID, AudioObjectIsPropertySettable,
     AudioObjectPropertyAddress, AudioObjectPropertyScope, AudioObjectPropertySelector, AudioObjectSetPropertyData,
-    kAudioDevicePropertyMute, kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyElementMain,
-    kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyScopeOutput, kAudioObjectSystemObject,
+    kAudioDevicePropertyMute, kAudioDevicePropertyTransportType, kAudioDeviceTransportTypeVirtual,
+    kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyElementMain, kAudioObjectPropertyScopeGlobal,
+    kAudioObjectPropertyScopeOutput, kAudioObjectSystemObject,
 };
 
 use super::{Level, Output, Unavailable};
+use crate::audio::{listen::output_id, output_host};
 
 const NO_DEVICE: Unavailable = "No sound output found";
 const NO_VOLUME: Unavailable = "This sound output has no volume control";
@@ -100,6 +102,13 @@ fn default_output() -> Result<AudioObjectID, Unavailable> {
         .ok_or(NO_DEVICE)
 }
 
+/// Whether the default output device exists in software only, as those do
+/// that hand what they are played to other programs.
+pub fn output_is_virtual() -> bool {
+    let transport = address(kAudioDevicePropertyTransportType, kAudioObjectPropertyScopeGlobal);
+    default_output().is_ok_and(|device| get(device, transport) == Some(kAudioDeviceTransportTypeVirtual))
+}
+
 fn volume_of() -> AudioObjectPropertyAddress {
     address(VIRTUAL_MAIN_VOLUME, kAudioObjectPropertyScopeOutput)
 }
@@ -145,6 +154,10 @@ impl Output for Device {
             Err(NO_VOLUME)
         }
     }
+
+    fn id(&mut self) -> Option<String> {
+        output_id(&output_host())
+    }
 }
 
 #[cfg(test)]
@@ -170,6 +183,8 @@ mod tests {
                 assert!(why == NO_DEVICE || why == NO_VOLUME);
             }
         }
+        println!("its id: {:?}, virtual: {}", Device.id(), output_is_virtual());
+        assert_eq!(Device.id().is_some(), default_output().is_ok());
     }
 
     /// Core Audio takes a volume and a mute from here, as written. What it

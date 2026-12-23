@@ -28,6 +28,8 @@ mod update;
 use std::io::Write;
 use std::path::PathBuf;
 
+use ui::panels::Panel;
+
 const USAGE: &str = "\
 buttercandy [options] [files or folders...]
 
@@ -74,6 +76,12 @@ Headless rendering (no window, no audio device):
                        queue, palette, settings, genres, help, drop, key,
                        about, ear (default none)
   --mouse <x,y>        pointer position, in logical pixels
+  --place <panel=x,y>  open a panel with its top left corner at this point,
+                       as if it had been dragged there: key, ear, about,
+                       queue or help. Can be given for several, the last one
+                       on top; with --ui none, the first three are drawn
+                       alone, as they are once the rest has faded, and the
+                       other two with the controls
   --toast <text>       show a toast
   --oldest             draw the interface as on the oldest system buttercandy
                        runs on, with what that system lacks dimmed
@@ -81,21 +89,20 @@ Headless rendering (no window, no audio device):
   --track <file>       render to this sound file instead of the demo track,
                        from its start (so --skip counts from there)
   --hear <how>         how the music is heard: ahead (the default, as shots
-                       always have: as the app plays the demo track, with
-                       its hits known a moment ahead, but with no song said
-                       to begin unless --ui ear), demo (exactly as the app
-                       plays the demo track), file (as the app plays a file,
-                       which it hears through beside it, learning its beat
-                       and then, at its end, its parts, and knows no further
-                       than its end, after which a shot plays silence; the
-                       demo track is played as a file of whole passes of its
-                       sections), live (as the app hears system audio:
-                       nothing known ahead, a new song told by ear, and
-                       nothing at all where the music's player would have
-                       stopped: where it is exactly silent for a second and a
-                       half or more) or mic (as live, but every silence
-                       comes, as from a microphone); every frame is given its
-                       music at once
+                       always have: as the app plays the demo track, with its
+                       hits known a moment ahead, but with no song said to
+                       begin unless the ear readout is drawn), demo (exactly as
+                       the app plays the demo track), file (as the app plays a
+                       file, which it hears through beside it, learning its
+                       beat and then, at its end, its parts, and knows no
+                       further than its end, after which a shot plays silence;
+                       the demo track is played as a file of whole passes of
+                       its sections), live (as the app hears system audio:
+                       nothing known ahead, a new song told by ear, and nothing
+                       at all where the music's player would have stopped:
+                       where it is exactly silent for a second and a half or
+                       more) or mic (as live, but every silence comes, as from
+                       a microphone); every frame is given its music at once
   --survey-speed <x>   how many times faster than it plays --hear file hears
                        the file through (default 20, about the app's pace on
                        a fast computer; done: all of it before it plays)
@@ -178,6 +185,8 @@ pub struct Opts {
     pub skip: f32,
     pub ui: String,
     pub mouse: Option<(f32, f32)>,
+    /// The panels to open, each with its top left corner at a point.
+    pub places: Vec<(Panel, (f32, f32))>,
     pub toast: String,
     /// Pose the interface as the oldest supported system draws it.
     pub oldest: bool,
@@ -244,6 +253,7 @@ fn parse() -> Result<Opts, String> {
         skip: 12.0,
         ui: "none".into(),
         mouse: None,
+        places: Vec::new(),
         toast: String::new(),
         oldest: false,
         silent: false,
@@ -315,6 +325,15 @@ fn parse() -> Result<Opts, String> {
             "--skip" => o.skip = number("--skip", value("--skip")?)?,
             "--ui" => o.ui = value("--ui")?,
             "--mouse" => o.mouse = Some(pair(&value("--mouse")?, ',').ok_or("--mouse expects X,Y")?),
+            "--place" => {
+                let v = value("--place")?;
+                let place = v
+                    .split_once('=')
+                    .and_then(|(panel, at)| Some((Panel::named(panel)?, pair(at, ',')?)));
+                let names = Panel::ALL.map(Panel::name).join(", ");
+                o.places
+                    .push(place.ok_or(format!("--place expects PANEL=X,Y, with PANEL one of {names}"))?);
+            }
             "--toast" => o.toast = value("--toast")?,
             "--oldest" => o.oldest = true,
             "--silent" => o.silent = true,

@@ -147,6 +147,13 @@ impl Text {
         }
     }
 
+    /// Whether the system has any font at all. No text can be laid out
+    /// without one.
+    #[cfg(test)]
+    pub fn has_fonts(&self) -> bool {
+        !self.fonts.db().is_empty()
+    }
+
     fn glyph(&mut self, atlas: &mut Atlas, key: CacheKey) -> Option<Sprite> {
         if let Some(sprite) = self.glyphs.get(&key) {
             return *sprite;

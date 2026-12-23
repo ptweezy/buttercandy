@@ -38,6 +38,8 @@ pub struct Sink {
     version: u16,
     seq: u32,
     name: CString,
+    /// The sink's own name, by the server's last answer about it.
+    own: Option<String>,
 }
 
 impl Sink {
@@ -51,6 +53,7 @@ impl Sink {
             version: MAX_VERSION,
             seq: 0,
             name: name.to_owned(),
+            own: None,
         };
         let cookie = pulseaudio::cookie_path_from_env()
             .and_then(|path| std::fs::read(path).ok())
@@ -117,10 +120,13 @@ impl Sink {
     }
 
     fn info(&mut self) -> Result<SinkInfo, ProtocolError> {
-        self.ask(Command::GetSinkInfo(GetSinkInfo {
+        self.own = None;
+        let info: SinkInfo = self.ask(Command::GetSinkInfo(GetSinkInfo {
             index: None,
             name: Some(self.name.clone()),
-        }))
+        }))?;
+        self.own = Some(info.name.to_string_lossy().into_owned());
+        Ok(info)
     }
 
     /// Set every channel's volume, as given.
@@ -195,6 +201,10 @@ impl Output for Sink {
 
     fn set_muted(&mut self, muted: bool) -> Result<(), Unavailable> {
         self.mute(muted).map_err(unavailable)
+    }
+
+    fn id(&mut self) -> Option<String> {
+        self.own.clone()
     }
 }
 
@@ -309,6 +319,7 @@ mod tests {
                 can_mute: true
             })
         );
+        assert_eq!(sink.id().as_deref(), Some("Dummy Sink"));
         desk.lock().unwrap().muted = true;
         assert!(sink.level().unwrap().muted);
         // Turned up past full somewhere else: the slider is at its end.
@@ -350,7 +361,7 @@ mod tests {
         let desk = desk(&[FULL, FULL]);
         desk.lock().unwrap().sink = false;
         let mut sink = Sink::greet(server(desk), DEFAULT_SINK).unwrap();
-        assert_eq!(sink.level(), Err(NO_SINK));
+        assert_eq!((sink.level(), sink.id()), (Err(NO_SINK), None));
         assert_eq!(sink.set_volume(0.5), Err(NO_SINK));
         assert_eq!(sink.set_muted(true), Err(NO_SINK));
         // A server that hangs up.
