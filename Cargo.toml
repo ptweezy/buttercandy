@@ -91,3 +91,5 @@ strip = true
 [dev-dependencies]
 # Lets the test suite validate every shader without needing a GPU.
 naga = { version = "30", features = ["wgsl-in"] }
+# And work the interface without one, on a device that draws nothing.
+wgpu = { version = "30", features = ["noop"] }

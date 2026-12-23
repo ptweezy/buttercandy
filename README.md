@@ -246,14 +246,24 @@ shortcuts:
 | `?` | Shortcut reference |
 | `Esc` | Close a panel / leave fullscreen |
 
+The panels that `K`, `I`, `E`, `Q` and `?` open can be dragged anywhere in the
+window, by any part that is not a button or a track. The one opened or touched
+last is on top. While the pointer is on a panel, an × on its corner closes it,
+as its key does. A panel stays where you put it, even after a restart. When
+the window changes size, a panel in a corner stays in that corner, and any
+other keeps its place in proportion. A double click puts a panel back in its
+usual place. There, the ear readout hides while the queue, the settings or the
+palettes are open over it.
+
 The volume slider, the mute button and `↑` `↓` set how loud buttercandy plays
 a file or the demo. While it listens to system audio or the microphone it
 plays nothing itself, so they show and set the system's volume instead, the
 same one the system's own slider and the keyboard's volume keys move.
 
 Settings (preset, palette, volume, sensitivity, reactivity, glow, auto-cycle,
-graphics quality, target frame rate, updates) are saved to the platform config
-directory, e.g. `%APPDATA%\buttercandy\settings.json`.
+graphics quality, target frame rate, where the panels are, updates) are saved
+to the platform config directory, e.g.
+`%APPDATA%\buttercandy\settings.json`.
 
 *Sensitivity* is gain: how loud the music has to be to fill the picture.
 *Reactivity* is temperament: how hard the picture moves when something
@@ -312,9 +322,11 @@ cargo run --release -- --shot wallpaper.png --preset synthgrid --palette synthwa
 
 `--ui <state>` also draws the interface (`hero`, `demo`, `player`, `queue`,
 `palette`, `settings`, `genres`, `help`, `drop`, `key`, `about`, `ear`),
-`--oldest` draws it as the oldest system buttercandy runs on has it, `--skip`
-and `--seconds` choose the moment, `--silent` renders the idle animation, and
-`--track song.flac` renders to a sound file of yours instead of the demo.
+`--oldest` draws it as the oldest system buttercandy runs on has it,
+`--place key=600,200` opens a panel (`key`, `about`, `ear`, `queue`, `help`)
+as if it had been dragged there, `--skip` and `--seconds` choose the moment,
+`--silent` renders the idle animation, and `--track song.flac` renders to a
+sound file of yours instead of the demo.
 `--sheet 3x2 --every 0.8` saves a contact sheet of successive frames,
 `--sheet palettes` the same moment in every palette and `--sheet presets`
 in every preset of the chosen preset's genre; a name ending
@@ -326,8 +338,9 @@ Retina copy), laid out by [packaging/macos/dmg.json](packaging/macos/dmg.json).
 `buttercandy --help` lists everything.
 
 A shot hears the music as the app plays its demo track, with the hits known a
-moment ahead, except that no song is said to begin unless `--ui ear` draws the
-readout. `--hear` has it heard as the app hears it from one of its sources:
+moment ahead, except that no song is said to begin unless the ear readout is
+drawn (`--ui ear`). `--hear` has it heard as the app hears it from one of its
+sources:
 
 - `--hear demo`: exactly as the app plays the demo.
 - `--hear file`: as the app plays a file, which it hears through beside the
@@ -399,7 +412,7 @@ that ask which of them are known (the bits in
 | `src/audio/` | The engine (`mod.rs`), listening to the system or a microphone (`listen.rs`), decoder thread and seeking (`player.rs`, with `id3.rs` for the ID3 tags symphonia will not read), polyphase resampler, FFT, analysis (`analysis.rs`, with the drum net in `drums.rs`, the beat and the bars in `grid.rs`, the song's form in `form.rs`, the kind of beat in `feel.rs`, the phrases in `phrase.rs`, the chord, the key and their pull in `harmony.rs`, `key.rs` and `pull.rs`, the net that weighs up the song in `mind.rs`, and the nets that follow the song's fingerprint, its beat, its chords, its parts and who is heard in `net.rs` and `who.rs`, all from the looks of `looks.rs`; `ear.rs` gathers what is believed for the readout), the scorer that hears files and the demo ahead (`ahead.rs`), the survey that hears a whole file as it is loaded (`survey.rs`) and finds its beats and bars (`whole.rs`) and its parts (`parts.rs`) in the whole of it, demo synth, the lock-free buffers and the system's own volume (`volume/`, one file per system). Also what the analyzer is measured with: a test band (`band.rs`) and its judge (`judge.rs`), the made-up kits the drum net is taught on (`kit.rs`, `train.rs`), the scoring against marked recordings (`real.rs`, and `changes.rs` for one song following another), and what writes out the music as the nets are taught it (`teach.rs`). |
 | `teach/` | The scripts that teach the nets, with PyTorch; not needed to build or run buttercandy. See [teach/README.md](teach/README.md). |
 | `src/gfx/` | wgpu setup, the visualizer pipeline (`renderer.rs`), the preset table and each preset's story (`about.rs`), preset drivers and all WGSL (`shaders/`). |
-| `src/ui/` | The UI toolkit (`mod.rs`), text shaping and glyph atlas, icon and logo rasterizers, its renderer, and the interface itself (`view.rs`). |
+| `src/ui/` | The UI toolkit (`mod.rs`), text shaping and glyph atlas, icon and logo rasterizers, its renderer, and the interface itself (`view.rs`), with the panels that can be moved about (`panels.rs`). |
 | `src/stage.rs` | Analysis + visualizer + interface, shared by the app and headless mode. |
 | `src/app.rs` | Window, input, playlist and actions. |
 | `src/shot.rs` | Headless rendering. |

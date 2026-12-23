@@ -5,6 +5,7 @@
 - Windows now has an installer, with a Start menu entry and an optional desktop shortcut. The standalone `.exe` is still there.
 - A new Classic, Cat's Eye: a glass marble ruled with fine lines, that the drums light. A new palette, Filament, comes with it.
 - Press `I` for a sheet that tells what the preset on screen is and where the idea for it came from.
+- Drag the panels that `K`, `I`, `E`, `Q` and `?` open to wherever you like, and close them with the × on their corner. A double click puts one back.
 - What a kick sets off lasts its full length again, in every preset. Since 1.0.3 it was over in half the time.
 - Some MP3s that would not open now play, with their titles and covers.
 - MP3s that don't say how long they are now show their real length and play to the very end.

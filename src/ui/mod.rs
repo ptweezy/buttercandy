@@ -8,6 +8,7 @@
 pub mod atlas;
 pub mod icons;
 pub mod logo;
+pub mod panels;
 pub mod render;
 pub mod text;
 pub mod view;
@@ -208,8 +209,32 @@ pub struct Input {
     /// Went down / came up this frame.
     pub pressed: bool,
     pub released: bool,
+    /// Where the pointer was when it last went down, and when it last came
+    /// up. By the time a frame is drawn, it may be somewhere else.
+    pub pressed_at: (f32, f32),
+    pub released_at: (f32, f32),
     /// Wheel movement this frame, in lines (positive = scroll up).
     pub scroll: f32,
+}
+
+impl Input {
+    /// The pointer's button went `down`, or came up.
+    pub fn button(&mut self, down: bool) {
+        if down && !self.down {
+            self.pressed = true;
+            self.pressed_at = self.mouse;
+        }
+        if !down && self.down {
+            self.released = true;
+            self.released_at = self.mouse;
+        }
+        self.down = down;
+    }
+
+    /// How far the pointer is from where it last went down.
+    pub fn gone(&self) -> f32 {
+        (self.mouse.0 - self.pressed_at.0).hypot(self.mouse.1 - self.pressed_at.1)
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -218,6 +243,18 @@ pub struct Hit {
     pub held: bool,
     pub pressed: bool,
     pub clicked: bool,
+}
+
+/// What the pointer is over, or doing: the shape it should have.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub enum Pointer {
+    #[default]
+    Arrow,
+    /// Over something clickable.
+    Hand,
+    /// Over something that can be dragged, and dragging it.
+    Grab,
+    Grabbing,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -257,8 +294,8 @@ pub struct Ui {
     pub dt: f32,
     /// The widget the pointer went down on, until it comes back up.
     pub active: Option<u64>,
-    /// Set when the pointer is over something clickable.
-    pub hovering: bool,
+    /// The shape the pointer should have, by what it is over this frame.
+    pub pointer: Pointer,
     /// Areas covered by an overlay; widgets underneath ignore the pointer.
     pub blockers: Vec<Rect>,
     /// Wheel movement not yet spent on moving a stepped slider, in lines.
@@ -284,7 +321,7 @@ impl Ui {
             frosting: 0.5,
             dt: 1.0 / 60.0,
             active: None,
-            hovering: false,
+            pointer: Pointer::Arrow,
             blockers: Vec::new(),
             wheel: 0.0,
             clip: [0.0; 4],
@@ -304,8 +341,12 @@ impl Ui {
         self.size = (size_px.0 as f32 / self.scale, size_px.1 as f32 / self.scale);
         self.dt = dt.clamp(0.0005, 0.1);
         self.input = input;
+        if input.released && !input.down {
+            // What was let go was let go where the pointer was then.
+            self.input.mouse = input.released_at;
+        }
         self.alpha = 1.0;
-        self.hovering = false;
+        self.pointer = Pointer::Arrow;
         self.blockers.clear();
         self.clip = [0.0, 0.0, size_px.0 as f32, size_px.1 as f32];
         if self.text.poll_fonts() {
@@ -361,35 +402,44 @@ impl Ui {
 
     /// Is the pointer over `r`, and not covered by an overlay or clipped away?
     pub fn hovered(&self, r: Rect) -> bool {
-        let m = self.input.mouse;
-        let mp = (m.0 * self.scale, m.1 * self.scale);
-        self.input.inside
-            && r.contains(m)
-            && mp.0 >= self.clip[0]
-            && mp.1 >= self.clip[1]
-            && mp.0 < self.clip[2]
-            && mp.1 < self.clip[3]
-            && !self.blockers.iter().any(|b| b.contains(m))
+        self.input.inside && self.reaches(r, self.input.mouse)
+    }
+
+    /// Would the pointer be over `r` at the point `p`?
+    fn reaches(&self, r: Rect, p: (f32, f32)) -> bool {
+        let px = (p.0 * self.scale, p.1 * self.scale);
+        r.contains(p)
+            && px.0 >= self.clip[0]
+            && px.1 >= self.clip[1]
+            && px.0 < self.clip[2]
+            && px.1 < self.clip[3]
+            && !self.blockers.iter().any(|b| b.contains(p))
     }
 
     /// Standard button behavior for the area `r`.
     pub fn interact(&mut self, id: u64, r: Rect) -> Hit {
+        let hit = self.grasp(id, r);
+        if hit.hover {
+            self.pointer = Pointer::Hand;
+        }
+        hit
+    }
+
+    /// The same for an area that is no button: the pointer keeps its shape.
+    pub fn grasp(&mut self, id: u64, r: Rect) -> Hit {
         let free = self.active.is_none() || self.active == Some(id);
         let hover = free && self.hovered(r);
         let mut hit = Hit {
             hover,
             ..Default::default()
         };
-        if hover && self.input.pressed && self.active.is_none() {
+        if self.input.pressed && self.active.is_none() && self.reaches(r, self.input.pressed_at) {
             self.active = Some(id);
             hit.pressed = true;
         }
         if self.active == Some(id) {
             hit.held = self.input.down;
             hit.clicked = self.input.released && hover;
-        }
-        if hover {
-            self.hovering = true;
         }
         hit
     }

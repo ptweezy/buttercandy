@@ -5,7 +5,10 @@
 
 use super::icons::Icon;
 use super::logo::{self, Logo};
-use super::{Align, BOLD, CLEAR, Color, Glass, Hit, MEDIUM, REGULAR, Rect, SEMIBOLD, Ui, alpha, hex, id, mix, white};
+use super::panels::{Panel, Panels, Place, Places, Release};
+use super::{
+    Align, BOLD, CLEAR, Color, Glass, Hit, MEDIUM, Pointer, REGULAR, Rect, SEMIBOLD, Ui, alpha, hex, id, mix, white,
+};
 use crate::audio::Source;
 use crate::audio::ear::{self, Ear};
 use crate::audio::mind::WHO;
@@ -108,6 +111,10 @@ pub enum Action {
     /// Frames per second to hold the picture to; 0 for no target.
     SetTargetFps(u32),
     ToggleFps,
+    /// Open or close a panel, as its key does.
+    TogglePanel(Panel),
+    /// A panel was dragged here, or (`None`) put back in its usual place.
+    MovePanel(Panel, Option<Place>),
     ToggleAutoUpdate,
     /// Look for a newer release at once.
     CheckForUpdates,
@@ -150,7 +157,7 @@ pub struct View {
     pub hidden: bool,
     queue_scroll: f32,
     /// Each message, how long it has been up and how long it stays.
-    toasts: Vec<(String, f32, f32)>,
+    pub(super) toasts: Vec<(String, f32, f32)>,
     idle: f32,
     last_mouse: (f32, f32),
     over_chrome: bool,
@@ -165,12 +172,15 @@ pub struct View {
     /// The preset the sheet last told of, and how far it is scrolled.
     about_preset: usize,
     about_scroll: f32,
+    /// Where the panels are, and what the pointer does with them.
+    pub panels: Panels,
 }
 
 /// The sheet the I key opens, laid out for one frame.
 struct Sheet {
-    /// Where it is, sliding in from the left edge while it opens.
     rect: Rect,
+    /// The most height it has room for, whatever it tells.
+    room: f32,
     /// How far open it is, 0..1.
     open: f32,
     /// The preset it tells of, and its two paragraphs, broken into lines.
@@ -208,6 +218,32 @@ const FROM_SIZE: f32 = 13.0;
 const FROM_LINE: f32 = 19.5;
 /// The space between the two.
 const ABOUT_GAP: f32 = 12.0;
+
+/// What the shortcut reference lists, in two columns.
+const SHORTCUTS: [(&str, &str); 22] = [
+    ("Space", "Play / pause"),
+    ("← →", "Previous / next preset"),
+    ("1 – 9, 0", "Jump to a preset"),
+    ("G", "Next genre of presets"),
+    ("[ ]", "Previous / next palette"),
+    ("C", "Auto-cycle presets"),
+    ("-  =", "Reactivity"),
+    ("↑ ↓", "Volume"),
+    ("N  B", "Next / previous track"),
+    ("O", "Open music files"),
+    ("A", "Capture system audio"),
+    ("M", "Microphone"),
+    ("D", "Demo track"),
+    ("Q", "Show the queue"),
+    ("F", "Fullscreen"),
+    ("H", "Hide / show controls"),
+    ("K", "Voices key"),
+    ("I", "About this preset"),
+    ("E", "Ear readout"),
+    ("S", "Save a screenshot"),
+    ("Esc", "Close / leave fullscreen"),
+    ("Drag", "Move a panel"),
+];
 
 fn dim(a: f32) -> Color {
     [0.98, 0.97, 1.0, a]
@@ -289,7 +325,9 @@ struct Cx<'a> {
     out: Vec<Action>,
     a1: Color,
     a2: Color,
-    tooltip: Option<(String, Rect, bool)>,
+    /// The tip to show: its words, what it is about, whether it goes below
+    /// that, and how far faded in that is.
+    tooltip: Option<(String, Rect, bool, f32)>,
 }
 
 impl Cx<'_> {
@@ -305,7 +343,7 @@ impl Cx<'_> {
             .ui
             .anim_from(wid ^ 0x33, 0.0, if hit.hover && !hit.held { 1.0 } else { 0.0 }, 3.0);
         if hit.hover && t > 0.7 && !tip.is_empty() {
-            self.tooltip = Some((tip.to_owned(), r, below));
+            self.tooltip = Some((tip.to_owned(), r, below, self.ui.alpha));
         }
         if !hit.hover {
             self.ui.reset_anim(wid ^ 0x33);
@@ -531,6 +569,7 @@ impl View {
             about_open: false,
             about_preset: 0,
             about_scroll: 0.0,
+            panels: Panels::new(),
         }
     }
 
@@ -556,15 +595,33 @@ impl View {
         }
     }
 
-    pub fn toggle(&mut self, p: Popover) {
+    fn toggle(&mut self, p: Popover) {
         self.popover = if self.popover == p { Popover::None } else { p };
     }
 
-    /// Whether something open has the place of the ear readout, whenever the
-    /// interface is not faded away.
-    pub fn is_over_readout(&self) -> bool {
+    /// Whether the queue, the settings or the palettes are open where the ear
+    /// readout usually stands, and it was not moved from there.
+    pub fn is_over_readout(&self, places: &Places) -> bool {
+        let settled = |panel: Panel| places.of(panel).is_none();
         let hidden = self.hidden && self.popover == Popover::None;
-        !hidden && (self.queue_open || matches!(self.popover, Popover::Palette | Popover::Settings))
+        let queue = self.queue_open && settled(Panel::Queue);
+        !hidden && settled(Panel::Ear) && (queue || matches!(self.popover, Popover::Palette | Popover::Settings))
+    }
+
+    /// Open a panel, on top of the others, or close it. Whether the voices
+    /// key and the ear readout are up is kept in the `settings`.
+    pub fn toggle_panel(&mut self, panel: Panel, settings: &mut Settings) {
+        let open = match panel {
+            Panel::Key => &mut settings.show_key,
+            Panel::Ear => &mut settings.show_ear,
+            Panel::About => &mut self.about_open,
+            Panel::Queue => &mut self.queue_open,
+            Panel::Help => return self.toggle(Popover::Help),
+        };
+        *open = !*open;
+        if *open {
+            self.panels.raise(panel);
+        }
     }
 
     /// Any key press or pointer activity counts as "the user is here".
@@ -625,48 +682,94 @@ impl View {
         };
         let pop = Rect::new(w - pad - pop_w, 70.0, pop_w, pop_h);
 
-        // Clicking away from an open popover dismisses it.
-        let top_buttons = Rect::new(actions_x - 48.0 * 3.0 - 24.0, 14.0, 48.0 * 4.0, 48.0);
-        match self.popover {
-            Popover::Palette | Popover::Settings => {
-                if input.pressed && !pop.contains(input.mouse) && !top_buttons.contains(input.mouse) {
-                    self.popover = Popover::None;
-                }
-            }
-            Popover::Genre => {
-                // The button itself toggles the list, when the click lands.
-                let keep = self.genre_anchor.is_some_and(|anchor| {
-                    anchor.contains(input.mouse) || genre_list_rect(cx.ui, anchor).contains(input.mouse)
-                });
-                if input.pressed && !keep {
-                    self.popover = Popover::None;
-                }
-            }
-            Popover::Help => {
-                if input.pressed {
-                    self.popover = Popover::None;
-                }
-            }
-            Popover::None => {}
+        // ---- the panels that open with a key ----------------------------------
+        // Where each would stand if it had never been moved, and from that
+        // where it does.
+        let landing = m.source == Source::None && !self.queue_open;
+        let places = &m.settings.places;
+        let put = |panel: Panel, r: Rect| places.of(panel).map(|place| place.within((w, h), (r.w, r.h)));
+        self.panels.begin((w, h), input, dt);
+        let mut sheet = self.about_layout(&mut cx, w, dock.y);
+        if let Some(s) = &mut sheet {
+            // The sheet is as tall as its story. It goes by the height it had
+            // when it was put there, so that another story leaves its head
+            // where it is.
+            let tall = |place: &Place| place.size.1.min(s.room);
+            let put = places
+                .of(Panel::About)
+                .map(|place| place.within((w, h), (s.rect.w, tall(&place))));
+            s.rect = self.panels.stand(Panel::About, s.rect, put, self.about_open);
         }
-        match self.popover {
-            Popover::Palette | Popover::Settings => cx.ui.blockers.push(pop),
-            Popover::Genre => {
-                if let Some(anchor) = self.genre_anchor {
-                    let list = genre_list_rect(cx.ui, anchor);
-                    cx.ui.blockers.push(list);
-                }
+        // The voices key steps aside for the sheet, until either is moved.
+        let settled = |panel: Panel| places.of(panel).is_none();
+        let aside = sheet.as_ref().filter(|_| settled(Panel::About) && settled(Panel::Key));
+        let key = voices_layout(&mut cx, dock.y, aside.map(|s| s.rect), landing).map(|(r, shown, open)| {
+            let r = self.panels.stand(Panel::Key, r, put(Panel::Key, r), open);
+            (r, shown)
+        });
+        // The readout makes way for what opens on its side, from under which
+        // it would stick out.
+        let free = !self.is_over_readout(places);
+        let ear = ear_layout(&mut cx, dock.y, w, free).map(|(r, shown, open)| {
+            let r = self.panels.stand(Panel::Ear, r, put(Panel::Ear, r), open);
+            (r, shown)
+        });
+        let queue = (self.queue_open && vis > 0.004)
+            .then(|| self.panels.stand(Panel::Queue, queue, put(Panel::Queue, queue), true));
+        let help = (self.popover == Popover::Help && vis > 0.004).then(|| {
+            let r = help_rect(w, h);
+            self.panels.stand(Panel::Help, r, put(Panel::Help, r), true)
+        });
+        // (These two are gone at once when they close, and their × with them.)
+        for (panel, up) in [(Panel::Queue, queue.is_some()), (Panel::Help, help.is_some())] {
+            if !up {
+                cx.ui.reset_anim(id("panel-close", panel as usize));
             }
-            Popover::Help => cx.ui.blockers.push(Rect::new(0.0, 0.0, w, h)),
-            Popover::None => {}
         }
-        // The sheet the I key opens covers what lies under it.
-        let sheet = self.about_layout(&mut cx, w, dock.y);
-        if let Some(s) = &sheet {
-            cx.ui.blockers.push(s.rect);
+        if let Some((panel, place)) = self.panels.moved()
+            && places.of(panel) != Some(place)
+        {
+            cx.out.push(Action::MovePanel(panel, Some(place)));
         }
 
-        let landing = m.source == Source::None && !self.queue_open;
+        // Clicking away from an open popover dismisses it. The buttons that
+        // open one toggle it themselves when the click lands, unless a panel
+        // lies over them.
+        let at = input.pressed_at;
+        let top_buttons = Rect::new(actions_x - 48.0 * 3.0 - 24.0, 14.0, 48.0 * 4.0, 48.0);
+        let on_button = |r: Rect| r.contains(at) && self.panels.at(at).is_none();
+        let keep = match self.popover {
+            Popover::Palette | Popover::Settings => pop.contains(at) || on_button(top_buttons),
+            Popover::Genre => self
+                .genre_anchor
+                .is_some_and(|anchor| on_button(anchor) || genre_list_rect(cx.ui, anchor).contains(at)),
+            Popover::Help => self.panels.at(at) == Some(Panel::Help),
+            Popover::None => true,
+        };
+        if input.pressed && !keep {
+            self.popover = Popover::None;
+            self.panels.leave(Panel::Help);
+        }
+
+        // What lies over what: the open popover over the panels, those one
+        // over another, and all of them over the rest. Nothing answers the
+        // pointer through what covers it.
+        let popover = match self.popover {
+            Popover::Palette | Popover::Settings => Some(pop),
+            Popover::Genre => self.genre_anchor.map(|anchor| genre_list_rect(cx.ui, anchor)),
+            Popover::Help | Popover::None => None,
+        };
+        self.panels.touch(popover);
+        let cover = |ui: &mut Ui, panels: &Panels, panel: Option<Panel>| {
+            ui.blockers.clear();
+            ui.blockers.extend(popover);
+            ui.blockers.extend(panels.over(panel));
+        };
+        cover(cx.ui, &self.panels, None);
+        if self.panels.under().is_some() {
+            self.hide_cursor = false;
+        }
+
         cx.ui.alpha = vis;
         if vis > 0.004 {
             // Scrims keep the chrome legible over bright visuals.
@@ -690,7 +793,7 @@ impl View {
                 self.popover = Popover::None;
             }
             if landing {
-                self.hero(&mut cx, w, dock.y, sheet.as_ref());
+                self.hero(&mut cx, w, dock.y, sheet.as_ref().filter(|_| settled(Panel::About)));
             }
             self.dock(&mut cx, dock);
             if m.settings.show_fps {
@@ -699,44 +802,52 @@ impl View {
             }
         }
 
-        // The voices key and the readout stay up when the rest fades. What is
-        // opened goes over them, and the readout makes way for what opens on
-        // its side, from under which it would stick out.
-        voices_key(&mut cx, dock.y, sheet.as_ref().map(|s| s.rect), landing);
-        ear_readout(&mut cx, dock.y, w, !(show && self.is_over_readout()));
-        cx.ui.alpha = vis;
-        if vis > 0.004 && self.queue_open {
-            self.queue(&mut cx, queue);
+        // The panels, from the lowest up. The voices key, the ear readout and
+        // the sheet stay up when the rest fades, to be read beside the
+        // picture. Popovers, the shortcut reference among them, open over
+        // all of them.
+        for panel in self.panels.stack() {
+            cover(cx.ui, &self.panels, Some(panel));
+            let drawn = match panel {
+                Panel::Key => key.map(|(r, shown)| (voices_key(&mut cx, r, shown), shown)),
+                Panel::Ear => ear.map(|(r, shown)| (ear_readout(&mut cx, r, shown), shown)),
+                Panel::About => sheet.as_ref().map(|s| (self.about_sheet(&mut cx, s), s.open)),
+                Panel::Queue => queue.map(|r| {
+                    cx.ui.alpha = vis;
+                    (self.queue(&mut cx, r), vis)
+                }),
+                Panel::Help => None,
+            };
+            if let Some((r, shown)) = drawn {
+                cx.ui.alpha = shown;
+                self.panel_frame(&mut cx, panel, r);
+            }
         }
 
-        // The sheet stays up when the rest fades, to be read beside the
-        // picture. Popovers and the list of genres open over it.
-        if let Some(s) = &sheet {
-            cx.ui.blockers.pop();
-            self.about_sheet(&mut cx, s);
-        }
-
         cx.ui.alpha = vis;
+        cx.ui.blockers.clear();
         if vis > 0.004 {
-            cx.ui.blockers.clear();
             // Drawn whether or not it is open, so that it can roll back up.
             self.genre_list(&mut cx);
-            match self.popover {
-                Popover::Palette => self.palette_popover(&mut cx, pop),
-                Popover::Settings => self.settings_popover(&mut cx, pop),
-                Popover::Help => self.help(&mut cx, w, h),
-                Popover::Genre | Popover::None => {}
-            }
-            if let Some((tip, r, below)) = cx.tooltip.take() {
-                tooltip(cx.ui, &tip, r, below, w);
+            match (self.popover, help) {
+                (Popover::Palette, _) => self.palette_popover(&mut cx, pop),
+                (Popover::Settings, _) => self.settings_popover(&mut cx, pop),
+                (Popover::Help, Some(r)) => {
+                    let r = self.help(&mut cx, r);
+                    self.panel_frame(&mut cx, Panel::Help, r);
+                }
+                _ => {}
             }
         }
-        cx.ui.blockers.clear();
+        if let Some((tip, r, below, shown)) = cx.tooltip.take() {
+            cx.ui.alpha = shown;
+            tooltip(cx.ui, &tip, r, below, w);
+        }
 
-        // Chrome the pointer is resting on should not fade away.
+        // Chrome the pointer is resting on should not fade away. (On a panel
+        // it is not on the chrome, even where that lies under it.)
         let m_pos = input.mouse;
-        self.over_chrome =
-            m_pos.1 < 76.0 || dock.inset(-10.0).contains(m_pos) || (self.queue_open && queue.contains(m_pos));
+        self.over_chrome = self.panels.under().is_none() && (m_pos.1 < 76.0 || dock.inset(-10.0).contains(m_pos));
 
         // ---- always-visible layers ------------------------------------------
         cx.ui.alpha = 1.0;
@@ -982,7 +1093,8 @@ impl View {
         let room = (dock_top - 14.0 - top).max(120.0);
         let h = cx.ui.anim(id("about-h", 0), content.min(room), 16.0);
         Some(Sheet {
-            rect: Rect::new(ABOUT_X - (1.0 - open) * 24.0, top, sheet_w, h),
+            rect: Rect::new(ABOUT_X, top, sheet_w, h),
+            room,
             open,
             preset,
             what,
@@ -993,13 +1105,13 @@ impl View {
 
     /// The sheet that tells what the preset on screen is and where the idea
     /// for it came from: its genre, its name, what the picture is, and
-    /// where it comes from. It slides in from the left edge, across from
-    /// the queue, and scrolls if the window is too short for it.
-    fn about_sheet(&mut self, cx: &mut Cx, s: &Sheet) {
+    /// where it comes from. It slides in from the left, and scrolls if the
+    /// window is too short for it.
+    fn about_sheet(&mut self, cx: &mut Cx, s: &Sheet) -> Rect {
         let outer = cx.ui.alpha;
-        let r = s.rect;
+        let r = slid(s.rect, -24.0 * (1.0 - s.open));
         cx.ui.alpha = s.open;
-        cx.ui.glass(r, 28.0, reading_pane());
+        cx.ui.glass(r, Panel::About.radius(), reading_pane());
 
         let max_scroll = (s.content - r.h).max(0.0);
         if max_scroll > 0.0 && cx.ui.hovered(r) {
@@ -1019,8 +1131,7 @@ impl View {
         let genre = GENRES[preset.genre].name.to_uppercase();
         cx.ui.text(&genre, x, y, 10.5, BOLD, alpha(cx.a1, 0.9));
         y += 17.0;
-        // Clear of the close button.
-        let name = Rect::new(x, y, r.w - ABOUT_PAD * 2.0 - 30.0, 30.0);
+        let name = Rect::new(x, y, r.w - ABOUT_PAD * 2.0, 30.0);
         cx.ui.label(preset.name, name, 21.0, BOLD, TEXT, Align::Left);
         y = r.y + ABOUT_HEAD - scroll;
         for line in &s.what {
@@ -1041,19 +1152,8 @@ impl View {
             let ty = r.y + 20.0 + (track - th) * (scroll / max_scroll);
             cx.ui.rect(Rect::new(r.right() - 6.0, ty, 3.0, th), 2.0, white(0.22));
         }
-        if cx.icon_button(
-            "about-close",
-            r.right() - 28.0,
-            r.y + 28.0,
-            28.0,
-            Icon::Close,
-            "",
-            Style::Bare,
-            true,
-        ) {
-            self.about_open = false;
-        }
         cx.ui.alpha = outer;
+        r
     }
 
     fn hero(&mut self, cx: &mut Cx, w: f32, dock_top: f32, sheet: Option<&Sheet>) {
@@ -1362,7 +1462,7 @@ impl View {
             if self.queue_open { Style::Accent } else { Style::Bare },
             true,
         ) {
-            self.queue_open = !self.queue_open;
+            cx.out.push(Action::TogglePanel(Panel::Queue));
         }
         x -= 17.0 + 12.0;
         let compact = dock.w < 900.0;
@@ -1500,14 +1600,14 @@ impl View {
         }
     }
 
-    fn queue(&mut self, cx: &mut Cx, base: Rect) {
+    fn queue(&mut self, cx: &mut Cx, base: Rect) -> Rect {
         let m = cx.m;
         let (a1, a2) = (cx.a1, cx.a2);
         let t = cx.ui.anim_from(id("queue-open", 0), 0.0, 1.0, 16.0);
-        let r = Rect::new(base.x + (1.0 - t) * 24.0, base.y, base.w, base.h);
+        let r = slid(base, 24.0 * (1.0 - t));
         let outer = cx.ui.alpha;
         cx.ui.alpha = outer * t;
-        cx.ui.glass(r, 28.0, pane());
+        cx.ui.glass(r, Panel::Queue.radius(), pane());
 
         cx.ui.text("Queue", r.x + 18.0, r.y + 14.0, 15.5, SEMIBOLD, TEXT);
         if !m.tracks.is_empty() {
@@ -1516,7 +1616,7 @@ impl View {
         }
         if cx.icon_button(
             "queue-add",
-            r.right() - 30.0,
+            r.right() - 35.0,
             r.y + 26.0,
             30.0,
             Icon::Plus,
@@ -1527,7 +1627,7 @@ impl View {
             cx.out.push(Action::OpenFiles);
         }
         if !m.tracks.is_empty() {
-            let clear = Rect::new(r.right() - 102.0, r.y + 13.0, 50.0, 26.0);
+            let clear = Rect::new(r.right() - 107.0, r.y + 13.0, 50.0, 26.0);
             let wid = id("queue-clear", 0);
             let hit = cx.ui.interact(wid, clear);
             let (hv, _) = cx.hover_anim(wid, &hit);
@@ -1559,7 +1659,7 @@ impl View {
                 Align::Center,
             );
             cx.ui.alpha = outer;
-            return;
+            return r;
         }
 
         let row_h = 46.0;
@@ -1680,6 +1780,48 @@ impl View {
             cx.ui.rect(Rect::new(r.right() - 6.0, ty, 3.0, th), 2.0, white(0.22));
         }
         cx.ui.alpha = outer;
+        r
+    }
+
+    /// What every panel has besides what it shows: glass to drag it by, and
+    /// while the pointer is on it, a button that closes it. This comes after
+    /// the panel's own controls, so that a press on one of those is theirs.
+    fn panel_frame(&mut self, cx: &mut Cx, panel: Panel, r: Rect) {
+        let on = self.panels.under() == Some(panel);
+        let shown = cx
+            .ui
+            .anim_from(id("panel-close", panel as usize), 0.0, on as u32 as f32, 18.0);
+        if shown > 0.004 {
+            let outer = cx.ui.alpha;
+            cx.ui.alpha = outer * shown;
+            let button = panel.close_button(r);
+            let (key, tip) = (format!("close-{}", panel.name()), format!("Close ({})", panel.key()));
+            let (x, y) = (button.cx(), button.cy());
+            if cx.icon_button(&key, x, y, button.w, Icon::Close, &tip, Style::Glass, true) {
+                cx.out.push(Action::TogglePanel(panel));
+            }
+            cx.ui.alpha = outer;
+        }
+
+        let hit = cx.ui.grasp(id("panel", panel as usize), r);
+        if hit.pressed {
+            self.panels.hold();
+        }
+        if self.panels.held(panel) {
+            cx.ui.pointer = Pointer::Grabbing;
+        } else if hit.hover && cx.ui.pointer == Pointer::Arrow {
+            cx.ui.pointer = Pointer::Grab;
+        }
+        if cx.ui.input.released {
+            match self.panels.release(panel) {
+                Release::Moved => self.toast("Double-click a panel to put it back"),
+                Release::Twice if cx.m.settings.places.of(panel).is_some() => {
+                    self.panels.put_back(panel);
+                    cx.out.push(Action::MovePanel(panel, None));
+                }
+                Release::Twice | Release::Nothing => {}
+            }
+        }
     }
 
     fn popover_frame(&mut self, cx: &mut Cx, key: &str, base: Rect) -> Rect {
@@ -1990,43 +2132,19 @@ impl View {
         cx.ui.alpha = outer;
     }
 
-    fn help(&mut self, cx: &mut Cx, w: f32, h: f32) {
+    fn help(&mut self, cx: &mut Cx, base: Rect) -> Rect {
         let outer = cx.ui.alpha;
         let t = cx.ui.anim_from(id("help-open", 0), 0.0, 1.0, 16.0);
         cx.ui.alpha = outer * t;
+        let (w, h) = cx.ui.size;
         cx.ui.rect(Rect::new(0.0, 0.0, w, h), 0.0, [0.0, 0.0, 0.0, 0.5]);
-        let keys: [(&str, &str); 21] = [
-            ("Space", "Play / pause"),
-            ("← →", "Previous / next preset"),
-            ("1 – 9, 0", "Jump to a preset"),
-            ("G", "Next genre of presets"),
-            ("[ ]", "Previous / next palette"),
-            ("C", "Auto-cycle presets"),
-            ("-  =", "Reactivity"),
-            ("↑ ↓", "Volume"),
-            ("N  B", "Next / previous track"),
-            ("O", "Open music files"),
-            ("A", "Capture system audio"),
-            ("M", "Microphone"),
-            ("D", "Demo track"),
-            ("Q", "Show the queue"),
-            ("F", "Fullscreen"),
-            ("H", "Hide / show controls"),
-            ("K", "Voices key"),
-            ("I", "About this preset"),
-            ("E", "Ear readout"),
-            ("S", "Save a screenshot"),
-            ("Esc", "Close / leave fullscreen"),
-        ];
-        let rows = keys.len().div_ceil(2);
-        let cw = 560.0f32.min(w - 40.0);
-        let chh = 74.0 + rows as f32 * 34.0 + 18.0;
-        let r = Rect::new((w - cw) * 0.5, (h - chh) * 0.5 - (1.0 - t) * 10.0, cw, chh);
-        cx.ui.glass(r, 30.0, reading_pane());
+        let r = Rect::new(base.x, base.y - (1.0 - t) * 10.0, base.w, base.h);
+        cx.ui.glass(r, Panel::Help.radius(), reading_pane());
         cx.ui
             .text("Keyboard shortcuts", r.x + 26.0, r.y + 22.0, 19.0, BOLD, TEXT);
+        let rows = SHORTCUTS.len().div_ceil(2);
         let col_w = (r.w - 52.0) * 0.5;
-        for (i, (key, what)) in keys.iter().enumerate() {
+        for (i, (key, what)) in SHORTCUTS.iter().enumerate() {
             let (col, row) = (i / rows, i % rows);
             let x = r.x + 26.0 + col as f32 * col_w;
             let y = r.y + 70.0 + row as f32 * 34.0;
@@ -2044,6 +2162,7 @@ impl View {
             );
         }
         cx.ui.alpha = outer;
+        r
     }
 
     fn draw_toasts(&mut self, cx: &mut Cx, w: f32, dock_top: f32, dt: f32) {
@@ -2072,37 +2191,61 @@ fn dock_rect(w: f32, h: f32, pad: f32) -> Rect {
     Rect::new((w - dock_w) * 0.5, h - pad - 92.0, dock_w, 92.0)
 }
 
-/// The voices key: a lamp for each thing the analyzer listens for, in the
-/// color every preset draws that voice in, lit by how strongly it is
-/// sounding. It teaches the color code, and shows at a glance whether the
-/// analyzer is hearing the music right. It sits at the left edge, clear of
-/// the middle of the picture, and stays up when the rest of the interface
-/// fades away. While the sheet about the preset (`sheet`) is open, the key
-/// moves under it, or beside it where there is no room below. On the
-/// landing screen (`landing`) the cards take that place, so there the key,
-/// with nothing to show before the music starts, steps aside instead.
-fn voices_key(cx: &mut Cx, dock_top: f32, sheet: Option<Rect>, landing: bool) {
-    const NAMES: [&str; 5] = ["Kick", "Snare", "Hats", "Bass", "Tune"];
-    let (row, pad) = (27.0, 13.0);
-    let (w, h) = (96.0, row * NAMES.len() as f32 + pad * 2.0);
+/// The shortcut reference, in the middle of a window `w` by `h`.
+fn help_rect(w: f32, h: f32) -> Rect {
+    let rows = SHORTCUTS.len().div_ceil(2);
+    let rw = 560.0f32.min(w - 40.0);
+    let rh = 74.0 + rows as f32 * 34.0 + 18.0;
+    Rect::new((w - rw) * 0.5, (h - rh) * 0.5, rw, rh)
+}
+
+/// `r`, moved `by` to the right.
+fn slid(r: Rect, by: f32) -> Rect {
+    Rect { x: r.x + by, ..r }
+}
+
+/// The voices key: the height of a row, and the margin around the rows.
+const KEY_ROW: f32 = 27.0;
+const KEY_PAD: f32 = 13.0;
+const KEY_NAMES: [&str; 5] = ["Kick", "Snare", "Hats", "Bass", "Tune"];
+
+/// Where the voices key usually goes, how far faded in it is, and whether it
+/// is open; `None` while there is nothing of it to see. It sits at the left
+/// edge, clear of the middle of the picture. While the sheet about the
+/// preset (`sheet`) is open, the key moves under it, or beside it where
+/// there is no room below. On the landing screen (`landing`) the cards take
+/// that place, so there the key, with nothing to show before the music
+/// starts, steps aside instead.
+fn voices_layout(cx: &mut Cx, dock_top: f32, sheet: Option<Rect>, landing: bool) -> Option<(Rect, f32, bool)> {
+    let (w, h) = (96.0, KEY_ROW * KEY_NAMES.len() as f32 + KEY_PAD * 2.0);
     let home = (16.0, ((76.0 + dock_top - h) * 0.5).max(84.0));
     let (x, y, beside) = match sheet {
         Some(s) if s.bottom() + 12.0 + h <= dock_top - 12.0 => (s.x, s.bottom() + 12.0, false),
         Some(s) => (s.right() + 12.0, home.1, true),
         None => (home.0, home.1, false),
     };
-    let wanted = cx.m.settings.show_key && !(landing && beside);
-    let shown = cx.ui.anim(id("voices-key", 0), wanted as u32 as f32, 14.0);
+    let open = cx.m.settings.show_key && !(landing && beside);
+    let shown = cx.ui.anim(id("voices-key", 0), open as u32 as f32, 14.0);
     if shown < 0.004 {
-        return;
+        return None;
     }
-    cx.ui.alpha = shown;
-    let colors = PALETTES[cx.m.palette].voices;
     let x = cx.ui.anim(id("voices-key-x", 0), x, 14.0);
     let y = cx.ui.anim(id("voices-key-y", 0), y, 14.0);
-    let r = Rect::new(x - (1.0 - shown) * 12.0, y, w, h);
-    cx.ui.glass(r, 24.0, pane());
-    for (i, name) in NAMES.iter().enumerate() {
+    Some((Rect::new(x, y, w, h), shown, open))
+}
+
+/// The voices key: a lamp for each thing the analyzer listens for, in the
+/// color every preset draws that voice in, lit by how strongly it is
+/// sounding. It teaches the color code, and shows at a glance whether the
+/// analyzer is hearing the music right. It stays up when the rest of the
+/// interface fades away.
+fn voices_key(cx: &mut Cx, base: Rect, shown: f32) -> Rect {
+    let r = slid(base, -12.0 * (1.0 - shown));
+    cx.ui.alpha = shown;
+    let (row, pad) = (KEY_ROW, KEY_PAD);
+    let colors = PALETTES[cx.m.palette].voices;
+    cx.ui.glass(r, Panel::Key.radius(), pane());
+    for (i, name) in KEY_NAMES.iter().enumerate() {
         let level = cx.m.voices[i].clamp(0.0, 1.0);
         let color = hex(colors[i], 1.0);
         let cy = r.y + pad + row * (i as f32 + 0.5);
@@ -2114,13 +2257,14 @@ fn voices_key(cx: &mut Cx, dock_top: f32, sheet: Option<Rect>, landing: bool) {
             .rect(lamp, d, mix(alpha(color, 0.28), mix(color, white(1.0), 0.3), level));
         cx.ui.label(
             name,
-            Rect::new(r.x + pad + 24.0, cy - 9.0, w - pad * 2.0 - 24.0, 18.0),
+            Rect::new(r.x + pad + 24.0, cy - 9.0, r.w - pad * 2.0 - 24.0, 18.0),
             12.5,
             MEDIUM,
             dim(0.58 + 0.42 * level),
             Align::Left,
         );
     }
+    r
 }
 
 /// The rows of the ear readout, top to bottom: today's, and each that shows
@@ -2229,27 +2373,32 @@ fn readout_rect(dock_top: f32, w: f32, n: usize, shrink: bool) -> (Rect, f32) {
     (Rect::new(w - 16.0 - pw, y, pw, ph), row)
 }
 
+/// Where the ear readout usually goes, how far faded in it is, and whether
+/// it is open; `None` while there is nothing of it to see. It is open for as
+/// long as a file is loaded or the app listens, and its side is `free`.
+fn ear_layout(cx: &mut Cx, dock_top: f32, w: f32, free: bool) -> Option<(Rect, f32, bool)> {
+    let open = cx.m.settings.show_ear && cx.m.source != Source::None && free;
+    let shown = cx.ui.anim(id("ear-readout", 0), open as u32 as f32, 14.0);
+    let n = EAR_ROWS.iter().filter(|(_, on)| *on).count();
+    let (r, _) = readout_rect(dock_top, w, n, Ear::ROWS_SHRINK);
+    (shown >= 0.004).then_some((r, shown, open))
+}
+
 /// The ear readout: what the app believes of the music at this moment, in
 /// words. Which song this is and how far through, whether it is ending,
 /// which part is playing, what the music is about to do, its tempo and
 /// its key. It is there to hold the ear against what one hears oneself,
 /// so it says only what the analyzer believes, right or wrong, and dims
-/// what it is unsure of. It sits at the right edge, across from the voices
-/// key, and stays up when the rest of the interface fades away, for as long
-/// as a file is loaded or the app listens, and that side is `free`.
-fn ear_readout(cx: &mut Cx, dock_top: f32, w: f32, free: bool) {
-    let wanted = cx.m.settings.show_ear && cx.m.source != Source::None && free;
-    let shown = cx.ui.anim(id("ear-readout", 0), wanted as u32 as f32, 14.0);
-    if shown < 0.004 {
-        return;
-    }
+/// what it is unsure of. Its usual place is at the right edge, across from
+/// the voices key, and it stays up when the rest of the interface fades away.
+fn ear_readout(cx: &mut Cx, base: Rect, shown: f32) -> Rect {
+    let r = slid(base, 12.0 * (1.0 - shown));
     cx.ui.alpha = shown;
     let e = cx.m.ear;
     let rows: Vec<EarRow> = EAR_ROWS.iter().filter(|(_, on)| *on).map(|(kind, _)| *kind).collect();
     let (pad, named) = (14.0, 66.0);
-    let (fit, row) = readout_rect(dock_top, w, rows.len(), Ear::ROWS_SHRINK);
-    let r = Rect::new(fit.x + (1.0 - shown) * 12.0, fit.y, fit.w, fit.h);
-    cx.ui.glass(r, 24.0, pane());
+    let row = (r.h - pad * 2.0) / rows.len() as f32;
+    cx.ui.glass(r, Panel::Ear.radius(), pane());
     let (a1, a2) = (cx.a1, cx.a2);
     let (x, right) = (r.x + pad + named, r.right() - pad);
     let at = |i: usize| r.y + pad + row * (i as f32 + 0.5);
@@ -2529,6 +2678,7 @@ fn ear_readout(cx: &mut Cx, dock_top: f32, w: f32, free: bool) {
             }
         }
     }
+    r
 }
 
 /// The list of genres, open, hanging below the genre button `anchor`: as
@@ -2636,19 +2786,36 @@ mod tests {
 
     #[test]
     fn the_ear_readout_makes_way_for_what_is_open_on_its_side() {
-        for (popover, queue_open, hidden, makes_way) in [
-            (Popover::None, false, false, false),
-            (Popover::Genre, false, false, false),
-            (Popover::Settings, false, true, true),
-            (Popover::None, true, false, true),
+        let place = Place {
+            x: 300.0,
+            y: 100.0,
+            size: (284.0, 412.0),
+            window: (1280.0, 760.0),
+        };
+        for (popover, queue_open, hidden, moved, makes_way) in [
+            (Popover::None, false, false, None, false),
+            (Popover::Genre, false, false, None, false),
+            (Popover::Settings, false, true, None, true),
+            (Popover::Palette, false, false, None, true),
+            (Popover::None, true, false, None, true),
             // (Hidden, the queue is not there to see until something else is
             // opened.)
-            (Popover::None, true, true, false),
-            (Popover::Help, true, true, true),
+            (Popover::None, true, true, None, false),
+            (Popover::Help, true, true, None, true),
+            // Moved, neither is in the other's way.
+            (Popover::None, true, false, Some(Panel::Queue), false),
+            (Popover::Settings, true, false, Some(Panel::Queue), true),
+            (Popover::Settings, true, false, Some(Panel::Ear), false),
+            (Popover::Settings, true, false, Some(Panel::Key), true),
         ] {
             let mut view = View::new();
             (view.popover, view.queue_open, view.hidden) = (popover, queue_open, hidden);
-            assert_eq!(view.is_over_readout(), makes_way, "{popover:?}, {queue_open}, {hidden}");
+            let mut places = Places::default();
+            if let Some(panel) = moved {
+                places.set(panel, Some(place));
+            }
+            let told = view.is_over_readout(&places);
+            assert_eq!(told, makes_way, "{popover:?}, {queue_open}, {hidden}, {moved:?}");
         }
     }
 

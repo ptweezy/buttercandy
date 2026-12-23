@@ -32,6 +32,7 @@ use crate::settings::Settings;
 use crate::stage::Stage;
 use crate::support::Support;
 use crate::ui::Input;
+use crate::ui::panels::{Panel, Place, Places};
 use crate::ui::view::{Loudness, Model, Popover, TrackRow, UpdateCheck};
 
 /// The rate of a take's music: the one a file is heard through at, for its
@@ -895,7 +896,10 @@ fn take(
     let (w, h) = o.size;
     let mut stage = Stage::new(gpu, FRAME_FORMAT, (w, h), preset, pal);
     stage.analysis.reactivity = o.reactivity.unwrap_or(Settings::default().reactivity);
-    begin(o.hear, &o.ui, o.unknowing, &mut stage.analysis);
+    // The panels opened at a place of their own, whatever else is drawn.
+    let placed = |panel: Panel| o.places.iter().any(|(p, _)| *p == panel);
+    let ui = if placed(Panel::Ear) { "ear" } else { &o.ui };
+    begin(o.hear, ui, o.unknowing, &mut stage.analysis);
     if let Some(body) = body {
         stage.renderer.load_preset(gpu, preset, body)?;
     }
@@ -917,7 +921,7 @@ fn take(
 
     // Which interface state to pose.
     let state = o.ui.as_str();
-    let with_ui = state != "none";
+    let with_ui = state != "none" || !o.places.is_empty();
     let silent = o.silent || state == "hero";
     let source = match state {
         "hero" => Source::None,
@@ -930,20 +934,30 @@ fn take(
     } else {
         Vec::new()
     };
+    let mut places = Places::default();
+    for &(panel, (x, y)) in &o.places {
+        let window = (w as f32 / o.scale, h as f32 / o.scale);
+        let size = (0.0, 0.0);
+        places.set(panel, Some(Place { x, y, size, window }));
+        stage.view.panels.raise(panel);
+    }
     let settings = Settings {
         show_fps: state == "settings",
-        show_key: state == "key" || state == "ear",
-        show_ear: state == "ear",
+        show_key: state == "key" || state == "ear" || placed(Panel::Key),
+        show_ear: state == "ear" || placed(Panel::Ear),
+        places,
         ..Default::default()
     };
     stage.view.pin = true;
-    stage.view.queue_open = state == "queue";
-    stage.view.about_open = state == "about";
+    // (The queue is not drawn without the controls.)
+    stage.view.hidden = state == "none" && !placed(Panel::Queue);
+    stage.view.queue_open = state == "queue" || placed(Panel::Queue);
+    stage.view.about_open = state == "about" || placed(Panel::About);
     stage.view.popover = match state {
         "palette" => Popover::Palette,
         "settings" => Popover::Settings,
         "genres" => Popover::Genre,
-        "help" => Popover::Help,
+        _ if state == "help" || placed(Panel::Help) => Popover::Help,
         _ => Popover::None,
     };
     if !o.toast.is_empty() {
