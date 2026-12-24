@@ -44,9 +44,17 @@ or a **microphone**.
     stick-figure fight that lands every blow on a drum.
   - *Classics*: the kind of scene buttercandy began with, from a city of
     spectrum bars and a neon highway to a glass marble the drums light.
-- **Seventeen palettes** that recolor every preset *and* the interface, from
-  candy pastels to a thermal camera. Each one also assigns the five voices
-  their colors.
+- **Thirty palettes** that recolor every preset *and* the interface, from
+  candy pastels and neon to a peacock's feather, a Japanese woodblock print
+  and a black-and-white film with one red in it. Each one also assigns the
+  five voices their colors.
+- **Any number of colors from each palette.** buttercandy makes new colors
+  that go with the palette you picked. Each part of a song wears a fresh set
+  of them, and a chorus that comes back comes back in its own. Every ball,
+  petal and tile has a color to itself, and each kick or note lands in its own
+  shade of its voice's color. Press `P` for another set. A slider in the
+  palette picker sets how far they may go, down to the palette's own colors
+  and no others.
 - **HDR pipeline**: presets render to 16-bit float with feedback buffers,
   followed by multi-scale bloom, chromatic aberration, vignette, ACES
   tonemapping and film grain.
@@ -111,6 +119,10 @@ or a **microphone**.
 ![Each voice of the demo track played alone through Suminagashi](docs/voices.jpg)
 
 *One column per voice, each playing alone: kick, snare, hats, bass line, tune.*
+
+![Skyline in twelve sets of colors made from one palette](docs/colors.jpg)
+
+*One palette, Buttercandy, and twelve of the sets of colors made from it.*
 
 ![The key, showing what is being heard](docs/skyline.jpg)
 
@@ -228,6 +240,7 @@ shortcuts:
 | `1` – `9`, `0` | Jump to a preset of the genre |
 | `G` | Next genre of presets |
 | `[` `]` | Previous / next palette |
+| `P` | New colors from the palette |
 | `-` `=` | React less / more to the music |
 | `K` | Show the key: which voice is which color, and what is playing |
 | `I` | About the preset on screen: what it is, and where the idea came from |
@@ -260,10 +273,16 @@ a file or the demo. While it listens to system audio or the microphone it
 plays nothing itself, so they show and set the system's volume instead, the
 same one the system's own slider and the keyboard's volume keys move.
 
-Settings (preset, palette, volume, sensitivity, reactivity, glow, auto-cycle,
-graphics quality, target frame rate, where the panels are, updates) are saved
-to the platform config directory, e.g.
+Settings (preset, palette, extended colors, volume, sensitivity, reactivity,
+glow, auto-cycle, graphics quality, target frame rate, where the panels are,
+updates) are saved to the platform config directory, e.g.
 `%APPDATA%\buttercandy\settings.json`.
+
+*Extended colors*, in the palette picker, is how far the colors may go from
+the palette's own. Off, the picture has those and no others. At 100% it has
+everything that still goes with them, and at the default 50% it stays nearer
+home. The row of beads below the slider shows the colors in play, and the die
+beside it, like `P`, makes others.
 
 *Sensitivity* is gain: how loud the music has to be to fill the picture.
 *Reactivity* is temperament: how hard the picture moves when something
@@ -304,6 +323,7 @@ buttercandy [options] [files or folders...]
 
   --preset <id>        start on a preset
   --palette <id>       start with a palette
+  --extend <0..1>      how far the colors may go from the palette's own
   --demo | --mic | --idle
                        start with the demo track, the microphone or nothing,
                        instead of system audio
@@ -328,8 +348,9 @@ as if it had been dragged there, `--skip` and `--seconds` choose the moment,
 `--silent` renders the idle animation, and `--track song.flac` renders to a
 sound file of yours instead of the demo.
 `--sheet 3x2 --every 0.8` saves a contact sheet of successive frames,
-`--sheet palettes` the same moment in every palette and `--sheet presets`
-in every preset of the chosen preset's genre; a name ending
+`--sheet palettes` the same moment in every palette, `--sheet sets` in twelve
+of the sets of colors made from the palette (`--set 7` wears the seventh), and
+`--sheet presets` in every preset of the chosen preset's genre; a name ending
 in `.jpg` saves a JPEG. `--logo-sheet logo.png` saves the logo at every size
 it is used, and `--icon icon.png --size 512x512` the app icon alone (`--tile`
 puts it on the rounded tile of the macOS icon). `--dmg-background bg.png`
@@ -413,6 +434,7 @@ that ask which of them are known (the bits in
 | `teach/` | The scripts that teach the nets, with PyTorch; not needed to build or run buttercandy. See [teach/README.md](teach/README.md). |
 | `src/gfx/` | wgpu setup, the visualizer pipeline (`renderer.rs`), the preset table and each preset's story (`about.rs`), preset drivers and all WGSL (`shaders/`). |
 | `src/ui/` | The UI toolkit (`mod.rs`), text shaping and glyph atlas, icon and logo rasterizers, its renderer, and the interface itself (`view.rs`), with the panels that can be moved about (`panels.rs`). |
+| `src/palette.rs`, `src/family.rs`, `src/colors.rs` | The palettes, the colors made to go with them, and which of those are worn when. |
 | `src/stage.rs` | Analysis + visualizer + interface, shared by the app and headless mode. |
 | `src/app.rs` | Window, input, playlist and actions. |
 | `src/shot.rs` | Headless rendering. |
@@ -437,6 +459,19 @@ first second and after every seek, and knows what is coming. The demo,
 system audio and the microphone have no survey and are heard only as they
 sound.
 
+A palette is five to seven colors in a loop and one for each voice, and
+buttercandy makes the rest (`src/family.rs`). It measures how light, how
+strong and how pure the palette's colors are and which hues they have, in a
+color space where equal steps look equal (Oklab), and moves them about inside
+that: a little lighter or deeper, richer or paler, and round the hues only as
+far as the palette goes itself. So pastels stay pastel, neons never turn
+pastel, embers never turn green and Noir stays gray. A voice's shades are
+never more than half as far from its own color as from any other voice's, so
+a hit always says whose it is.
+Any two sets can be mixed, and every mixture fits as well as they do, so one
+part's colors turn into the next one's without passing through a wrong one
+(`src/colors.rs`).
+
 ### Writing a preset
 
 A preset is one WGSL file defining
@@ -447,10 +482,14 @@ fn scene(uv: vec2f) -> vec3f   // linear HDR color; values above 1 bloom
 
 `src/gfx/shaders/preset_header.wgsl` documents what it can use, and the
 contract every preset follows: **the five voices**. Each voice has a color
-(`voiceCol(KICK)`), a motion (`kickEnv(k)`, `snareEnv(k)`, `hatEnv(k)`,
+(`voiceCol(KICK)`, and `kickCol(k)` for the shade of it that hit `k` has to
+itself), a motion (`kickEnv(k)`, `snareEnv(k)`, `hatEnv(k)`,
 `noteEnv(k)`, `uBassLine`, `uPitch`) and a place, and whatever a voice sets
 off is drawn in its color, with its motion, in its place. `pal(t)` is for
-the scenery. Also there:
+the scenery, and `palOf(t, who)` for scenery that comes in crowds: the same
+color as each one of them wears it. The palette is made over for each part of
+a song, so ask for a color by its place in it and not for "the pink". Also
+there:
 
 - the sound as pictures: `spec(x)`, `wave(x)`, `peak(x)`, the spectrogram via
   `histRow(x, row)`, and `chroma(i)` for the twelve pitch classes;

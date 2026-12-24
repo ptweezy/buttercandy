@@ -15,28 +15,28 @@
 //
 //   voice  what it does                       where                   color
 //   -----  ---------------------------------  ----------------------  ---------------
-//   KICK   A heavy push (kickSum): every      The whole tunnel, from  voiceCol(KICK)
+//   KICK   A heavy push (kickSum): every      The whole tunnel, from  KICK
 //          ring is shoved outward and let     the center. Its ribbon
 //          back, and the kick's own ribbons   peels off the trace
 //          swell and glow. Its ribbon is the  DOWNWARD.
 //          fat one: its spine is the bass of
 //          the waveform, and it rolls like a
 //          helix.
-//   SNARE  A crack (snareSum): a straight     Across the whole        voiceCol(SNARE)
+//   SNARE  A crack (snareSum): a straight     Across the whole        SNARE
 //          line flashes across the picture    picture, where the
 //          and is gone, and the snare's own   trace lies. Its ribbon
 //          ribbons flash with it. Its ribbon  peels off UPWARD.
 //          is the slim, straight one.
-//   HATS   A tick (hatEnv): beads of light    The finest things in    voiceCol(HATS)
+//   HATS   A tick (hatEnv): beads of light    The finest things in    HATS
 //          along the hats' ribbons sparkle,   the picture, brightest
 //          a different handful each hit, and  on the outer rings.
 //          so do the sparks a new one throws  Its ribbon peels off
 //          outward as it peels. Its ribbon    UPWARD.
 //          is thin lace.
-//   BASS   A swell (uBassLine): the           The outermost rings in  voiceCol(BASS)
+//   BASS   A swell (uBassLine): the           The outermost rings in  BASS
 //          outermost rings grow wider and     sight, whichever drum
 //          their faces fill with color.       froze them.
-//   TUNE   The live trace itself. It rides    The middle, across the  voiceCol(TUNE)
+//   TUNE   The live trace itself. It rides    The middle, across the  TUNE
 //          up and down with the pitch         picture, higher or
 //          (uPitch) and stands taller the     lower with the pitch.
 //          more tune there is (uTune). The
@@ -410,7 +410,7 @@ fn segDist(p: vec2f, a: vec2f, b: vec2f) -> f32 {
 // brightness of the trace itself.
 fn ribbonLook(col: vec3f, Y: f32, Yt: f32, mt: f32, Ym: f32, mm: f32, px: f32, r: f32,
               cA: vec3f, cB: vec3f, fA: vec3f, fB: vec3f,
-              vis: f32, open: f32, hot: f32, nth: f32) -> vec3f {
+              vis: f32, open: f32, hot: f32, threads: f32) -> vec3f {
   let invt = inverseSqrt(1.0 + mt * mt);
   let invm = inverseSqrt(1.0 + mm * mm);
   let wh = 0.5 * (Yt - Ym);
@@ -429,9 +429,9 @@ fn ribbonLook(col: vec3f, Y: f32, Yt: f32, mt: f32, Ym: f32, mm: f32, px: f32, r
 
   // Threads along the ribbon, fading out where they would crowd a pixel.
   let ms = 0.5 * (mt + mm) + s * 0.5 * (mt - mm);
-  let sp = abs(wh) * (2.0 / nth) * inverseSqrt(1.0 + ms * ms) / px;
+  let sp = abs(wh) * (2.0 / threads) * inverseSqrt(1.0 + ms * ms) / px;
   let tv = sstep(2.5, 6.0, sp);
-  let th = mix(0.27, pow(0.5 + 0.5 * cos(PI * nth * s), 4.0), tv);
+  let th = mix(0.27, pow(0.5 + 0.5 * cos(PI * threads * s), 4.0), tv);
 
   let tint = select(fB, fA, front);
   let body = tint * (0.04 + 0.26 * th);
@@ -506,8 +506,7 @@ fn scene(uv: vec2f) -> vec3f {
 
   // ---- ribbons, youngest first so the oldest (nearest) end up on top ------
   let crack = snareSum();
-  let bassC = voiceCol(BASS);
-  let hatC = voiceCol(HATS);
+  let bassC = bassCol();
   for (var n = 0; n < NSLOT; n++) {
     let slot = i32(decI(cell(LIST0 + n, ROW_META).r)) - 1;
     if (slot < 0) { break; }
@@ -551,16 +550,16 @@ fn scene(uv: vec2f) -> vec3f {
     var a_t = 0.16;
     var gain = vec3f(1.0, 0.5, 1.0);     // undoes the scaling the tracks were stored with
     var fat = vec2f(3.0, 1.4);           // twist gain, quarter-turn gain, once a ring
-    var nth = 5.0;
+    var threads = 5.0;
     var heft = 0.0;
     var swell = 0.0;                     // how much wider it is drawn just now
     if (hard) {
       // KICK: the fat one, and every kick swells it.
       if (kind == 0) { heft = 0.2 + 0.35 * kick; swell = 0.35 * kick; }
       // SNARE: the slim, straight one.
-      if (kind == 1) { a_s = 0.035; a_t = 0.09; nth = 3.0; fat = vec2f(2.5, 0.5); }
+      if (kind == 1) { a_s = 0.035; a_t = 0.09; threads = 3.0; fat = vec2f(2.5, 0.5); }
       // HATS: thin lace.
-      if (kind == 2) { a_s = 0.05; a_t = 0.10; nth = 3.0; gain = vec3f(1.0, 0.25, 1.0); fat = vec2f(8.0, 0.25); }
+      if (kind == 2) { a_s = 0.05; a_t = 0.10; threads = 3.0; gain = vec3f(1.0, 0.25, 1.0); fat = vec2f(8.0, 0.25); }
     }
     // BASS: the outermost rings put on weight with the bass line.
     let outer = sstep(0.5 * edge, edge, HLF * exp(KZ * d) / PI * g);
@@ -623,12 +622,14 @@ fn scene(uv: vec2f) -> vec3f {
     let hot = mix(2.0, 1.3, sstep(0.2, 0.8, g));
     let lit = mix(1.0, 0.5, sstep(0.3, 2.0, Rr));
 
-    // Its color: the voice that froze it, for as long as it lives. One the
-    // clock let go is scenery: the chord's place in the palette, and dimmer.
+    // Its color: the voice that froze it, in a shade of its own, for as long
+    // as it lives. One the clock let go is scenery: the chord's place in the
+    // palette, and dimmer.
+    let own = nth(f32(slot)) + sl.hue;
     var cA = vec3f(0.0);
     var cB = vec3f(0.0);
     if (hard) {
-      let vc = voiceCol(kind);           // kinds 0, 1, 2 are KICK, SNARE, HATS
+      let vc = shadeOf(kind, own);       // kinds 0, 1, 2 are KICK, SNARE, HATS
       // KICK: its ribbons glow with every kick, slowly. SNARE: its ribbons
       // flash with every snare, and are back at once.
       var glow = 1.0;
@@ -639,8 +640,8 @@ fn scene(uv: vec2f) -> vec3f {
     } else {
       let hue = sl.hue + 0.12 * (u - 0.5);
       let dim = mix(0.4, 1.0, uIdle);
-      cA = pal(hue) * lit * dim * mix(1.2 / hot, 1.0, uIdle);   // nor does it leave white-hot
-      cB = pal(hue + 0.5) * lit * dim;
+      cA = palOf(hue, own) * lit * dim * mix(1.2 / hot, 1.0, uIdle);   // nor does it leave white-hot
+      cB = palOf(hue + 0.5, own) * lit * dim;
     }
     // BASS: ... and their faces fill with its color.
     let fill = mass * voiced;
@@ -663,7 +664,7 @@ fn scene(uv: vec2f) -> vec3f {
       }
       // (A bead that is lit is the hat's own color, whatever fills the face.)
       col = ribbonLook(col, Yl, Yt, mt, Ym, mm, px, r, cA * glint, cB,
-                       mix(cA * glint, fA, 1.0 / glint), fB, vis, open, hot, nth);
+                       mix(cA * glint, fA, 1.0 / glint), fB, vis, open, hot, threads);
     }
 
     if (hat) {
@@ -685,7 +686,7 @@ fn scene(uv: vec2f) -> vec3f {
           tick += hatEnv(k) * step(0.4, hash21(vec2f(ci + 57.0 * f32(slot), uHatN - f32(k))));
         }
         let spark = clamp((rad - dd) / px + 0.5, 0.0, 1.0) * life * (0.3 + 0.7 * min(1.5 * tick, 1.0));
-        col = mix(col, hatC * 3.0, spark);
+        col = mix(col, shadeOf(HATS, hs.y) * 3.0, spark);
       }
     }
   }
@@ -736,7 +737,7 @@ fn scene(uv: vec2f) -> vec3f {
       let chord = pal(hueNow() + 0.12 * (uv.x - 0.5));
       let scenery = mix(vec3f(dot(chord, vec3f(0.3, 0.5, 0.2))), chord, mix(0.3, 1.0, uIdle))
                   * mix(0.35, 1.0, uIdle);
-      let tint = mix(scenery, voiceCol(TUNE), tn);
+      let tint = mix(scenery, shadeOf(TUNE, uv.x - 0.5 / 12.0), tn);
       col *= 1.0 - 0.75 * (1.0 - sstep(r + px, r + 7.0 * px, d));
       let core = clamp((r - d) / px + 0.5, 0.0, 1.0);
       let inner = clamp((0.4 * r - d) / px + 0.5, 0.0, 1.0);
@@ -755,7 +756,7 @@ fn scene(uv: vec2f) -> vec3f {
     let rc = max(1.5 * px, 0.0034) * (0.6 + crack);
     let line = clamp((rc - dc) / px + 0.5, 0.0, 1.0);
     let halo = exp(-dc * dc / (0.0015 + 0.004 * crack));
-    let snareC = voiceCol(SNARE);
+    let snareC = snareLit() / crack;
     col += snareC * 0.5 * crack * halo;
     col = mix(col, snareC * 2.4, line * min(2.0 * crack, 1.0));
   }

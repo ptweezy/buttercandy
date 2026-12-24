@@ -49,8 +49,9 @@
 // - The ropes: bands of how long a point takes to leave, counted from the
 //   floor of the channel between the arms. Each is pulled sugar pressed
 //   against its neighbors, flat on top and rounded at the shoulders, every
-//   other one pale, under a lamp up and to the left. A rope's color is its
-//   number, which the fall does not change, so the colors fall with them.
+//   other one pale, under a lamp up and to the left. A rope's color, and its
+//   shade of it, is its number's, which the fall does not change, so the
+//   colors fall with them.
 // - The icing: where the ropes would be thinner than a couple of pixels the
 //   lace itself is piped in pale threads on a dark ground.
 // - Fullness (uEnergy): how round and how polished the ropes are. A
@@ -232,7 +233,7 @@ fn rope(idx: f32, x: f32, up: vec2f, round: f32, dome: vec2f) -> Rope {
   let gloss = pow(h, 120.0) + 0.16 * pow(h, 14.0);
   // Every other rope is a pale one.
   let pale = fmod(idx, 2.0);
-  let hue = pal(idx * HUE + uHarmony + 0.05);
+  let hue = palOf(idx * HUE + uHarmony + 0.05, nth(idx));
   let body = mix(hue, mix(hue, vec3f(1.0), 0.7), pale) * mix(0.28, 0.40, pale);
   let col = body * (0.30 + 1.0 * lambert);
   return Rope(col, lambert, gloss);
@@ -284,43 +285,44 @@ fn scene(uv: vec2f) -> vec3f {
   let bass = bassOn();
   let level = 0.5 + 0.62 * bass * min(fracHeft(), 1.15);
   let fill = sstep(level + 0.06, level - 0.06, p.band) * sstep(0.0, 0.1, bass) * sstep(0.08, 0.45, r) * fine;
-  col = mix(col, voiceCol(BASS) * (0.5 + 1.2 * glow), 0.92 * fill);
+  col = mix(col, bassCol() * (0.5 + 1.2 * glow), 0.92 * fill);
 
   // KICK: the ring, across the broadest ropes.
   let ring = kickRing(r);
   let broad = sstep(0.95, 1.05, p.band) * sstep(4.4, 2.4, p.band) * fine;
-  col = mix(col, voiceCol(KICK) * 2.6 * glow, min(1.8 * ring, 1.0) * broad);
+  col = mix(col, colorOf(ring) * 2.6 * glow, min(1.8 * ring.w, 1.0) * broad);
 
   // TUNE: one rope sings, a finer one as the pitch rises.
   let depth = (idx - 0.5) / 5.5;
-  let sing = tuneBand(depth, 0.11) * fine * sstep(0.5, 1.0, idx);
-  col = mix(col, voiceCol(TUNE) * 2.6 * glow, min(1.3 * sing, 1.0));
+  let sing = tuneBand(depth, 0.11);
+  col = mix(col, colorOf(sing) * 2.6 * glow, min(1.3 * sing.w * fine * sstep(0.5, 1.0, idx), 1.0));
 
   // SNARE: the joints, where the arms of each small swirl meet.
   if (clack) {
     let mid = sstep(0.012, 0.03, p.jsize) * sstep(0.5, 0.2, p.jsize);
     let spark = exp(-pow(p.jv / 0.06, 2.0)) * 3.0 + exp(-pow(p.jv / 0.3, 2.0)) * (0.2 + 1.6 * wire) * (1.0 - fine);
     // (The hit is brought up as it dies away, so the sparks are seen out.)
-    let hit = 1.0 - exp(-2.2 * snareSwath(p.jat, 0.3));
-    col += voiceCol(SNARE) * spark * hit * mid * 3.9;
+    let swath = snareSwath(p.jat, 0.3);
+    let hit = 1.0 - exp(-2.2 * swath.w);
+    col += colorOf(swath) * spark * hit * mid * 3.9;
   }
 
   // HATS: the finest threads glint, toward the edge.
   let gp = ps * 11.0;
   let cell = floor(gp);
-  var glint = 0.0;
+  var glint = vec3f(0.0);
   for (var k = 0; k < 4; k++) {
     let en = hatEnv(k);
     if (en < 0.003) { continue; }
     let h = hash22(cell + 3.7 * (uHatN - f32(k)));
     if (h.x > 0.6) {
       let o = fract(gp) - 0.25 - 0.5 * vec2f(h.y, fract(h.x * 57.0));
-      glint += en * exp(-dot(o, o) * 50.0);
+      glint += hatCol(k) * (en * exp(-dot(o, o) * 50.0));
     }
   }
-  col += voiceCol(HATS) * glint * (1.0 - fine) * (0.3 + wire) * sstep(0.3, 0.8, r) * 9.0;
+  col += glint * (1.0 - fine) * (0.3 + wire) * sstep(0.3, 0.8, r) * 9.0;
 
   // The far end.
-  col += pal(uHarmony + 0.1) * 0.5 * exp(-r / 0.05) + voiceCol(KICK) * kickSum() * 1.2 * exp(-r / 0.09);
+  col += pal(uHarmony + 0.1) * 0.5 * exp(-r / 0.05) + kickLit() * 1.2 * exp(-r / 0.09);
   return col;
 }

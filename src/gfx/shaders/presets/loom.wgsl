@@ -63,15 +63,17 @@ fn heightOfC(octave: f32) -> f32 {
 // A thread's color. A partial is the tune's, or below the tune's register
 // the bass's, but only while that voice is playing: a reverb rings at steady
 // pitches too, and a bass note has harmonics up in the tune's register. What
-// no voice accounts for is drawn as plain thread. `info` is what was
-// sounding in the thread's moment.
-fn threadCol(kind: i32, info: vec4f) -> vec3f {
+// no voice accounts for is drawn as plain thread. Its shade is its note's, as
+// noteCol's is, so a thread and the one an octave up match. `y` is how high
+// it is on the pitch axis, and `info` what was sounding in its moment.
+fn threadCol(kind: i32, y: f32, info: vec4f) -> vec3f {
   let plain = paperInk(0.62) * 1.6;
   let bass = sstep(0.08, 0.35, info.x);
-  let tune = mix(plain, voiceCol(TUNE), sstep(0.03, 0.15, info.y));
+  let note = pitchClassAt(y);
+  let tune = mix(plain, shadeOf(TUNE, note), sstep(0.03, 0.15, info.y));
   switch kind {
     case 0: { return tune; }
-    case 1: { return mix(tune, voiceCol(BASS), bass); }
+    case 1: { return mix(tune, shadeOf(BASS, note), bass); }
     case 2: { return voiceCol(KICK); }
     default: { return plain; }
   }
@@ -157,7 +159,7 @@ fn scene(uv: vec2f) -> vec3f {
         continue;
       }
       let bright = select(0.22 + 1.15 * loud, 0.4 * loud, kind == 3);
-      col = mix(col, threadCol(kind, info) * bright * fade, cover);
+      col = mix(col, threadCol(kind, pk.x, info) * bright * fade, cover);
       if (kind != 3 && cover > warp) {
         warp = cover;
         odd = f32(i32(pk.w) / 4);
@@ -169,7 +171,8 @@ fn scene(uv: vec2f) -> vec3f {
   if (woven) {
     for (var j = 0; j < 2; j++) {
       let mj = a + f32(j);
-      let base = i32(fmod(head - mj, MOMENTS)) * STRIDE;
+      let moment = fmod(head - mj, MOMENTS);
+      let base = i32(moment) * STRIDE;
       let hits = driveData(base + HITS);
       if (dot(hits.xyz, vec3f(1.0)) <= 0.0) {
         continue;
@@ -194,7 +197,9 @@ fn scene(uv: vec2f) -> vec3f {
         let inside = sstep(span.x, span.x + 0.025, h) * sstep(span.y, span.y - 0.025, h);
         let w = 0.5 + 0.9 * hit + 1.2 * envs[v];
         let cover = (1.0 - sstep(w - 0.5, w + 0.5, dx)) * inside * select(1.0 - warp, 1.0, over);
-        col = mix(col, voiceCol(v) * (0.35 + 0.8 * hit + 2.5 * envs[v]) * fade, cover);
+        // Each hit is a shade of its own.
+        let own = shadeOf(v, hash21(vec2f(moment, 5.3)));
+        col = mix(col, own * (0.35 + 0.8 * hit + 2.5 * envs[v]) * fade, cover);
       }
     }
   }

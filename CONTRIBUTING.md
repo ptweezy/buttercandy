@@ -110,6 +110,12 @@ cargo run --release -- --shot palettes.png --preset-file my.wgsl --sheet palette
 A stranger should be able to label the five columns of the first sheet, and
 the second should look good in every palette.
 
+buttercandy makes new colors to go with the palette, and a preset shows them
+where it asks for them: `kickCol(k)` and its like for the shade of one hit,
+and `palOf(t, who)` for one of many things side by side. `--sheet sets` shows
+yours in twelve sets of them, and `--extend 0` in the palette's own colors
+alone.
+
 Then give it its story in `src/gfx/about.rs`, a sentence or two on what the
 picture is and a short paragraph on where the idea came from: the craft, the
 mathematics or the history behind it. The `I` key shows it beside the
@@ -118,4 +124,13 @@ picture.
 ### Palettes
 
 A palette is one entry in `src/palette.rs`: a cyclic gradient, a color for
-each of the five voices, and a pair of accents for the interface.
+each of the five voices, and a pair of accents for the interface. The kick and
+the bass line fill most of the Liquidic presets, so give them a pair of colors
+that no other palette has. Pale colors all turn white when they glow, so keep
+those to one voice, usually the hats. The colors buttercandy makes to go with
+a palette are as light, as strong and of the same hues as these. See them
+with:
+
+```bash
+cargo run --release -- --shot sets.png --preset skyline --palette my-palette --extend 1 --sheet sets
+```

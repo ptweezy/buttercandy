@@ -37,6 +37,9 @@ pub struct Model<'a> {
     pub current: Option<usize>,
     pub preset: usize,
     pub palette: usize,
+    /// Some of the colors in play, in sRGB, for the palette picker to show:
+    /// `COLORS_SHOWN` of them while it is open.
+    pub colors: &'a [[f32; 3]],
     pub settings: &'a Settings,
     pub fullscreen: bool,
     pub fps: f32,
@@ -87,6 +90,10 @@ pub enum Action {
     /// Switch to a genre, at the preset last shown there.
     SetGenre(usize),
     SetPalette(usize),
+    /// How far the colors may go from the palette's own, 0..1.
+    SetExtend(f32),
+    /// Another set of colors from the same palette.
+    NewColors,
     OpenFiles,
     StartSystem,
     StartMic,
@@ -194,10 +201,15 @@ struct Sheet {
 const TEXT: Color = [0.98, 0.97, 1.0, 1.0];
 const INK: Color = [0.10, 0.06, 0.09, 1.0];
 const TOAST_LIFE: f32 = 2.6;
-/// The palette picker lays its palettes out in two columns: the width of
-/// one, and the height of a row.
+/// The palette picker lays its palettes out in columns: the width of one,
+/// and the height of a row.
 const PALETTE_COL: f32 = 236.0;
-const PALETTE_ROW: f32 = 36.0;
+const PALETTE_ROW: f32 = 29.0;
+/// Above them, its heading; below them, how far the colors go from the
+/// palette's own, and a string of beads in those now in play.
+const PALETTE_HEAD: f32 = 42.0;
+const PALETTE_FOOT: f32 = 78.0;
+pub const COLORS_SHOWN: usize = 37;
 /// The list of genres: the height of a row, and the margin around the rows.
 const GENRE_ROW: f32 = 36.0;
 const GENRE_PAD: f32 = 6.0;
@@ -220,12 +232,13 @@ const FROM_LINE: f32 = 19.5;
 const ABOUT_GAP: f32 = 12.0;
 
 /// What the shortcut reference lists, in two columns.
-const SHORTCUTS: [(&str, &str); 22] = [
+const SHORTCUTS: [(&str, &str); 23] = [
     ("Space", "Play / pause"),
     ("← →", "Previous / next preset"),
     ("1 – 9, 0", "Jump to a preset"),
     ("G", "Next genre of presets"),
     ("[ ]", "Previous / next palette"),
+    ("P", "New colors from the palette"),
     ("C", "Auto-cycle presets"),
     ("-  =", "Reactivity"),
     ("↑ ↓", "Volume"),
@@ -670,17 +683,13 @@ impl View {
         let dock = dock_rect(w, h, pad);
         let actions_x = w - pad - 20.0; // center of the right-most top button
         let queue = Rect::new(w - pad - 340.0, 78.0, 340.0, (dock.y - 14.0 - 78.0).max(120.0));
-        let pop_w = if self.popover == Popover::Settings {
-            300.0
+        let (palettes, palette_cols) = palettes_rect(w, h);
+        let pop = if self.popover == Popover::Settings {
+            let pop_h = 476.0 + if m.updates { 56.0 } else { 0.0 };
+            Rect::new(w - pad - 300.0, 70.0, 300.0, pop_h)
         } else {
-            8.0 + PALETTE_COL + 4.0 + PALETTE_COL + 8.0
+            palettes
         };
-        let pop_h = if self.popover == Popover::Settings {
-            476.0 + if m.updates { 56.0 } else { 0.0 }
-        } else {
-            16.0 + 26.0 + PALETTES.len().div_ceil(2) as f32 * PALETTE_ROW + 8.0
-        };
-        let pop = Rect::new(w - pad - pop_w, 70.0, pop_w, pop_h);
 
         // ---- the panels that open with a key ----------------------------------
         // Where each would stand if it had never been moved, and from that
@@ -830,7 +839,7 @@ impl View {
             // Drawn whether or not it is open, so that it can roll back up.
             self.genre_list(&mut cx);
             match (self.popover, help) {
-                (Popover::Palette, _) => self.palette_popover(&mut cx, pop),
+                (Popover::Palette, _) => self.palette_popover(&mut cx, pop, palette_cols),
                 (Popover::Settings, _) => self.settings_popover(&mut cx, pop),
                 (Popover::Help, Some(r)) => {
                     let r = self.help(&mut cx, r);
@@ -1832,20 +1841,19 @@ impl View {
         r
     }
 
-    fn palette_popover(&mut self, cx: &mut Cx, base: Rect) {
+    fn palette_popover(&mut self, cx: &mut Cx, base: Rect, cols: usize) {
         let outer = cx.ui.alpha;
         let r = self.popover_frame(cx, "pop-palette", base);
         cx.ui.text("Palette", r.x + 16.0, r.y + 13.0, 13.0, SEMIBOLD, dim(0.6));
-        // Two columns, filled one after the other, so the first half of the
-        // list keeps its place on the left however many palettes there are.
-        let rows = PALETTES.len().div_ceil(2);
+        // Its columns are filled one after the other.
+        let rows = PALETTES.len().div_ceil(cols);
         // Names line up after the longest string of beads.
         let most = PALETTES.iter().map(|p| p.stops.len()).max().unwrap_or(0);
         for (i, pal) in PALETTES.iter().enumerate() {
             let (col, line) = ((i / rows) as f32, (i % rows) as f32);
             let row = Rect::new(
                 r.x + 8.0 + col * (PALETTE_COL + 4.0),
-                r.y + 42.0 + line * PALETTE_ROW,
+                r.y + PALETTE_HEAD + line * PALETTE_ROW,
                 PALETTE_COL,
                 PALETTE_ROW - 2.0,
             );
@@ -1876,6 +1884,55 @@ impl View {
             if hit.clicked && !on {
                 cx.out.push(Action::SetPalette(i));
             }
+        }
+
+        // From the palette as it was made, at one end, to all the colors
+        // that go with it.
+        let extend = cx.m.settings.extend;
+        let top = r.bottom() - PALETTE_FOOT;
+        cx.ui
+            .rect(Rect::new(r.x + 16.0, top + 3.0, r.w - 32.0, 1.0), 0.0, white(0.08));
+        let y = top + 15.0;
+        cx.ui.text("Extended colors", r.x + 16.0, y, 13.0, SEMIBOLD, dim(0.86));
+        let value = if extend > 0.0 {
+            format!("{:.0}%", extend * 100.0)
+        } else {
+            "Off".into()
+        };
+        let value_w = 44.0;
+        cx.ui.label(
+            &value,
+            Rect::new(r.right() - 16.0 - value_w, y, value_w, 17.0),
+            12.5,
+            MEDIUM,
+            dim(0.55),
+            Align::Right,
+        );
+        let x = r.x + 136.0;
+        let track = Rect::new(x, y - 0.5, r.right() - 16.0 - value_w - x, 18.0);
+        if let Some(v) = cx.slider("extend", track, extend) {
+            cx.out.push(Action::SetExtend(v));
+        }
+        // The colors in play, and another set of them.
+        let y = top + 54.0;
+        let step = (r.w - 96.0) / (COLORS_SHOWN - 1) as f32;
+        for (i, c) in cx.m.colors.iter().enumerate().rev() {
+            let d = 18.0;
+            let bead = Rect::new(r.x + 16.0 + i as f32 * step, y - d * 0.5, d, d);
+            cx.ui
+                .rect_bordered(bead, d, [c[0], c[1], c[2], 1.0], 1.5, hex(0x1a1424, 1.0));
+        }
+        if cx.icon_button(
+            "new-colors",
+            r.right() - 31.0,
+            y,
+            30.0,
+            Icon::Die,
+            "New colors (P)",
+            Style::Bare,
+            extend > 0.0,
+        ) {
+            cx.out.push(Action::NewColors);
         }
         cx.ui.alpha = outer;
     }
@@ -2189,6 +2246,22 @@ impl View {
 fn dock_rect(w: f32, h: f32, pad: f32) -> Rect {
     let dock_w = (w - pad * 2.0).min(1080.0);
     Rect::new((w - dock_w) * 0.5, h - pad - 92.0, dock_w, 92.0)
+}
+
+/// The palette picker, under its button in a window `w` by `h`, and its
+/// number of columns: two, or three where two would reach down to the dock.
+pub(super) fn palettes_rect(w: f32, h: f32) -> (Rect, usize) {
+    let sized = |cols: usize| {
+        let pw = 8.0 + cols as f32 * (PALETTE_COL + 4.0) - 4.0 + 8.0;
+        let ph = PALETTE_HEAD + PALETTES.len().div_ceil(cols) as f32 * PALETTE_ROW + PALETTE_FOOT;
+        Rect::new(w - 20.0 - pw, 70.0, pw, ph)
+    };
+    let two = sized(2);
+    if two.bottom() <= dock_rect(w, h, 20.0).y - 8.0 {
+        (two, 2)
+    } else {
+        (sized(3), 3)
+    }
 }
 
 /// The shortcut reference, in the middle of a window `w` by `h`.
@@ -2782,6 +2855,27 @@ mod tests {
             "",
         ];
         assert_eq!(names, today);
+    }
+
+    #[test]
+    fn the_palettes_fit_the_window() {
+        // In the window the app opens with they are in two columns, above
+        // the dock.
+        let (r, cols) = palettes_rect(1280.0, 760.0);
+        assert!(
+            cols == 2 && r.bottom() < dock_rect(1280.0, 760.0, 20.0).y,
+            "{cols}, {r:?}"
+        );
+        // And from the smallest there is, none is out of sight.
+        for h in (520..1600).step_by(8) {
+            for w in [780.0, 1280.0, 1920.0] {
+                let (r, cols) = palettes_rect(w, h as f32);
+                assert!(
+                    r.x >= 20.0 && r.bottom() <= h as f32 - 20.0,
+                    "{w} by {h}: {cols}, {r:?}"
+                );
+            }
+        }
     }
 
     #[test]

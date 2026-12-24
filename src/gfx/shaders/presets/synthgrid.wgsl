@@ -10,7 +10,7 @@
 //
 //   voice  what it does                         where                   color
 //   -----  -----------------------------------  ----------------------  ----------------
-//   KICK   IS the sun. Each kick pushes it      the center of the       voiceCol(KICK)
+//   KICK   IS the sun. Each kick pushes it      the center of the       KICK
 //          (kickEnv): the disc swells and       picture, the biggest
 //          brightens, its glow and corona push  thing in it (and its
 //          out, a heavy ring rolls off the      mirror image in the
@@ -22,21 +22,21 @@
 //          The first kick back throws the moon
 //          off in under half a second, with a
 //          far bigger ring.
-//   SNARE  a crack: one straight streak right   across the sky, above   voiceCol(SNARE)
+//   SNARE  a crack: one straight streak right   across the sky, above   SNARE
 //          across the sky for each snare or     the sun
 //          clap, there at once and gone in a
 //          seventh of a second (snareEnv).
-//   HATS   a tick: each hat sparks a different  the stars at the top    voiceCol(HATS)
+//   HATS   a tick: each hat sparks a different  the stars at the top    HATS
 //          scatter of stars for an instant      and round the edge of
 //          (hatEnv).                            the sky
-//   BASS   a swell (uBassLine): the road's      the bottom of the       voiceCol(BASS)
+//   BASS   a swell (uBassLine): the road's      the bottom of the       BASS
 //          lines and the grid of the land       frame: the road and the
 //          beside the road take the bass's      land beside it
 //          color, glow and fatten, its light
 //          fills the glass and the wet ground,
 //          the peaks beside the road stand
 //          taller and the water ripples harder.
-//   TUNE   the aurora: twelve curtains, C on    the middle of the sky,  voiceCol(TUNE)
+//   TUNE   the aurora: twelve curtains, C on    the middle of the sky,  TUNE
 //          the left to B on the right, lit by   behind the sun; its hem
 //          the notes sounding (chroma); a note  rides up and down with
 //          starting plucks them brighter        uPitch
@@ -93,11 +93,8 @@ var<private> gAlong: f32;  // and how far it brightens the lines along the road
 var<private> gTall: f32;   // how high the spectrum lifts the land, times H_SCALE
 var<private> gScroll: f32; // how far the land has rolled
 // The voices.
-var<private> gKickCol: vec3f;
-var<private> gSnareCol: vec3f;
-var<private> gHatCol: vec3f;
+var<private> gKickCol: vec3f;  // KICK: the sun's color
 var<private> gBassCol: vec3f;
-var<private> gTuneCol: vec3f;
 var<private> gK: f32;      // KICK: the push of the last kicks
 var<private> gBass: f32;   // BASS: the size of its swell
 var<private> gBassV: f32;  // BASS: 1 while there is a bass line to color things
@@ -116,7 +113,6 @@ var<private> gDrop: f32;   // the push of such a kick
 var<private> gWarp: f32;   // a riser stretches the stars
 var<private> gHaze: vec3f;
 var<private> gSunCol: vec3f;
-var<private> gStarCol: vec3f;
 var<private> gSunDir: vec3f;
 
 // ---- terrain ---------------------------------------------------------------
@@ -290,7 +286,8 @@ fn gridLight(tri: f32, h: f32, v: f32, zt: f32, net: vec3f, low: f32) -> vec3f {
   // The scenery steps aside: where the bass lives, land that the palette
   // would paint in the bass's own color goes pale instead, so that color
   // there always means the bass.
-  var own = pal(hue);
+  // (And no two stretches of it are quite the same.)
+  var own = palOf(hue, 0.04 * zt + 0.3 * tri);
   own = mix(own, vec3f(0.6), 0.8 * low * sstep(0.45, 0.15, distance(own, gBassCol)));
   return mix(own, gBassCol * (1.0 + 0.5 * gBass), low * gBassV) * lit;
 }
@@ -330,22 +327,21 @@ fn aurora(p: vec2f) -> vec3f {
   let prof = sstep(-0.07, 0.0, yy) * exp(-max(yy, 0.0) * (5.5 - 2.5 * note));
   let rays = 0.5 + 0.5 * vnoise(vec2f(wx * 55.0, y * 1.5 + t * 8.0));
   // With nothing playing the curtains drift in the palette's own colors.
-  let tint = mix(gTuneCol, pal(xn + gHue + 0.3 + yy * 0.25), uIdle);
+  let tint = mix(shadeOf(TUNE, xn - 0.5 / 12.0), pal(xn + gHue + 0.3 + yy * 0.25), uIdle);
   return tint * (note * sqrt(note) * prof * rays * gTune * (1.0 + 0.8 * gNote));
 }
 
 // Stars, laid out in rings around the vanishing point so that they can
 // stretch into streaks along the direction of travel when a riser builds.
-// Returns (their own light, the HATS' sparkle): each hat sparks a different
-// scatter of them for an instant.
-fn stars(p: vec2f) -> vec2f {
+// Each hat (HATS) sparks a different scatter of them for an instant.
+fn stars(p: vec2f) -> vec3f {
   let q = p - vec2f(0.0, HORIZON);
   let r = length(q);
   let cell = vec2f((atan2(q.x, q.y) / TAU + 0.5) * 128.0, log(max(r, 1e-3)) * 5.0);
   let id = floor(cell);
   let pick = hash21(id + 3.1);
   if (pick > 0.39 * r * r) {
-    return vec2f(0.0);
+    return vec3f(0.0);
   }
   let o = hash22(id + 11.7);
   let big = o.x * o.x * o.x;
@@ -356,10 +352,12 @@ fn stars(p: vec2f) -> vec2f {
   let r0 = max(0.0012 + 0.0024 * big, 0.8 * gPx);
   let tw = 0.4 + 0.3 * sin(uTime * (1.0 + 3.0 * big) + pick * 900.0);
   let own = exp(-(da * da + dr * dr) / (r0 * r0)) * tw * (0.25 + 0.75 * big) * min(1.0, 4.0e-6 / (r0 * r0)) * 1.6 / (1.0 + 0.3 * len / r0);
-  var tick = 0.0;
+  var tick = vec3f(0.0);
   for (var k = 0; k < 4; k++) {
     let sel = hash21(id + vec2f(uHatN - f32(k), 1.7) * 13.7);
-    tick += step(0.65, sel) * hatEnv(k);
+    if (sel >= 0.65) {
+      tick += hatCol(k) * hatEnv(k);
+    }
   }
   // The sparkle is a point however the star is stretched, never so small
   // that it is lost between the pixels, and faded out before the edge of the
@@ -371,7 +369,9 @@ fn stars(p: vec2f) -> vec2f {
   // (Up top and round the edge of the sky: the middle is the tune's.)
   let win = sstep(0.0, 0.25, fc.x) * sstep(1.0, 0.75, fc.x) * sstep(0.0, 0.1, fc.y) * sstep(0.45, 0.9, r);
   let spark = exp(-dd / (r1 * r1)) * win * tick * (0.6 + 0.4 * big);
-  return vec2f(own, spark);
+  // (Against the night sky the sparkles need less light to show.)
+  let col = mix(palOf(0.62 + gHue, o.y), vec3f(1.0), 0.35);
+  return col * (own * (0.25 + 0.75 * gEcl)) + spark * (10.0 - 3.5 * gEcl);
 }
 
 fn segDist(p: vec2f, a: vec2f, b: vec2f) -> vec2f {
@@ -383,8 +383,8 @@ fn segDist(p: vec2f, a: vec2f, b: vec2f) -> vec2f {
 
 // SNARE. A crack for each snare or clap: one straight streak right across
 // the sky, above the sun, there at once and gone with snareEnv.
-fn crack(p: vec2f) -> f32 {
-  var m = 0.0;
+fn crack(p: vec2f) -> vec3f {
+  var m = vec3f(0.0);
   for (var k = 0; k < 4; k++) {
     let e = snareEnv(k);
     if (e > 0.003) {
@@ -397,7 +397,8 @@ fn crack(p: vec2f) -> f32 {
       let run = sstep(0.0, 0.05 / gPace, uSnareAges[k] + 1e-4);
       let sd = segDist(p, mid - dir * half, mid + dir * half * (2.0 * run - 1.0));
       let w = gPx * 0.8 + 0.004 * sd.y;
-      m += e * exp(-sd.x * sd.x / (w * w)) * sd.y * (0.4 + 0.6 * sd.y);
+      let lit = e * exp(-sd.x * sd.x / (w * w)) * sd.y * (0.4 + 0.6 * sd.y);
+      if (lit > 1e-5) { m += snareCol(k) * lit; }
     }
   }
   return m;
@@ -442,10 +443,8 @@ fn skyBack(p: vec2f, refl: bool, cv: vec2f) -> vec3f {
 
   var far = aurora(p);
   if (!refl) {
-    let st = stars(p) * sstep(0.02, 0.35, y);
-    // (Against the night sky the sparkles need less light to show.)
-    far += gStarCol * (st.x * (0.25 + 0.75 * gEcl)) + gHatCol * (st.y * (10.0 - 3.5 * gEcl));
-    far += gSnareCol * (crack(p) * 6.0);
+    far += stars(p) * sstep(0.02, 0.35, y);
+    far += crack(p) * 6.0;
   }
   col = col * (1.0 - 0.6 * moon) + (far + sunGlow(p)) * (1.0 - moon);
 
@@ -464,7 +463,7 @@ fn skyBack(p: vec2f, refl: bool, cv: vec2f) -> vec3f {
 
   // KICK. A heavy ring rolls off the sun with each kick: out fast, then
   // slowing; a much bigger one when the kick comes back.
-  var rings = 0.0;
+  var rings = vec3f(0.0);
   for (var k = 0; k < 4; k++) {
     let a = uKickAges[k];
     let e = kickEnv(k);
@@ -472,10 +471,11 @@ fn skyBack(p: vec2f, refl: bool, cv: vec2f) -> vec3f {
       let big = gBig[k];
       let out = (0.24 + 0.5 * big) * (1.0 - exp(-a * 4.0 * gPace));
       let q = (r - (gSunR + 0.03 + out)) / (0.010 + (0.05 + 0.06 * big) * a);
-      rings += exp(-q * q) * e * (1.0 + 3.0 * big);
+      let lit = exp(-q * q) * e * (1.0 + 3.0 * big);
+      if (lit > 1e-5) { rings += kickCol(k) * lit; }
     }
   }
-  return col + gKickCol * rings * 0.4;
+  return col + rings * 0.4;
 }
 
 fn sky(p: vec2f) -> vec3f {
@@ -557,11 +557,17 @@ fn scene(uv: vec2f) -> vec3f {
   gHue = uHarmony;
 
   // The voices.
-  gKickCol = voiceCol(KICK);
-  gSnareCol = voiceCol(SNARE);
-  gHatCol = voiceCol(HATS);
-  gBassCol = voiceCol(BASS);
-  gTuneCol = voiceCol(TUNE);
+  // (The sun takes on the shades of the kicks as they push it, and goes back
+  // to the kick's own.)
+  var push = 0.3;
+  gKickCol = voiceCol(KICK) * push;
+  for (var k = 0; k < 4; k++) {
+    let e = kickEnv(k);
+    gKickCol += kickCol(k) * e;
+    push += e;
+  }
+  gKickCol /= push;
+  gBassCol = bassCol();
   gK = kickSum();
   // BASS. Its color is there while it plays (and not while idle, when
   // nothing does); its swell is what breathes. Under a fifth, what is left
@@ -596,7 +602,6 @@ fn scene(uv: vec2f) -> vec3f {
   gHaze = mix(pal(0.85 + gHue) * 0.05, gKickCol * 0.12, gDay);
   // The light round the sun: the kick's by day, the scenery's in eclipse.
   gSunCol = mix(mix(pal(0.08 + gHue), vec3f(1.0), 0.6), gKickCol, gDay);
-  gStarCol = mix(pal(0.62 + gHue), vec3f(1.0), 0.35);
   gSunDir = normalize(vec3f(gSun.x / FOC, (gSun.y - HORIZON) / FOC, 1.0));
 
   let p0 = aspect(uv);

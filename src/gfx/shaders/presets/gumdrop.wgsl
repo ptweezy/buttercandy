@@ -7,7 +7,7 @@
 //
 //   voice  what it does                         where                color
 //   -----  -----------------------------------  -------------------  ---------------
-//   KICK   Pushes the jelly down and out        The whole sweet,     voiceCol(KICK):
+//   KICK   Pushes the jelly down and out        The whole sweet,     KICK:
 //          (kickEnv), and it wobbles and sways  the biggest thing    the light
 //          on the way jelly does. The push      there is, from its   inside the
 //          lights it from inside, from the      base; and the floor  jelly and the
@@ -18,23 +18,23 @@
 //          droplet, which arcs round and falls
 //          back in. A kick out of silence (the
 //          drop) lands hardest.
-//   SNARE  One flat sheet of light per hit, at  Straight across the  voiceCol(SNARE)
+//   SNARE  One flat sheet of light per hit, at  Straight across the  SNARE
 //          its own angle, edge on to the        sweet and the floor
 //          camera. It crosses the stage and is  in front of and
 //          gone with snareEnv: a bright line    behind it.
 //          over the skin, the slice it cuts
 //          inside the jelly, a straight line
 //          on the floor.
-//   HATS   Each tick (hatEnv) sets its own      The upper skin of    voiceCol(HATS)
+//   HATS   Each tick (hatEnv) sets its own      The upper skin of    HATS
 //          sixteenth of the sugar grains        the sweet: the
 //          glinting, chosen by hashing the hat  finest detail in
 //          count, whether or not the grain has  the picture.
 //          grown into a crystal yet.
-//   BASS   The pool of light on the floor,      The floor under and  voiceCol(BASS)
+//   BASS   The pool of light on the floor,      The floor under and  BASS
 //          webbed with caustics, swells and     round the sweet,
 //          brightens with uBassLine. It shows   the lowest thing.
 //          through the base of the jelly too.
-//   TUNE   The filament in the jelly lights,    The middle of the    voiceCol(TUNE)
+//   TUNE   The filament in the jelly lights,    The middle of the    TUNE
 //          and its light gathers into a lamp    sweet, up and down
 //          that rides up and down it with       its axis; and the
 //          uPitch. Twelve lamps overhead, one   crown on its dome.
@@ -111,27 +111,24 @@ var<private> gCrust: f32;            // 0 glass .. 1 sugared
 var<private> gPace: f32;             // uReact on the speed of what never stops
 var<private> gCam: vec2f;            // the camera's angle round the stage, and its clock
 // KICK
-var<private> gKickCol: vec3f;
+var<private> gKickLit: vec3f;        // the light of their push, each in its own shade
 var<private> gPush: f32;             // the push of the last four kicks, summed
 var<private> gKickAmp: vec4f;        // how hard each landed, for what outlasts its push
 // SNARE: one sheet of light per hit, a plane sweeping through the stage
-var<private> gSnareCol: vec3f;
 var<private> gCutN: array<vec3f, 4>; // its normal
 var<private> gCutC: vec4f;           // how far along the normal it has got
 var<private> gCutE: vec4f;           // its crack
 var<private> gCut: f32;              // all four
 // HATS
-var<private> gHatCol: vec3f;
 var<private> gTick: vec4f;           // each hat's tick
 var<private> gTicks: f32;            // all four
-var<private> gSpark: f32;            // the grains they lit at this point of the skin
+var<private> gSpark: vec3f;          // the grains they lit at this point of the skin
 // BASS
 var<private> gBassCol: vec3f;
 var<private> gBass: f32;             // the swell
 var<private> gPoolR: f32;            // how far the pool of light reaches
 // TUNE
-var<private> gTuneVoice: vec3f;      // the tune's own color
-var<private> gTuneCol: vec3f;        // the same, or the scenery's while idle
+var<private> gTuneCol: vec3f;        // the tune's color, or the scenery's while idle
 var<private> gTune: f32;             // how much tune there is
 var<private> gTuneY: f32;            // the height its light sits at in the jelly
 var<private> gPluck: f32;            // notes starting
@@ -161,9 +158,6 @@ fn setup() {
   // (Half the reactivity is four tenths of the speed.)
   let ct = uTime * mix(0.2, 1.0, uReact * uReact);
   gCam = vec2f(ct * 0.14 + 0.5 * sin(ct * 0.05), ct);
-  gKickCol = voiceCol(KICK);
-  gSnareCol = voiceCol(SNARE);
-  gHatCol = voiceCol(HATS);
 
   // Scenery: the state of the sweet follows the energy of the section.
   let wake = sstep(0.42, 0.74, uEnergy);
@@ -187,6 +181,7 @@ fn setup() {
   let rise = 0.06 * (1.0 + 2.5 * (1.0 - uReact));
   let hard = mix(0.35, 1.0, uReact);
   var push = 0.0;
+  gKickLit = vec3f(0.0);
   var wob = 0.0;
   var sway = vec2f(0.0);
   for (var k = 0; k < 4; k++) {
@@ -201,7 +196,9 @@ fn setup() {
     }
     let amp = uKickHits[k] * hard * sstep(0.0, rise, a);
     gKickAmp[k] = amp * (1.0 + gap);
-    push += kickEnv(k) * (1.0 + 0.8 * gap);
+    let e = kickEnv(k) * (1.0 + 0.8 * gap);
+    push += e;
+    gKickLit += kickCol(k) * e;
     // Jelly rings on after it is pushed.
     wob += amp * (1.0 + 0.8 * gap) * exp(-a * 4.5) * sin(a * 22.0);
     let th = TAU * hash21(vec2f(seed, 3.7));
@@ -231,6 +228,7 @@ fn setup() {
     gDrop[k] = vec4f(cos(ang) * rad, y, sin(ang) * rad, rho);
   }
   gPush = min(push, 1.4);
+  gKickLit *= gPush / max(push, 1e-5);
   // Pushed down, the jelly is pushed out: a little wider than its volume asks.
   let s = 1.0 - (SQUASH * gPush + WOBBLE * wob) + 0.022 * sin(uTime * 0.8) * (0.3 + 0.7 * uIdle);
   gSq = vec2f(1.0 / s, sqrt(s) / (1.0 + 0.04 * gPush));
@@ -263,11 +261,10 @@ fn setup() {
   // (The swell is a little steeper than the bass line, so that the pool
   // visibly breathes in a full mix, where the line sits near the top.)
   gBass = uBassLine * sqrt(uBassLine);
-  gBassCol = mix(voiceCol(BASS), pal(gJelly), uIdle);
+  gBassCol = mix(bassCol(), pal(gJelly), uIdle);
   gPoolR = 0.95 + 0.9 * gBass * mix(0.5, 1.0, uReact);
   gTune = uTune * sstep(0.02, 0.3, uTune);
-  gTuneVoice = voiceCol(TUNE);
-  gTuneCol = mix(gTuneVoice, mix(pal(gJelly + 0.5), vec3f(1.0), 0.5), uIdle);
+  gTuneCol = mix(tuneCol(), mix(pal(gJelly + 0.5), vec3f(1.0), 0.5), uIdle);
   gTuneY = gTop * mix(0.27, 0.76, uPitch);
   gPluck = noteSum();
 
@@ -411,17 +408,22 @@ fn sky(o: vec3f, d: vec3f, box: f32, fine: f32) -> vec3f {
   // The brighter the sound, the taller the light stands.
   let lift = exp(-h * mix(0.85, 0.30, sstep(0.22, 0.62, uCentroid)));
   var inten = past * past * (0.22 + 0.9 * exp(-h * 1.5) + 1.6 * exp(-h * 7.0)) * lift;
+  let tint = 0.55 + fx * 0.5 + h * 0.03;
+  var col = vec3f(0.0);
   if (fine > 0.0) {
     // Strands, so it hangs like a bead curtain rather than a flat screen:
-    // each one carries the history of its own frequency upward.
+    // each one carries the history of its own frequency upward, in a color
+    // of its own.
     let u = azw * 400.0;
     let iu = floor(u);
     let fu = u - iu;
     let c = 0.5 - 0.5 * cos(fu * TAU);
     let strand = c * c * (0.5 + 1.2 * hash21(vec2f(iu, 5.0)));
     inten *= mix(1.0, 0.22 + 1.9 * strand, fine);
+    col = palOf(tint, nth(iu)) * inten * 0.9;
+  } else {
+    col = pal(tint) * inten * 0.9;
   }
-  var col = pal(0.55 + fx * 0.5 + h * 0.03) * inten * 0.9;
   col += pal(0.72 + fx * 0.2) * 0.012 * lift;
 
   // TUNE: twelve lamps overhead, one per pitch class. The notes of the tune
@@ -435,9 +437,9 @@ fn sky(o: vec3f, d: vec3f, box: f32, fine: f32) -> vec3f {
     let ld = vec3f(cos(ang) * ce, el, sin(ang) * ce);
     let m = sstep(0.988, 0.996, dot(d, ld));
     let ch = chroma(i32(i) + 12);
-    let hue = pal((i + 12.5) / 12.0);
+    let hue = palOf((i + 12.5) / 12.0, nth(i));
     let lit = 14.0 * ch * ch * (0.5 + uTonal) * gTune * (1.0 + 0.8 * gPluck);
-    col += (mix(vec3f(1.0), hue, 0.5) * 0.2 + mix(gTuneVoice, hue, uIdle) * lit) * m * select(1.0, 0.12, box > 0.0);
+    col += (mix(vec3f(1.0), hue, 0.5) * 0.2 + mix(shadeOf(TUNE, i / 12.0), hue, uIdle) * lit) * m * select(1.0, 0.12, box > 0.0);
   }
   if (box > 0.0) {
     col += mix(vec3f(1.0), pal(gJelly + 0.5), 0.2) * softbox(d) * box * gKeyI;
@@ -520,24 +522,26 @@ fn filament(y: f32) -> vec2f {
   return vec2f(cos(ang), sin(ang)) * amp + gSway * (y * y * 0.5);
 }
 
-// SNARE: how brightly the sheets of light strike a point of the stage.
-fn cut(p: vec3f) -> f32 {
-  var b = 0.0;
+// SNARE: the light of the sheets that strike a point of the stage.
+fn cut(p: vec3f) -> vec3f {
+  var b = vec3f(0.0);
   for (var k = 0; k < 4; k++) {
     let x = dot(p - STAGE_C, gCutN[k]) - gCutC[k];
-    b += gCutE[k] * (exp(-x * x * 900.0) + 0.15 * exp(-x * x * 60.0));
+    let lit = gCutE[k] * (exp(-x * x * 900.0) + 0.15 * exp(-x * x * 60.0));
+    if (lit > 1e-5) { b += snareCol(k) * lit; }
   }
   return b;
 }
 
 // The same sheets seen through the jelly, along the ray from p for len: the
 // slice each one cuts through it.
-fn cutInside(p: vec3f, d: vec3f, len: f32) -> f32 {
-  var b = 0.0;
+fn cutInside(p: vec3f, d: vec3f, len: f32) -> vec3f {
+  var b = vec3f(0.0);
   for (var k = 0; k < 4; k++) {
     let dn = dot(d, gCutN[k]);
     let t = (gCutC[k] - dot(p - STAGE_C, gCutN[k])) / (dn + select(-1e-4, 1e-4, dn >= 0.0));
-    b += gCutE[k] * sstep(0.0, 0.04, t) * sstep(len, len - 0.04, t) * exp(-clamp(t, 0.0, 4.0) * 1.2);
+    let lit = gCutE[k] * sstep(0.0, 0.04, t) * sstep(len, len - 0.04, t) * exp(-clamp(t, 0.0, 4.0) * 1.2);
+    if (lit > 1e-5) { b += snareCol(k) * lit; }
   }
   return b;
 }
@@ -566,10 +570,12 @@ fn sugar(q0: vec3f, scale: f32, cover: f32, pxw: f32, n: vec3f, rd: vec3f) -> ve
   // HATS: each one picks its own sixteenth of the grains to glint, whether
   // or not they have grown into crystals.
   if (gTicks > 0.002) {
-    var tw = 0.0;
+    var tw = vec3f(0.0);
     for (var k = 0; k < 4; k++) {
       let nk = fmod(uHatN - f32(k), 1024.0);
-      tw += step(0.94, h31(id + vec3f(nk * 0.37, nk * 1.71, nk * 0.93))) * gTick[k];
+      if (h31(id + vec3f(nk * 0.37, nk * 1.71, nk * 0.93)) >= 0.94) {
+        tw += hatCol(k) * gTick[k];
+      }
     }
     gSpark += tw * sstep(whole + aa, whole - aa, cheb) * sstep(1.5, 0.5, aa);
   }
@@ -593,7 +599,7 @@ fn sugar(q0: vec3f, scale: f32, cover: f32, pxw: f32, n: vec3f, rd: vec3f) -> ve
   let ip = step(0.93, h31(id + vec3f(floor(it) * 0.61)));
   let fi = sin(PI * fract(it));
   let tw = uIdle * ip * fi * fi;
-  let c = vec3f(0.10 + 0.75 * dif * gKeyI) + (gl * 3.5 + tw * 7.0) * mix(vec3f(1.0), pal(hs.y), 0.3);
+  let c = vec3f(0.10 + 0.75 * dif * gKeyI) + (gl * 3.5 + tw * 7.0) * mix(vec3f(1.0), palOf(hs.y, hs.x), 0.3);
   return vec4f(c, m);
 }
 
@@ -701,7 +707,7 @@ fn shadeBody(pos: vec3f, n: vec3f, rd: vec3f, pxw: f32) -> vec3f {
   let dens = 1.0 - exp(-len * 1.3);
   let low = exp(-max(fy, 0.0) * 1.3);
   let glow = 0.9 * low * 0.10 / (d2 + 0.10) + 0.25 * dens * mix(1.0, 0.3, clamp(q.y / gTop, 0.0, 1.0));
-  thru += gKickCol * gPush * glow * pow(jc, vec3f(0.1 + sc * 0.3)) * (1.0 + gCrust);
+  thru += gKickLit * glow * pow(jc, vec3f(0.1 + sc * 0.3)) * (1.0 + gCrust);
   // TUNE: the thread lights in the tune's color, and its light gathers into
   // a lamp that rides up and down it with the pitch. A note makes it flare.
   let yb = fy - gTuneY;
@@ -737,7 +743,7 @@ fn shadeBody(pos: vec3f, n: vec3f, rd: vec3f, pxw: f32) -> vec3f {
   // The softbox, mirrored in the wet jelly and dulled where it is frosted.
   col += mix(vec3f(1.0), jc, 0.15) * softbox(rr) * gKeyI * (1.3 + 3.0 * pow(1.0 - ndv, 3.0)) * (1.0 - 0.75 * cover);
 
-  gSpark = 0.0;
+  gSpark = vec3f(0.0);
   if (cover > 0.0 || gTicks > 0.002) {
     let tint = mix(vec3f(1.0), jc, 0.5);
     // A powdering under the crystals.
@@ -747,11 +753,11 @@ fn shadeBody(pos: vec3f, n: vec3f, rd: vec3f, pxw: f32) -> vec3f {
     let s2 = sugar(q, SUGAR_N, cover * 0.45, pxw, n, rd);
     col = mix(col, col * 0.45 + s2.rgb * tint * 0.7, s2.a);
     // HATS: the grains they picked glint, most of all on the upper skin.
-    col += gHatCol * gSpark * 6.0 * sstep(0.22, 0.6, q.y / gTop) * onBody;
+    col += gSpark * 6.0 * sstep(0.22, 0.6, q.y / gTop) * onBody;
   }
   // SNARE: the sheet of light strikes the skin and shows as a slice inside.
   if (gCut > 0.002) {
-    col += gSnareCol * (cut(pos) * 3.2 + cutInside(pos, tr, len) * 0.4);
+    col += cut(pos) * 3.2 + cutInside(pos, tr, len) * 0.4;
   }
   return col;
 }
@@ -798,14 +804,15 @@ fn scene(uv: vec2f) -> vec3f {
     // KICK: the ripple each one sends out across the floor from under the
     // candy, and the ring of light that rides it.
     var slope = 0.0;
-    var ring = 0.0;
+    var ring = vec3f(0.0);
     for (var k = 0; k < 4; k++) {
       let a = uKickAges[k];
       let x = r - (0.75 + 3.0 * mix(0.7, 1.0, uReact) * a);
       let live = gKickAmp[k] * exp(-a * 1.5) * sstep(1.5, 0.9, a);
       let env = exp(-x * x * 5.0);
       slope += 0.02 * live * env * (-8.0 * sin(x * 8.0) - 10.0 * x * cos(x * 8.0));
-      ring += live * env * env * env * env;
+      let lit = live * env * env * env * env;
+      if (lit > 1e-5) { ring += kickCol(k) * lit; }
     }
     slope += uIdle * 0.01 * cos(r * 5.0 - uTime * 1.2) / (1.0 + r);
     let rdir = fp.xz / max(r, 1e-3);
@@ -839,10 +846,10 @@ fn scene(uv: vec2f) -> vec3f {
       }
     }
     col = floorDiffuse(fp, sh, pool(fp, focus)) + refl * f;
-    col += gKickCol * ring * 0.3 / (1.0 + 0.3 * r);
+    col += ring * 0.3 / (1.0 + 0.3 * r);
     // SNARE: the sheet of light strikes the floor in a straight line.
     if (gCut > 0.002) {
-      col += gSnareCol * cut(fp) * 1.0 * exp(-r * r * 0.10);
+      col += cut(fp) * exp(-r * r * 0.10);
     }
   } else {
     col = sky(ro, rd, 0.0, 1.0);

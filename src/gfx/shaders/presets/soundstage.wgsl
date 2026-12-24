@@ -23,7 +23,7 @@
 //          where it is.
 //   HATS   its pitches lit, with glints at the far edge.
 //   BASS   the low pitches lit, swelling with it.
-//   TUNE   the middle pitches lit.
+//   TUNE   the middle pitches lit, each note in its own shade.
 //
 // Two marks on the rim: the mix's weight, a pointer (left or right of the
 // middle as more of the sound is), and its width, a bracket.
@@ -103,12 +103,17 @@ fn scene(uv: vec2f) -> vec3f {
     let low = sstep(0.4, 0.3, x);
     let kick = low * kickSum();
     let bass = low * sstep(0.08, 0.6, uBassLine) * (0.6 + 0.5 * uBassLine);
-    let snare = sstep(0.25, 0.32, x) * sstep(0.93, 0.85, x) * snareSum();
-    let hats = sstep(0.76, 0.84, x) * hatSum();
+    let mid = sstep(0.25, 0.32, x) * sstep(0.93, 0.85, x);
+    let snare = mid * snareSum();
+    let high = sstep(0.76, 0.84, x);
+    let hats = high * hatSum();
     let tune = sstep(0.28, 0.36, x) * sstep(0.92, 0.8, x) * sstep(0.03, 0.2, uTune);
     let total = kick + bass + snare + hats + tune;
-    let mixed = (voiceCol(KICK) * kick + voiceCol(BASS) * bass + voiceCol(SNARE) * snare
-      + voiceCol(HATS) * hats + voiceCol(TUNE) * tune) / max(total, 1e-4);
+    var mixed = bassCol() * bass + shadeOf(TUNE, pitchClassAt(x)) * tune;
+    if (low > 0.0) { mixed += kickLit() * low; }
+    if (mid > 0.0) { mixed += snareLit() * mid; }
+    if (high > 0.0) { mixed += hatLit() * high; }
+    mixed /= max(total, 1e-4);
     let tint = mix(paperInk(0.62) * 2.2, mixed, sstep(0.0, 0.2, total));
     col += tint * light * (1.0 - uIdle * 0.4);
 
@@ -117,7 +122,7 @@ fn scene(uv: vec2f) -> vec3f {
       let cell = floor(vec2f(side * 40.0, x * 60.0));
       let g = hatPickStage(cell) * exp(-d * d);
       let f = fract(vec2f(side * 40.0, x * 60.0)) - 0.5;
-      col += voiceCol(HATS) * g * 3.0 * (1.0 - sstep(0.05, 0.3, length(f))) * sstep(0.74, 0.86, x);
+      col += g * 3.0 * (1.0 - sstep(0.05, 0.3, length(f))) * sstep(0.74, 0.86, x);
     }
   }
 
@@ -131,7 +136,7 @@ fn scene(uv: vec2f) -> vec3f {
     let dir = vec2f(sin(a), cos(a));
     let off = abs(q.x * dir.y - q.y * dir.x);
     let along = dot(q, dir);
-    col += voiceCol(SNARE) * en * (2.0 * ink(off, 0.003 + 0.003 * en, px) + 0.4 * exp(-off / 0.02))
+    col += snareCol(k) * en * (2.0 * ink(off, 0.003 + 0.003 * en, px) + 0.4 * exp(-off / 0.02))
       * sstep(NEAR * 0.6, NEAR, along) * sstep(FAR * 1.02, FAR * 0.9, along);
   }
 
@@ -167,12 +172,12 @@ fn scene(uv: vec2f) -> vec3f {
 }
 
 // HATS: each tick picks a new scatter of cells to glint, a fifth of them.
-fn hatPickStage(cell: vec2f) -> f32 {
-  var glint = 0.0;
+fn hatPickStage(cell: vec2f) -> vec3f {
+  var glint = vec3f(0.0);
   for (var k = 0; k < 4; k++) {
     let en = hatEnv(k);
     if (en > 0.003 && hash21(cell + 7.3 * (uHatN - f32(k))) > 0.8) {
-      glint += en;
+      glint += hatCol(k) * en;
     }
   }
   return glint;

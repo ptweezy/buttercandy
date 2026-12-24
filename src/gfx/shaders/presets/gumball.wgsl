@@ -40,8 +40,8 @@
 //
 // - The glass itself: a fine bright edge, a glow just inside it, light
 //   gathered on the side away from the lamp and one small hot spot. A ball's
-//   color is its size in the world, which the fall does not change, so the
-//   colors fall with the balls.
+//   color is its size in the world and a shade of its own, which the fall
+//   does not change, so the colors fall with the balls.
 // - Fullness (uEnergy): how small a ball can be and still be seen into. A
 //   breakdown shows fewer worlds inside worlds; a full mix opens them all.
 // - Harmony (uHarmony): turns the palette, so a chord change recolors the
@@ -195,6 +195,12 @@ fn invCircle(a: Circle, c: Circle) -> Circle {
   return Circle(c.z + d * k, abs(k) * a.r);
 }
 
+// Which turn of the spiral, of all there have been, the pixel's outermost
+// ball is on, as a number 0..1.
+var<private> gTurn: f32;
+// The light of the last kicks.
+var<private> gKick: vec3f;
+
 // One ball, lit. `c` is the ball on screen, `wr` its radius in the world
 // (which the fall does not change), `inner` what is seen through it, `open`
 // how far it is clear glass (1) rather than solid candy (0), `seen` how many
@@ -240,7 +246,7 @@ fn lit(
   let detail = sstep(4.0 * px, 20.0 * px, rs);
 
   let hv = hash22(id);
-  let base = pal(log(wr) / LOGRHO + 0.25 * (hv.x - 0.5) + uHarmony);
+  let base = palOf(log(wr) / LOGRHO + 0.25 * (hv.x - 0.5) + uHarmony, hv.y + gTurn);
   let shell = base * (0.12 * rim + 0.42 * edge + 0.16 * caustic) * gain;
   let solid = base * (0.02 + 0.24 * wrap * wrap + 0.4 * caustic + 0.2 * rim) * gain;
   let glass = inner * mix(vec3f(1.0), base, 0.2) * 0.92 + shell;
@@ -263,24 +269,28 @@ fn lit(
   let w = huge * low * gain;
   let fill = sstep(lvl + 0.04 + slosh, lvl - 0.04 + slosh, d.y) * w * sstep(0.0, 0.1, bassOn());
   let meniscus = exp(-pow((d.y - lvl - slosh) / 0.025, 2.0)) * w * sstep(0.05, 0.3, bassOn());
-  ball = mix(ball, ball * 0.6 + voiceCol(BASS) * (0.03 + 0.4 * glow), 0.7 * fill);
-  ball += voiceCol(BASS) * meniscus * 0.3;
+  let syrup = bassCol();
+  ball = mix(ball, ball * 0.6 + syrup * (0.03 + 0.4 * glow), 0.7 * fill);
+  ball += syrup * meniscus * 0.3;
 
   // KICK: a ring of light swells from the heart of each big ball to its rim.
-  var ring = 0.0;
-  for (var k = 0; k < 4; k++) {
-    let a = uKickAges[k];
-    let x = (rr - 2.0 * fracPace() * a) / 0.22;
-    ring += exp(-x * x) * exp(-a * 2.2) * uKickHits[k];
+  if (big > 0.0) {
+    var ring = vec4f(0.0);
+    for (var k = 0; k < 4; k++) {
+      let a = uKickAges[k];
+      let x = (rr - 2.0 * fracPace() * a) / 0.22;
+      let lit = exp(-x * x) * exp(-a * 2.2) * uKickHits[k];
+      if (lit > 1e-5) { ring += vec4f(kickCol(k), 1.0) * lit; }
+    }
+    ring *= min(fracAmp(), 1.0 / max(ring.w, 1e-6));
+    ball += ring.rgb * big * gain * (0.15 + 0.8 * glow);
   }
-  ring = min(ring * fracAmp(), 1.0) * big * gain;
-  ball += voiceCol(KICK) * ring * (0.15 + 0.8 * glow);
   // The far end of the ball's own spiral.
-  ball += (pal(uHarmony + 0.1) * 0.12 + voiceCol(KICK) * kickSum() * 0.6) * exp(-rr / 0.04) * open * gain;
+  ball += (pal(uHarmony + 0.1) * 0.12 + gKick * 0.6) * exp(-rr / 0.04) * open * gain;
 
   // TUNE: the balls of one size sing, smaller ones as the pitch rises.
-  let sing = tuneBand(depth, 0.07) * sstep(1.6, 0.8, length(zs)) * gain;
-  ball += voiceCol(TUNE) * sing * 1.3 * glow;
+  let sing = tuneBand(depth, 0.07).rgb * sstep(1.6, 0.8, length(zs)) * gain;
+  ball += sing * 1.3 * glow;
 
   // SNARE: the balls clack. For an instant there is a spark at each point
   // where a middle-sized ball touches the three it sits between.
@@ -290,14 +300,14 @@ fn lit(
     let da = (ps - ta) / reach;
     let db = (ps - tb) / reach;
     let dc = (ps - tc) / reach;
-    let spark = snareSwath(ta, 0.28) * exp(-dot(da, da)) + snareSwath(tb, 0.28) * exp(-dot(db, db))
-      + snareSwath(tc, 0.28) * exp(-dot(dc, dc));
-    ball += voiceCol(SNARE) * spark * mid * gain * 7.0;
+    let spark = snareSwath(ta, 0.28).rgb * exp(-dot(da, da)) + snareSwath(tb, 0.28).rgb * exp(-dot(db, db))
+      + snareSwath(tc, 0.28).rgb * exp(-dot(dc, dc));
+    ball += spark * mid * gain * 7.0;
   }
 
   // HATS: a scatter of the smallest balls glints.
   let small = sstep(1.2 * px, 3.0 * px, rs) * sstep(0.035, 0.014, rs) * sstep(0.35, 0.8, length(zs));
-  ball += voiceCol(HATS) * hatPick(id, 0.12) * small * (1.0 + 2.2 * glow);
+  ball += hatPick(id, 0.12).rgb * small * (1.0 + 2.2 * glow);
 
   // The hot spot stays white, and fades on balls too small to show one.
   ball += vec3f(1.0) * spec * 1.6 * detail * gain;
@@ -312,6 +322,7 @@ fn scene(uv: vec2f) -> vec3f {
   // The kick is a push into it.
   let t = (uTime * 0.013 + uPhase * 0.008) * fracPace() + 0.012 * fracAmp() * divePush();
   let ft = fract(t);
+  gKick = kickLit();
   let s0 = exp(ft * LOGRHO);
   let toS = mupow(ft);
 
@@ -363,6 +374,9 @@ fn scene(uv: vec2f) -> vec3f {
     let n1 = floor(log(b.r) / LOGRHO + 0.5);
     let zz = cmul(b.z, mupow(-n1)) / (b.r * exp(-n1 * LOGRHO));
     name = floor(zz * 12.0 + 0.5) + 31.7 * hash22(name + f32(lv));
+    if (lv == 0) {
+      gTurn = nth(n1 - floor(t));
+    }
     ids[lv] = name;
     n = lv + 1;
     let o = sstep(open, 2.0 * open, scr[lv].r);
@@ -389,6 +403,6 @@ fn scene(uv: vec2f) -> vec3f {
 
   // The light at the far end, where the balls shrink out of sight; the kick
   // fires it.
-  col += pal(uHarmony + 0.1) * 0.5 * exp(-length(ps) / 0.05) + voiceCol(KICK) * kickSum() * 1.2 * exp(-length(ps) / 0.09);
+  col += pal(uHarmony + 0.1) * 0.5 * exp(-length(ps) / 0.05) + gKick * 1.2 * exp(-length(ps) / 0.09);
   return col;
 }

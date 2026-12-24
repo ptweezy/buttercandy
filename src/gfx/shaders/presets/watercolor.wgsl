@@ -23,7 +23,7 @@
 //
 //   voice  what it does                            where               paint
 //   -----  --------------------------------------  ------------------  ---------------
-//   KICK   the big pendulum, swinging out and      from the middle of  voiceCol(KICK)
+//   KICK   the big pendulum, swinging out and      from the middle of  KICK
 //          back once a beat, locked to the kicks   the paper, a little
 //          so that each lands on the tip of a      below; the biggest
 //          petal. The plane of its swing turns a   figure on the paper
@@ -36,21 +36,21 @@
 //          between kicks, so the flower shrinks
 //          in a break. A kick after a long gap
 //          swings it twice as hard.
-//   SNARE  a crack: a loaded brush flicked         across the middle,  voiceCol(SNARE)
+//   SNARE  a crack: a loaded brush flicked         across the middle,  SNARE
 //          straight across the paper, throwing     at the scale of a
 //          drops off its end. The wet stroke       limb
 //          flashes in the lamplight as it lands,
 //          gone in an instant (snareEnv), and the
 //          paint stays.
-//   HATS   a tiny brush that spins fast. Each hat  along the top edge; voiceCol(HATS)
+//   HATS   a tiny brush that spins fast. Each hat  along the top edge; HATS
 //          drops it onto the paper for a tick and  the finest marks on
 //          flicks off a spatter of droplets, which the paper
 //          sparkle as they land (hatEnv).
-//   BASS   the slow outer swing: once round the    round the rim; the  voiceCol(BASS)
+//   BASS   the slow outer swing: once round the    round the rim; the  BASS
 //          paper in eleven seconds, throwing out   outermost loops
 //          a loop every second, as wide and as
 //          heavy as the bass line (uBassLine).
-//   TUNE   two pendulums tuned to the interval     the middle, at the  voiceCol(TUNE)
+//   TUNE   two pendulums tuned to the interval     the middle, at the  TUNE
 //          between the two loudest notes (chroma)  height of the
 //          in just intonation: a fifth swings 3:2  pitch (uPitch), to
 //          and draws a clean closed figure, a      which it glides
@@ -758,11 +758,22 @@ fn brushOf(v: i32) -> vec3f {
   }
 }
 
-// What one voice's paint soaks up, per unit of it. Every paint soaks up the
-// same in all (3 INK), so that how much paint there is can be told from what
-// it soaks up, and how much it scatters with it.
-fn inkOf(v: i32) -> vec3f {
-  var c = voiceCol(v);
+// The paint a brush that is never lifted has on it: another with each hit or
+// note, and with the chord for the bass.
+fn paintOn(v: i32) -> vec3f {
+  switch (v) {
+    case 0: { return kickCol(0); }
+    case 3: { return bassCol(); }
+    case 4: { return noteCol(0); }
+    default: { return hatCol(0); }
+  }
+}
+
+// What one voice's paint, of the color `own`, soaks up, per unit of it. Every
+// paint soaks up the same in all (3 INK), so that how much paint there is can
+// be told from what it soaks up, and how much it scatters with it.
+fn inkOf(v: i32, own: vec3f) -> vec3f {
+  var c = own;
   if (uIdle > 0.0 && (v == KICK || v == TUNE)) {
     c = mix(c, pal(uHarmony * 3.0 + select(0.1, 0.3, v == TUNE)), uIdle);
   }
@@ -1044,7 +1055,7 @@ fn state(uv: vec2f) -> Layers {
         }
         if (lay.y > 0.0) {
           h += lay.y * br.z * WATER;
-          pig += inkOf(v) * lay.x * br.y;
+          pig += inkOf(v, paintOn(v)) * lay.x * br.y;
         }
       }
     }
@@ -1071,7 +1082,7 @@ fn state(uv: vec2f) -> Layers {
         }
         if (lay > 0.0) {
           h += lay * (1.1 + 0.8 * hit);
-          pig += inkOf(SNARE) * lay * (0.8 + 0.8 * hit);
+          pig += inkOf(SNARE, snareCol(kk)) * lay * (0.8 + 0.8 * hit);
         }
       }
     }
@@ -1090,7 +1101,7 @@ fn state(uv: vec2f) -> Layers {
           }
           if (lay > 0.0) {
             h += lay * 1.3;
-            pig += inkOf(HATS) * lay * (1.3 + 0.9 * hit);
+            pig += inkOf(HATS, hatCol(kk)) * lay * (1.3 + 0.9 * hit);
           }
         }
       }

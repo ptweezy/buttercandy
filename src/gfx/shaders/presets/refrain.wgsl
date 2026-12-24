@@ -16,9 +16,9 @@
 // do.
 //
 // Under the line, a lane for each voice shows what it did, moment by moment,
-// in its color: hits as ticks, the bass and the tune as bands as wide as
-// they were strong. At the right end, now, the lanes light as the voices
-// play.
+// in its color: hits as ticks, each a shade of its own, the bass and the tune
+// as bands as wide as they were strong. At the right end, now, the lanes
+// light as the voices play.
 //
 //   KICK   its ticks; the growing arches swell.
 //   SNARE  its ticks; a flash up the line of now.
@@ -51,6 +51,17 @@ fn laneVoice(lane: i32) -> i32 {
     case 2: { return SNARE; }
     case 3: { return BASS; }
     default: { return KICK; }
+  }
+}
+
+// The light of voice v as it plays now.
+fn voiceLit(v: i32) -> vec3f {
+  switch v {
+    case 0: { return kickLit(); }
+    case 1: { return snareLit(); }
+    case 2: { return hatLit(); }
+    case 3: { return bassCol() * uBassLine; }
+    default: { return tuneCol() * uTune; }
   }
 }
 
@@ -135,7 +146,10 @@ fn scene(uv: vec2f) -> vec3f {
     if (t >= 0.0 && t <= now) {
       var amount = 0.0;
       var cover = 0.0;
+      // A shade for each moment with a hit in it; a band's goes slowly round.
+      var own = nth(first + f32(i));
       if (v == BASS || v == TUNE) {
+        own = (first + t) / 96.0;
         // A band as wide as the voice was strong, from moment to moment.
         amount = mix(voiceIn(i, n, v), voiceIn(min(i + 1, n), n, v), fract(t));
         let half = 0.42 * LANE * min(amount, 1.0);
@@ -150,12 +164,11 @@ fn scene(uv: vec2f) -> vec3f {
         cover = (1.0 - sstep(half - 0.5 * px, half + 0.5 * px, dy)) * step(gap, inCell) * step(inCell, unit - gap);
         amount = sstep(0.01, 0.1, amount) * (0.35 + 0.65 * amount);
       }
-      col += voiceCol(v) * cover * amount * 1.3;
+      col += shadeOf(v, own) * cover * amount * 1.3;
     }
     // Now, each voice lights the head of its lane as it plays.
-    let live = voiceIn(n, n, v);
     let glow = exp(-length(vec2f((p.x - nowX) * 1.2, dy)) / 0.02);
-    col += voiceCol(v) * live * glow * 0.8;
+    col += voiceLit(v) * glow * 0.8;
   }
 
   // ---- Arches ----------------------------------------------------------------
@@ -195,9 +208,9 @@ fn scene(uv: vec2f) -> vec3f {
 
   // BASS: the line glows under now, back along what was just heard.
   let back = max(nowX - p.x, 0.0);
-  col += voiceCol(BASS) * uBassLine * ink(abs(p.y - BASE), 0.0035, px) * exp(-back / 0.3) * along * 1.2;
+  col += bassCol() * uBassLine * ink(abs(p.y - BASE), 0.0035, px) * exp(-back / 0.3) * along * 1.2;
   // SNARE: a flash up the line of now.
   let flash = ink(abs(p.x - nowX), 0.002 + 0.002 * snareSum(), px) + 0.35 * exp(-abs(p.x - nowX) / 0.015);
-  col += voiceCol(SNARE) * snareSum() * flash * sstep(TOP, BASE, p.y) * sstep(LANES - 5.0 * LANE, BASE, p.y) * react;
+  col += snareLit() * flash * sstep(TOP, BASE, p.y) * sstep(LANES - 5.0 * LANE, BASE, p.y) * react;
   return col;
 }

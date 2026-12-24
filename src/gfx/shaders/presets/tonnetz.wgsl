@@ -24,8 +24,8 @@
 //          the chord.
 //   HATS   glints on the rims of the notes, round the edge of the picture.
 //   BASS   a ring swelling round the bass note.
-//   TUNE   every note lit as strongly as it sounds, the chord's triangle,
-//          and the walk.
+//   TUNE   every note lit as strongly as it sounds, each of the twelve in
+//          its own shade, the chord's triangle in its root's, and the walk.
 //
 // The driver (src/gfx/tonnetz.rs) keeps the walk. uDrive[0]: the view's
 // middle on the plane, how many steps the walk has, and seconds since the
@@ -66,13 +66,13 @@ fn triadInKey(root: i32, minor: bool, tonic: i32, keyMinor: bool) -> bool {
 }
 
 // HATS: each tick picks a new scatter of notes to glint, about `share` of
-// them. How brightly the note at lattice point `id` glints.
-fn glints(id: vec2f, share: f32) -> f32 {
-  var glint = 0.0;
+// them. The light the note at lattice point `id` glints with.
+fn glints(id: vec2f, share: f32) -> vec3f {
+  var glint = vec3f(0.0);
   for (var k = 0; k < 4; k++) {
     let en = hatEnv(k);
     if (en > 0.003 && hash21(id + 7.3 * (uHatN - f32(k))) > 1.0 - share) {
-      glint += en;
+      glint += hatCol(k) * en;
     }
   }
   return glint;
@@ -142,7 +142,7 @@ fn scene(uv: vec2f) -> vec3f {
     lit = 0.18 * sure;
   }
   // A pane of light, brightest just inside its rim.
-  col += voiceCol(TUNE) * lit * (0.16 + 0.55 * exp(-edge / 0.05) * sstep(0.0, 1.5 * pxw, edge));
+  col += shadeOf(TUNE, f32(root) / 12.0) * lit * (0.16 + 0.55 * exp(-edge / 0.05) * sstep(0.0, 1.5 * pxw, edge));
 
   // ---- The walk ----------------------------------------------------------------
   let steps = i32(uDrive[0].z);
@@ -159,7 +159,7 @@ fn scene(uv: vec2f) -> vec3f {
       walk = max(walk, ink(segment(w, b.xy, head) * zoom, 0.0032, px) * fade);
     }
   }
-  col += voiceCol(TUNE) * (0.75 * walk + 0.9 * stops) * tuneOn;
+  col += tuneCol() * (0.75 * walk + 0.9 * stops) * tuneOn;
 
   // ---- The notes ---------------------------------------------------------------
   // The corner of this triangle nearest the pixel.
@@ -182,7 +182,7 @@ fn scene(uv: vec2f) -> vec3f {
   // A note is as big and as bright as it sounds.
   let R = 0.12 + 0.05 * lit2;
   let disc = 1.0 - sstep(R - pxw, R + pxw, nd);
-  col = mix(col, paperGround() + voiceCol(TUNE) * lit2 * 0.75, disc);
+  col = mix(col, paperGround() + shadeOf(TUNE, f32(pc) / 12.0) * lit2 * 0.75, disc);
   let kin = inKey(pc, tonic, keyMinor);
   col += paperInk(0.62) * ink((nd - R) * zoom, 0.55 * px, px) * select(1.0, mix(1.0, 2.4, keySure), kin) * far;
   // The key's home note, ringed twice.
@@ -219,19 +219,20 @@ fn scene(uv: vec2f) -> vec3f {
     }
     let bd = length(w - toPlane(best));
     let ringR = R * (1.5 + 0.7 * uBassLine);
-    col += voiceCol(BASS) * bassOn * (ink((bd - ringR) * zoom, (0.004 + 0.005 * uBassLine), px) * 1.2
+    col += shadeOf(BASS, f32(bassPc) / 12.0) * bassOn * (ink((bd - ringR) * zoom, (0.004 + 0.005 * uBassLine), px) * 1.2
       + 0.25 * exp(-max(bd - R, 0.0) / 0.08) * (1.0 - disc));
   }
 
   // KICK: a wave out from the chord, lighting the lattice where it passes.
-  var wave = 0.0;
+  var wave = vec4f(0.0);
   for (var k = 0; k < 4; k++) {
     let a = uKickAges[k];
     let x = (fromHere - (0.3 + 3.2 * a)) / 0.35;
-    wave += exp(-x * x) * exp(-a * 2.6) * uKickHits[k];
+    let lit = exp(-x * x) * exp(-a * 2.6) * uKickHits[k];
+    if (lit > 1e-5) { wave += vec4f(kickCol(k), 1.0) * lit; }
   }
-  wave = min(wave * react, 1.0);
-  col += voiceCol(KICK) * wave * (1.6 * ink(edge * zoom, 1.2 * px, px) + 0.06);
+  wave *= min(react, 1.0 / max(wave.w, 1e-6));
+  col += wave.rgb * (1.6 * ink(edge * zoom, 1.2 * px, px) + 0.06);
 
   // SNARE: a crack straight along one of the lattice's three lines through
   // the chord: its fifths, its major thirds or its minor thirds.
@@ -253,15 +254,15 @@ fn scene(uv: vec2f) -> vec3f {
     let along = abs(dot(w - through, dir));
     let reach = 0.5 + 7.0 * (1.0 - en);
     let run = sstep(reach, reach - 0.8, along);
-    col += voiceCol(SNARE) * en * run * (2.6 * ink(off, 0.003 + 0.004 * en, px) + 0.7 * exp(-off / 0.035));
+    col += snareCol(k) * en * run * (2.6 * ink(off, 0.003 + 0.004 * en, px) + 0.7 * exp(-off / 0.035));
   }
 
   // HATS: glints on the rims of the notes, out toward the edge.
-  let glint = glints(node, 0.2) * sstep(0.6, 1.6, length(p));
-  if (glint > 0.0) {
+  let out = sstep(0.6, 1.6, length(p));
+  if (out > 0.0) {
     let g = w - center - vec2f(0.7071 * R);
     let star = max(0.0, 1.0 - (abs(g.x) * abs(g.y) * 900.0 + length(g) * 9.0));
-    col += voiceCol(HATS) * glint * 2.5 * star;
+    col += glints(node, 0.2) * out * 2.5 * star;
   }
 
   // ---- Labels ------------------------------------------------------------------
@@ -275,7 +276,7 @@ fn scene(uv: vec2f) -> vec3f {
     let dotSize = 0.027;
     let mid = triangleMiddle(ij, minor);
     let text = label(w, mid - vec2f(0.0, 3.5 * dotSize), dotSize, pxw, s, n, 0.5);
-    col = mix(col, voiceCol(TUNE) * 2.2, text * lit);
+    col = mix(col, shadeOf(TUNE, f32(r) / 12.0) * 2.2, text * lit);
   }
   // The key, in the corner.
   let corner = vec2f(uRes.x / uRes.y - 0.08, -0.92);

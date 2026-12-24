@@ -421,7 +421,7 @@ mod tests {
     use crate::audio::ear::Ear;
     use crate::settings::Settings;
     use crate::support::Support;
-    use crate::ui::view::{Action, Loudness, Model, Popover, TrackRow, UpdateCheck, View};
+    use crate::ui::view::{Action, COLORS_SHOWN, Loudness, Model, Popover, TrackRow, UpdateCheck, View, palettes_rect};
     use crate::ui::{Pointer, Ui, id};
 
     /// The interface in a window of its own, worked as the app works it, but
@@ -493,6 +493,7 @@ mod tests {
                 current: Some(0),
                 preset: self.preset,
                 palette: 0,
+                colors: &[[0.5; 3]; COLORS_SHOWN],
                 settings: &self.settings,
                 fullscreen: false,
                 fps: 60.0,
@@ -720,7 +721,7 @@ mod tests {
                         let queue = Rect::new(w - 360.0, 78.0, 340.0, dock - 92.0);
                         assert_eq!(desk.r(Panel::Queue), queue, "in {w} by {h}");
                     }
-                    let help = Rect::new((w - 560.0) * 0.5, (h - 466.0) * 0.5, 560.0, 466.0);
+                    let help = Rect::new((w - 560.0) * 0.5, (h - 500.0) * 0.5, 560.0, 500.0);
                     assert_eq!(desk.r(Panel::Help), help, "in {w} by {h}");
                 }
             }
@@ -942,16 +943,19 @@ mod tests {
     #[test]
     fn popovers_open_over_the_panels() {
         let Some(mut desk) = Desk::new() else { return };
+        // The voices key, under the last rows of the palettes and out beyond
+        // them.
+        let end = palettes_rect(1280.0, 760.0).0.bottom();
         desk.key(Panel::Key);
-        desk.put(Panel::Key, (1060.0, 360.0));
+        desk.put(Panel::Key, (1060.0, end - 135.0));
         desk.key(Panel::About);
         desk.moves.clear();
         desk.view.popover = Popover::Palette;
         desk.settle();
         let stack = desk.view.panels.stack();
         let was = desk.r(Panel::Key);
-        // A row of the palettes, with the voices key under it.
-        let row = (1100.0, 380.0);
+        // A row of the palettes, with the key under it.
+        let row = (1100.0, end - 125.0);
         assert!(was.contains(row));
         desk.click(row);
         assert!(matches!(desk.asked()[..], [Action::SetPalette(_)]));
@@ -964,7 +968,9 @@ mod tests {
         assert_eq!(desk.view.panels.under(), None);
         // Where it sticks out from under them it answers, and that closes
         // them.
-        desk.drag((1100.0, 500.0), (1000.0, 500.0));
+        let below = (1100.0, end + 6.0);
+        assert!(was.contains(below));
+        desk.drag(below, (1000.0, end + 6.0));
         assert_eq!(desk.view.popover, Popover::None);
         assert_eq!(corner(desk.r(Panel::Key)), (was.x - 100.0, was.y));
     }

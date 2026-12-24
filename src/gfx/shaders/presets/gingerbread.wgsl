@@ -39,8 +39,9 @@
 //
 // Scenery, in pal() colors and dimmer than anything a voice lights:
 //
-// - The hall itself, colored by how each point was folded, under a lamp
-//   ahead and to one side, with the far end glowing through the mist.
+// - The hall itself, colored by how each point was folded, and a little
+//   differently from one pillar to the next, under a lamp ahead and to one
+//   side, with the far end glowing through the mist.
 // - Fullness (uEnergy): how far the eye reaches. In a breakdown the mist
 //   closes in to the nearest pillars; a full mix shows the hall to its end.
 // - Harmony (uHarmony): turns the palette.
@@ -131,7 +132,7 @@ fn scene(uv: vec2f) -> vec3f {
   // The far end of the hall, which the kick flares.
   let ahead = max(dot(rd, fw), 0.0);
   let mist = pal(uHarmony + 0.55) * 0.03 + pal(uHarmony + 0.1) * 0.25 * pow(ahead, 40.0)
-    + voiceCol(KICK) * kickSum() * 0.7 * pow(ahead, 60.0);
+    + kickLit() * 0.7 * pow(ahead, 60.0);
 
   var col = mist;
   if (hit) {
@@ -146,7 +147,10 @@ fn scene(uv: vec2f) -> vec3f {
     // just off the surface.
     let ao = (1.0 - 0.8 * steps / f32(MARCH)) * clamp(field(p + n * 0.06, fine).d / 0.06, 0.15, 1.0);
 
-    let base = pal(f.tr.x * 0.8 + 0.3 * f.tr.y + uHarmony + 0.25);
+    // How far down the hall this is, in pillars, and on which side of it: no
+    // two pillars wear quite the same colors.
+    let bay = (trav + p.y - ro.y) / (2.0 * CS.y);
+    let base = palOf(f.tr.x * 0.8 + 0.3 * f.tr.y + uHarmony + 0.25, 0.31 * bay + 0.23 * p.x / CS.x + 0.4 * f.tr.y);
     let lamp = normalize(fw * 0.5 + up * 0.75 - rt * 0.45);
     let diff = max(dot(n, lamp), 0.0);
     let sky = 0.5 + 0.5 * n.z;
@@ -164,44 +168,46 @@ fn scene(uv: vec2f) -> vec3f {
 
     // BASS: the floor and the feet of the pillars.
     let foot = exp(-p.z / 0.22) * bassOn();
-    surf = surf * (1.0 - 0.5 * foot) + voiceCol(BASS) * foot * fracHeft() * (0.2 + 0.9 * glow);
+    surf = surf * (1.0 - 0.5 * foot) + bassCol() * foot * fracHeft() * (0.2 + 0.9 * glow);
 
     // TUNE: a line of light at one height, higher as the pitch rises.
-    surf += voiceCol(TUNE) * tuneBand(depth, 0.04) * (0.4 + 1.6 * glow);
+    surf += tuneBand(depth, 0.04).rgb * (0.4 + 1.6 * glow);
 
     // KICK: a wave of light from the far end of the hall to the eye. What it
     // passes it lights, and the coarsest things most: the big pearls of the
     // pillars glow from within as it goes through them, brightest at the
     // heart of each, where the hall's rule has folded the point least.
-    var wave = 0.0;
+    var wave = vec4f(0.0);
     for (var k = 0; k < 4; k++) {
       let a = uKickAges[k];
       let x = (t - (8.0 - 14.0 * fracPace() * a)) / 1.1;
-      wave += exp(-x * x) * exp(-a * 1.1) * uKickHits[k];
+      let lit = exp(-x * x) * exp(-a * 1.1) * uKickHits[k];
+      if (lit > 1e-5) { wave += vec4f(kickCol(k), 1.0) * lit; }
     }
+    wave *= min(fracAmp(), 1.0 / max(wave.w, 1e-6));
     let heart = 1.0 - sstep(1.5, 5.5, log2(f.k));
     let pillar = sstep(0.05, 0.2, depth) * (1.0 - sstep(0.8, 0.95, depth));
     let within = heart * pillar * (0.4 + 0.6 * max(dot(n, -rd), 0.0));
-    surf += voiceCol(KICK) * min(wave * fracAmp(), 1.0) * (0.12 + 1.3 * glow + 2.4 * within);
+    surf += wave.rgb * (0.12 + 1.3 * glow + 2.4 * within);
 
     // HATS: glints in the tracery overhead.
     let cell = floor(p * 60.0);
-    surf += voiceCol(HATS) * hatPick(cell.xy + 17.0 * cell.z, 0.12) * sstep(0.55, 0.8, depth) * (0.4 + 5.0 * gloss + 2.5 * rim);
+    surf += hatPick(cell.xy + 17.0 * cell.z, 0.12).rgb * sstep(0.55, 0.8, depth) * (0.4 + 5.0 * gloss + 2.5 * rim);
 
     // SNARE: light in the seams. A seam is where there is no room just off
     // the surface, a few pixels' worth out along it.
     let swath = snareSwath(ps, 0.3);
-    if (swath > 0.002) {
+    if (swath.w > 0.002) {
       let out = max(0.008, t * px * 5.0);
       let seam = 1.0 - clamp(field(p + n * out, fine).d / out, 0.0, 1.0);
-      surf += voiceCol(SNARE) * swath * sstep(0.55, 0.95, seam) * 3.2;
+      surf += swath.rgb * sstep(0.55, 0.95, seam) * 3.2;
     }
 
     col = mix(mist, surf, exp(-t * thick));
   }
 
   // BASS: the air along the floor.
-  col += voiceCol(BASS) * low * bassOn() * fracHeft() * 0.5;
+  col += bassCol() * low * bassOn() * fracHeft() * 0.5;
 
   return col;
 }

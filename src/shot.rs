@@ -33,7 +33,7 @@ use crate::stage::Stage;
 use crate::support::Support;
 use crate::ui::Input;
 use crate::ui::panels::{Panel, Place, Places};
-use crate::ui::view::{Loudness, Model, Popover, TrackRow, UpdateCheck};
+use crate::ui::view::{COLORS_SHOWN, Loudness, Model, Popover, TrackRow, UpdateCheck};
 
 /// The rate of a take's music: the one a file is heard through at, for its
 /// survey is handed the music as it is.
@@ -69,6 +69,9 @@ pub enum Sheet {
     Times { cols: u32, rows: u32 },
     /// The same moment in each of the palettes.
     Palettes,
+    /// The same moment in several of the sets of colors made from the
+    /// palette.
+    Sets,
     /// The same moment in each of the presets.
     Presets,
     /// One column per voice of the music (kick, snare, hats, bass, tune),
@@ -79,6 +82,11 @@ pub enum Sheet {
 
 /// The voices `--solo` knows, in the order the shaders number them.
 pub const VOICES: [&str; 5] = ["kick", "snare", "hats", "bass", "tune"];
+
+/// How many sets of colors a sheet of them shows, by their numbers.
+const SETS: [&str; 12] = [
+    "set-1", "set-2", "set-3", "set-4", "set-5", "set-6", "set-7", "set-8", "set-9", "set-10", "set-11", "set-12",
+];
 
 /// Space between and around the frames of a sheet, in pixels.
 const GUTTER: u32 = 6;
@@ -846,6 +854,7 @@ struct Shared {
 fn take_label(sheet: Option<Sheet>, index: usize) -> Option<&'static str> {
     match sheet? {
         Sheet::Palettes => Some(palette::PALETTES[index].id),
+        Sheet::Sets => Some(SETS[index]),
         Sheet::Voices => Some(VOICES[index]),
         Sheet::Presets => Some(PRESETS[index].id),
         Sheet::Times { .. } => None,
@@ -896,6 +905,9 @@ fn take(
     let (w, h) = o.size;
     let mut stage = Stage::new(gpu, FRAME_FORMAT, (w, h), preset, pal);
     stage.analysis.reactivity = o.reactivity.unwrap_or(Settings::default().reactivity);
+    let extend = o.extend.unwrap_or(Settings::default().extend);
+    stage.renderer.colors.set_reach(extend);
+    stage.renderer.colors.shuffle(o.set);
     // The panels opened at a place of their own, whatever else is drawn.
     let placed = |panel: Panel| o.places.iter().any(|(p, _)| *p == panel);
     let ui = if placed(Panel::Ear) { "ear" } else { &o.ui };
@@ -942,6 +954,7 @@ fn take(
         stage.view.panels.raise(panel);
     }
     let settings = Settings {
+        extend,
         show_fps: state == "settings",
         show_key: state == "key" || state == "ear" || placed(Panel::Key),
         show_ear: state == "ear" || placed(Panel::Ear),
@@ -1034,6 +1047,7 @@ fn take(
                 _ => ("Nothing playing", "Open a file or pick a source"),
             };
             let version_note = format!("Version {}", env!("CARGO_PKG_VERSION"));
+            let colors = stage.renderer.colors.string(COLORS_SHOWN);
             let model = Model {
                 source,
                 playing: source != Source::None,
@@ -1046,6 +1060,7 @@ fn take(
                 current: (source == Source::Player).then_some(0),
                 preset,
                 palette: pal,
+                colors: &colors,
                 settings: &settings,
                 fullscreen: false,
                 fps: 60.0,
@@ -1240,6 +1255,19 @@ pub fn run(o: &Opts, path: &str) -> Result<(), String> {
                 .map(|pal| {
                     let label = take_label(o.sheet, pal);
                     take(&gpu, o, preset, pal, body, track, solo, 1, 1, s, label)
+                })
+                .collect::<Result<_, _>>()?,
+        ),
+        Some(Sheet::Sets) => (
+            4,
+            (0..SETS.len())
+                .map(|i| {
+                    let o = Opts {
+                        set: i as u64 + 1,
+                        ..o.clone()
+                    };
+                    let label = take_label(o.sheet, i);
+                    take(&gpu, &o, preset, pal, body, track, solo, 1, 1, s, label)
                 })
                 .collect::<Result<_, _>>()?,
         ),
@@ -1693,6 +1721,7 @@ mod tests {
             assert_eq!(different.len(), n, "{names:?}");
         };
         named(Sheet::Palettes, palette::PALETTES.len());
+        named(Sheet::Sets, SETS.len());
         named(Sheet::Voices, VOICES.len());
         named(Sheet::Presets, PRESETS.len());
         assert_eq!(take_label(None, 0), None);

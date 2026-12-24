@@ -1,5 +1,10 @@
 # History
 
+## 1.0.6
+
+- Every palette now makes endless new colors that go with it, a fresh set for each part of a song. Press `P` for another set, or use the slider in the palette picker to turn them down or off.
+- Thirteen new palettes: Woodblock, Peacock, Dusk, Ametrine, Reef, Verdigris, Cathedral, Starlight, Giverny, Marigold, Peony, Orchid and Rouge.
+
 ## 1.0.5
 
 - Windows now has an installer, with a Start menu entry and an optional desktop shortcut. The standalone `.exe` is still there.

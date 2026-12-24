@@ -8,7 +8,7 @@
 //
 //   voice  what it does                          where                 color
 //   -----  ------------------------------------  --------------------  ---------------
-//   KICK   A mass ejection. The whole disc       The disc, and from    voiceCol(KICK)
+//   KICK   A mass ejection. The whole disc       The disc, and from    KICK
 //          swells and its granules flush; a      the limb out across
 //          shock front leaves the limb, bulging  the corona to twice
 //          to a different side each time,        the star's width:
@@ -16,7 +16,7 @@
 //          sweeps it thin behind; the wind       there is.
 //          gusts. All of it kickEnv: a heavy
 //          push, then a slow release.
-//   TUNE   Prominences: a nest of loops over     On the limb, the      voiceCol(TUNE)
+//   TUNE   Prominences: a nest of loops over     On the limb, the      TUNE
 //          each note that sounds (twelve sites   middle of the
 //          in circle-of-fifths order, so a       picture. The loops
 //          chord is a cluster and a chord        arch higher as the
@@ -24,15 +24,15 @@
 //          on the limb under them. uPitch
 //          glides their height; noteEnv plucks
 //          them brighter as a note starts.
-//   SNARE  A flare: one straight jet out of the  From a new foot on    voiceCol(SNARE)
+//   SNARE  A flare: one straight jet out of the  From a new foot on    SNARE
 //          limb, askew, so it cuts across the    the limb each time,
 //          hair, with a flash at its foot.       out across the
 //          snareEnv: there at once, gone in an   corona: the length
 //          instant.                              of a limb.
-//   HATS   Sparks: pinpoints, a different        Scattered round the   voiceCol(HATS)
+//   HATS   Sparks: pinpoints, a different        Scattered round the   HATS
 //          handful each time. hatEnv: a tick.    outer corona, clear
 //                                                of the star.
-//   BASS   The outermost haze: the far corona    Beyond everything     voiceCol(BASS)
+//   BASS   The outermost haze: the far corona    Beyond everything     BASS
 //          fills with glowing strands, which     else, in from the
 //          reach further in and brighten as      edges of the
 //          uBassLine swells, and ebb as it       picture.
@@ -118,12 +118,13 @@ fn tuneAmt() -> f32 {
 }
 
 // Churning cellular noise. x: distance to the nearest cell point; y: gap to
-// the second nearest (0 on a cell wall).
-fn cells(p: vec2f, t: f32) -> vec2f {
+// the second nearest (0 on a cell wall); z: a number 0..1 of that cell's own.
+fn cells(p: vec2f, t: f32) -> vec3f {
   let ip = floor(p);
   let fp = p - ip;
   var d1 = 8.0;
   var d2 = 8.0;
+  var own = 0.0;
   for (var j = -1; j <= 1; j++) {
     for (var i = -1; i <= 1; i++) {
       let g = vec2f(f32(i), f32(j));
@@ -133,17 +134,18 @@ fn cells(p: vec2f, t: f32) -> vec2f {
       if (d < d1) {
         d2 = d1;
         d1 = d;
+        own = hh.x;
       } else if (d < d2) {
         d2 = d;
       }
     }
   }
-  return vec2f(d1, d2 - d1);
+  return vec3f(d1, d2 - d1, own);
 }
 
-// The disc: convection on a sphere, limb darkened. `note` is how strongly
-// the tune is sounding the pitch class whose site is at this angle.
-fn photosphere(p: vec2f, R: f32, hue: f32, spin: f32, note: f32, px: f32) -> vec3f {
+// The disc: convection on a sphere, limb darkened. `note` is the light of
+// the tune at this angle, where one of the twelve pitch classes has its site.
+fn photosphere(p: vec2f, R: f32, hue: f32, spin: f32, note: vec3f, px: f32) -> vec3f {
   let s = p / R;
   let rr = min(dot(s, s), 0.9999);
   let mu = sqrt(1.0 - rr);
@@ -168,15 +170,15 @@ fn photosphere(p: vec2f, R: f32, hue: f32, spin: f32, note: f32, px: f32) -> vec
   let gf = mix(1.0, (0.3 + 0.8 * b2) * (0.45 + 0.55 * net2), fineAmt);
   let limb = mix(0.05, 1.0, pow(mu, 0.7));
   let lum = (0.55 + 0.3 * uEnergy) * gm * gf * (0.38 + 1.05 * hot * hot) * limb;
-  var c = mix(pal(hue + 0.38), pal(hue + 0.04 + 0.1 * (1.0 - mu)), hot) * lum;
+  // (No two granules are quite the same color.)
+  var c = mix(palOf(hue + 0.38, c1.z), palOf(hue + 0.04 + 0.1 * (1.0 - mu), c1.z), hot) * lum;
   // Granule cores run hotter in a fuller mix.
   let core = pow(b1 * mix(1.0, b2, fineAmt), 2.5) * hot * 1.6;
-  c += pal(hue + 0.25) * core * limb * (0.2 + 0.25 * uEnergy);
+  c += palOf(hue + 0.25, c1.z) * core * limb * (0.2 + 0.25 * uEnergy);
   // KICK: as the disc swells its granules flush with the kick's color.
-  c += voiceCol(KICK) * kickSum() * limb * (1.1 * core + 0.3 * gm * gf);
+  c += kickLit() * limb * (1.1 * core + 0.3 * gm * gf);
   // TUNE: faculae. Under a sounding note the lanes near the limb glow.
-  let tuneC = mix(voiceCol(TUNE), pal(hue + 0.5), uIdle);
-  c += tuneC * note * (0.15 + (1.0 - net1)) * sstep(0.5, 0.98, rr) * 0.5 * (0.3 + 0.7 * mu);
+  c += note * (0.15 + (1.0 - net1)) * sstep(0.5, 0.98, rr) * 0.5 * (0.3 + 0.7 * mu);
   // The thin bright skin, seen edge on.
   c += pal(hue + 0.5) * pow(1.0 - mu, 5.0) * 0.35;
   return c;
@@ -208,7 +210,10 @@ fn scene(uv: vec2f) -> vec3f {
   let cA = chroma((kA * 7) % 12) * tune;
   let cB = chroma((kB * 7) % 12) * tune;
   let xf = x12 - k0;
-  let note = mix(cA, cB, xf * xf * (3.0 - 2.0 * xf));
+  // Their light at this angle, each in its own shade.
+  let ownA = mix(shadeOf(TUNE, f32(kA) * 7.0 / 12.0), pal(hue + 0.5), uIdle);
+  let ownB = mix(shadeOf(TUNE, f32(kB) * 7.0 / 12.0), pal(hue + 0.5), uIdle);
+  let note = mix(ownA * cA, ownB * cB, xf * xf * (3.0 - 2.0 * xf));
 
   // ---- solar wind: the previous frame, blown outward with a twist --------
   let twist = 0.85 * sin(uTime * 0.05);
@@ -228,6 +233,9 @@ fn scene(uv: vec2f) -> vec3f {
   // ---- KICK: every kick is a mass ejection, bulging to one side -----------
   var shock = 0.0;
   var wake = 0.0;
+  // The same as light, each kick's in its own shade.
+  var shockLit = vec3f(0.0);
+  var wakeLit = vec3f(0.0);
   for (var n = 0; n < 4; n++) {
     let age = uKickAges[n];
     let sd = hash21(vec2f(uKickN - f32(n), 1.7));
@@ -242,9 +250,14 @@ fn scene(uv: vec2f) -> vec3f {
     // The front is as bright as the kick's push is strong: it swells as it
     // clears the limb and is spent a few star-widths out.
     let fade = kickEnv(n) * last4(n, uKickAges.x);
-    shock += select(exp(-(d * d) / (wf * wf)), exp(d / wb), d < 0.0) * fade;
+    let front = select(exp(-(d * d) / (wf * wf)), exp(d / wb), d < 0.0) * fade;
     // Behind the front the corona is swept thin for a moment.
-    wake += sstep(0.0, -2.0 * wb, d) * exp(d / 0.13) * fade;
+    let swept = sstep(0.0, -2.0 * wb, d) * exp(d / 0.13) * fade;
+    let own = kickCol(n);
+    shock += front;
+    wake += swept;
+    shockLit += own * front;
+    wakeLit += own * swept;
   }
   // With nothing playing the star keeps a slow pulse of its own (scenery).
   var pulse = 0.0;
@@ -254,7 +267,9 @@ fn scene(uv: vec2f) -> vec3f {
     let w = max(1.5 * px, 0.006 + 0.012 * age);
     let fade = uIdle * 0.8 * exp(-age * 0.9) * sstep(0.0, 0.5, age);
     pulse = exp(-(d * d) / (w * w)) * fade;
-    wake += sstep(0.0, -2.0 * w, d) * exp(d / 0.13) * fade;
+    let swept = sstep(0.0, -2.0 * w, d) * exp(d / 0.13) * fade;
+    wake += swept;
+    wakeLit += voiceCol(KICK) * swept;
   }
   // The shock shoves the wind ahead of it.
   q -= dir * (shock + pulse) * 0.008 * FR;
@@ -300,15 +315,15 @@ fn scene(uv: vec2f) -> vec3f {
   // Close in the hair sits in a glow; further out only the hair is left.
   let glow = exp(-2.5 * hc);
   let lit = env * ((0.1 + 0.25 * broad) * glow + hairs * (0.36 + 1.4 * broad));
-  var fresh = pal(hue + 0.33 + 0.22 * f + 0.3 * hc) * lit * (0.85 + 2.2 * pulse) * thin;
+  // (`broad` is the lock a hair is in, and each lock has its own shade.)
+  var fresh = palOf(hue + 0.33 + 0.22 * f + 0.3 * hc, broad) * lit * (0.85 + 2.2 * pulse) * thin;
   fresh += pal(hue + 0.12) * pulse * (0.1 + 0.3 * hairs);
   // KICK: the front itself, and the hair it lights as it passes.
-  fresh += voiceCol(KICK) * (shock * (0.55 + 0.9 * hairs + 3.0 * lit) + min(wake, 1.0) * 0.12 * (0.3 + hairs));
+  fresh += shockLit * (0.55 + 0.9 * hairs + 3.0 * lit) + wakeLit / max(wake, 1.0) * 0.12 * (0.3 + hairs);
 
   // chromosphere: a thin bright skin, brighter where the tune sounds a note
   let skin = exp(-hc / max(0.006, 1.5 * px));
-  let tuneC = mix(voiceCol(TUNE), pal(hue + 0.5), uIdle);
-  fresh += (pal(hue + 0.5) * 0.3 + tuneC * 0.8 * note) * skin;
+  fresh += (pal(hue + 0.5) * 0.3 + 0.8 * note) * skin;
 
   // ---- a fringe of fine needles stands on the limb all the time, and grows
   // as the sound brightens: a riser raises a crown (scenery) ---------------
@@ -318,14 +333,14 @@ fn scene(uv: vec2f) -> vec3f {
     // Each needle is tallest along its own line and tapers to a point.
     let n0 = ridge(au * kf + 5.0, flow * 2.0, kf);
     let lc = (0.016 + 0.15 * crown) * (0.25 + tall0 * tall0) * n0 * n0 * n0;
-    fresh += pal(hue + 0.62) * sstep(lc, lc * 0.2, hc) * n0 * n0 * (0.2 + 0.4 * crown);
+    fresh += palOf(hue + 0.62, tall0) * sstep(lc, lc * 0.2, hc) * n0 * n0 * (0.2 + 0.4 * crown);
   }
 
   // ---- HATS: sparks scatter round the outer corona, a different handful
   // each time ---------------------------------------------------------------
   let rim = sstep(0.5, 0.66, r);
   if (rim > 0.0) {
-    var spark = 0.0;
+    var spark = vec3f(0.0);
     // A spark's speed: the wind's, without the gusts.
     let sv = 0.42 * pace * (1.0 + 1.4 * hc);
     for (var n = 0; n < 4; n++) {
@@ -346,9 +361,10 @@ fn scene(uv: vec2f) -> vec3f {
       let head = max(sz, 0.7 * sv * dt);
       let tail = max(head, 0.5 * sv * min(age, 0.1));
       let along = select(dd.y / head, 1.4 * dd.y / tail, dd.y < 0.0);
-      spark += step(0.9, hh.x) * exp(-dd.x * dd.x / (sz * sz) - along * along) * hatEnv(n);
+      let lit = step(0.9, hh.x) * exp(-dd.x * dd.x / (sz * sz) - along * along) * hatEnv(n);
+      if (lit > 1e-5) { spark += hatCol(n) * lit; }
     }
-    fresh += voiceCol(HATS) * spark * rim * 4.0;
+    fresh += spark * rim * 4.0;
   }
 
   // ---- TUNE: prominences, loops over the notes that are sounding ---------
@@ -365,7 +381,7 @@ fn scene(uv: vec2f) -> vec3f {
       let lean = 0.35 * sin(uTime * 0.31 * pace + f32(kk) * 1.7);
       let a = (xf - f32(n)) * (TAU / 12.0) * R - lean * hc;
       let win = sstep(0.17, 0.11, abs(a));
-      let tint = mix(voiceCol(TUNE), pal(f32(kk) / 12.0 + hue), uIdle);
+      let tint = mix(shadeOf(TUNE, f32(kk) * 7.0 / 12.0), palOf(f32(kk) / 12.0 + hue, nth(f32(kk))), uIdle);
       // No two sites are quite the same width.
       let wide = 0.048 + 0.026 * fract(f32(kk) * 0.618 + 0.2);
       var acc = 0.0;
@@ -407,7 +423,7 @@ fn scene(uv: vec2f) -> vec3f {
     let beam = exp(-(across * across) / (w * w)) + 0.22 * exp(-(across * across) / (25.0 * w * w));
     let jet = beam * sstep(-0.012, 0.012, along) * sstep(1.0, 0.2, x);
     let flash = exp(-dot(rel, rel) / 0.0012);
-    fresh += voiceCol(SNARE) * (jet * 2.4 + flash * 1.4) * crack;
+    fresh += snareCol(n) * (jet * 2.4 + flash * 1.4) * crack;
   }
 
   // ---- BASS: the outermost haze swells in from the edge -------------------
@@ -417,7 +433,7 @@ fn scene(uv: vec2f) -> vec3f {
   let inner = 1.0 - 0.42 * bl;
   let far = sstep(inner - 0.24, inner + 0.3, r);
   let lobes = ringNoise(au * 7.0, lr * 1.3 - flow * 0.6, 7.0);
-  let bassC = mix(voiceCol(BASS), pal(hue + 0.9) * 0.4, uIdle);
+  let bassC = mix(bassCol(), pal(hue + 0.9) * 0.4, uIdle);
   let haze = bassC * bl * far * (0.03 + hairs * (0.3 + 0.9 * broad)) * (0.3 + 0.7 * lobes) * 0.27;
 
   // Three taps along the path, so thin things leave a continuous streak

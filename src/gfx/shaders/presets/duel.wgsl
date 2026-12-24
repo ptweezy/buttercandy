@@ -249,29 +249,33 @@ fn facetLight(fc: Facet, t: f32, across: f32, low: f32, high: f32, g: vec2f, pxc
   let root = mix(uChordWasRoot, uChordRoot, step(0.0, reached));
   let sure = sstep(0.12, 0.45, uChordSure);
   let hue = mix(0.6 + 0.25 * uPitch, root / 12.0, sure) + 0.2 * across + 0.05 * t + 0.1 * (fc.h.y - 0.5);
-  let base = pal(hue);
+  let base = palOf(hue, fc.h.y);
   // Dark, its edges faintly drawn; lit, a pane of dim light with bright
   // edges.
   var col = base * (0.003 + lit * (0.02 + 0.15 * heard * heard) * (0.4 + 0.6 * fc.shade));
-  col += pal(hue + 0.06) * fc.line * (0.05 + 0.03 * uEnergy + 0.4 * lit * heard);
+  col += palOf(hue + 0.06, fc.h.y) * fc.line * (0.05 + 0.03 * uEnergy + 0.4 * lit * heard);
   // (The front of a new chord's color, as it sweeps out.)
   let front = exp(-pow(reached / 0.1, 2.0)) * (1.0 - smoothstep(1.6, 2.6, uChordHeld)) * sure;
   col += pal(uChordRoot / 12.0 + 0.2 * across) * front * (0.05 + 0.4 * fc.line);
 
   // KICK: the ribs swell, those at the back first.
   var kick = 0.0;
+  var ribs = vec3f(0.0);
   let wait = max(t - 0.6, 0.0) / 9.0;
   for (var k = 0; k < 4; k++) {
-    kick += hitEnv(uKickAges[k] - wait, uKickHits[k], 0.06, 0.2);
+    let e = hitEnv(uKickAges[k] - wait, uKickHits[k], 0.06, 0.2);
+    kick += e;
+    ribs += kickCol(k) * e;
   }
+  ribs *= min(1.2 / max(kick, 1e-4), 1.0);
   kick = min(kick, 1.2);
   let swell = exp(-pow(fc.ribDist / (0.03 + 0.09 * kick), 2.0)) * (1.0 - smoothstep(0.5, 1.2, pxc.x));
-  col += voiceCol(KICK) * kick * (fc.rib * 0.9 + swell * 0.22);
+  col += ribs * (fc.rib * 0.9 + swell * 0.22);
 
   // BASS: the floor fills, more of its facets the more bass there is.
   let bass = uBassLine * mix(0.5, 1.0, uReact);
   let fill = sstep(1.0 - 1.15 * bass - 0.12, 1.0 - 1.15 * bass + 0.12, fc.h.x);
-  col += voiceCol(BASS) * low * bass * fill * ((0.03 + 0.16 * fc.shade) + 0.3 * fc.line);
+  col += bassCol() * low * bass * fill * ((0.03 + 0.16 * fc.shade) + 0.3 * fc.line);
 
   // HATS: tiny glints, on the upper faces.
   if (high > 0.01) {
@@ -280,12 +284,14 @@ fn facetLight(fc: Facet, t: f32, across: f32, low: f32, high: f32, g: vec2f, pxc
     let ff = abs(gg - id - 0.5);
     let wide = 0.1 + 2.0 * max(pxc.x, pxc.y);
     let spark = 1.0 - smoothstep(0.4 * wide, wide, ff.x + ff.y);
-    var hats = 0.0;
+    var hats = vec3f(0.0);
     for (var k = 0; k < 4; k++) {
       let pick = hash21(id * 0.73 + (uHatN - f32(k)) * 3.17);
-      hats += step(0.93, pick) * hatEnv(k);
+      if (pick >= 0.93) {
+        hats += hatCol(k) * hatEnv(k);
+      }
     }
-    col += voiceCol(HATS) * hats * spark * high * 3.0 * (1.0 - smoothstep(0.06, 0.2, max(pxc.x, pxc.y)));
+    col += hats * spark * high * 3.0 * (1.0 - smoothstep(0.06, 0.2, max(pxc.x, pxc.y)));
   }
   return col;
 }
@@ -351,9 +357,9 @@ fn duelRoom(q: vec2f) -> vec3f {
       let line = stroke(edge, 0.004);
       col += pal(0.3 + 0.1 * f32(k)) * line * 0.2;
       if (k == 0) {
-        col += voiceCol(SNARE) * (line * 2.4 + glow(edge, 0.03) * 0.5) * min(snareSum(), 1.0);
+        col += snareLit() * (line * 2.4 + glow(edge, 0.03) * 0.5);
       } else if (k == 1) {
-        col += voiceCol(TUNE) * (line * 1.6 + glow(edge, 0.012) * 0.5) * min(noteSum(), 1.0);
+        col += noteLit() * (line * 1.6 + glow(edge, 0.012) * 0.5);
       }
       // (Dimmer toward the eye, so the fighters stand out of it.)
       col *= mix(0.55, 1.0, sstep(-0.9, 0.6, z));
@@ -378,13 +384,13 @@ fn duelRoom(q: vec2f) -> vec3f {
       let frame = stroke(off, 0.004);
       col += pal(0.3 + 0.1 * f32(k + 1)) * frame * 0.25;
       if (k == 0) {
-        var ring = 0.0;
+        var ring = vec3f(0.0);
         for (var i = 0; i < 4; i++) {
           let age = uNoteAges[i];
           let outward = 0.5 * (1.0 - exp(-age * 5.0)) * Rn / df;
-          ring += exp(-pow((off - outward) / 0.012, 2.0)) * exp(-age / 0.3) * uNoteHits[i] * step(age, 2.0);
+          ring += noteCol(i) * (exp(-pow((off - outward) / 0.012, 2.0)) * exp(-age / 0.3) * uNoteHits[i] * step(age, 2.0));
         }
-        col += voiceCol(TUNE) * (frame * 1.8 * min(noteSum(), 1.0) + ring * mix(0.4, 1.0, uReact));
+        col += noteLit() * (frame * 1.8) + ring * mix(0.4, 1.0, uReact);
       }
       break;
     }
@@ -465,9 +471,10 @@ fn duelLights(p: vec2f) -> vec3f {
     if (r > 1.6 * size + 0.5 && kind != SLAM) {
       continue;
     }
-    var c = pal(0.12 + b.w) * 0.5;
+    // (b.w is the light's own number, for a shade of its own.)
+    var c = palOf(0.12 + b.w, b.w) * 0.5;
     if (b.z >= 0.0) {
-      c = voiceCol(i32(b.z + 0.5));
+      c = shadeOf(i32(b.z + 0.5), b.w);
     }
     if (kind == RING || kind == BURST) {
       // A heavy push outward: out fast, then slowly, thinning as it goes.
@@ -565,7 +572,7 @@ fn scene(uv: vec2f) -> vec3f {
     let m = driveData(MOTE_AT + i);
     let at = (m.xy - vec2f(0.0, EYE_Y)) / far + vec2f(0.0, EYE_Y);
     let d = length(p - at);
-    col += pal(0.5) * (glow(d, 0.007) * 1.1 + glow(d, 0.03) * 0.12) * sstep(0.0, 0.15, m.z);
+    col += palOf(0.5, 7.0 * m.w) * (glow(d, 0.007) * 1.1 + glow(d, 0.03) * 0.12) * sstep(0.0, 0.15, m.z);
   }
 
   // What the lights throw on the room, then the fighters over it.

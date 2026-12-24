@@ -12,24 +12,24 @@
 //
 //   voice  what it does                                 where                     color
 //   -----  -------------------------------------------  ------------------------  ---------------
-//   KICK   a ridge squeezes the whole tube and runs     a ring round the whole    voiceCol(KICK)
+//   KICK   a ridge squeezes the whole tube and runs     a ring round the whole    KICK
 //          away down it: a line of light on its         tube, from just inside
 //          crest, and the tiles and lattice it          the frame toward the
 //          passes lit. kickEnv: it swells in heavily    middle: the biggest
 //          and lets go slowly as it recedes.            thing in the picture
-//   SNARE  a crack: one seam of the tube splits along   one straight line right   voiceCol(SNARE)
+//   SNARE  a crack: one seam of the tube splits along   one straight line right   SNARE
 //          its length. The tiles that meet at it        across the picture,
 //          part, those beside it fall open like         through the middle, at a
 //          louvres, and light bursts through.           new angle each time
 //          snareEnv: there at once, gone at once.
-//   HATS   a handful of pin-point sparks on the wall,   round the rim of the      voiceCol(HATS)
+//   HATS   a handful of pin-point sparks on the wall,   round the rim of the      HATS
 //          each a tick (hatEnv) darting a hair's        picture, mostly over the
 //          breadth down the tube.                       top
-//   BASS   the nearest rings draw in, and the seams     the nearest rings: the    voiceCol(BASS)
+//   BASS   the nearest rings draw in, and the seams     the nearest rings: the    BASS
 //          between their tiles glow, reaching           frame of the picture
 //          further in the more bass there is. A
 //          swell: it follows uBassLine.
-//   TUNE   the flower at the far end. Twelve petals,    the far end: the middle   voiceCol(TUNE)
+//   TUNE   the flower at the far end. Twelve petals,    the far end: the middle   TUNE
 //          one per note, each as long as its note is    of the picture
 //          loud (chroma). It is as bright as there
 //          is tune (uTune), each new note plucks its
@@ -452,22 +452,33 @@ fn scene(uv: vec2f) -> vec3f {
   // its wake, and the tiles it is passing ---------------------------------------
   let dlw = (vec4f(zw) - kZ) / wl;
   let lens = mix(0.5, 1.0, sstep(0.5, 2.5, zw));
-  let line = dot(kEnv, accL + grout * exp(-dlw * dlw)) * min(1.0, wl0 / wl) * lens;
-  let gk = dot(kEnv, wake4(vec4f(zw) - kZ));
-  let band = dot(kEnv, exp(-abs(vec4f(zw) - kZ) / vec4f(0.8)));
-  let kickL = line * 1.3 + band * 0.25 + accK * 1.8 + grout * gk * fil * 0.25;
+  let line = kEnv * (accL + grout * exp(-dlw * dlw)) * (min(1.0, wl0 / wl) * lens);
+  let gk = kEnv * wake4(vec4f(zw) - kZ);
+  let band = kEnv * exp(-abs(vec4f(zw) - kZ) / vec4f(0.8));
+  // Each in its own kick's shade, and the tiles in that of whichever is near.
+  let lines = line * 1.3 + band * 0.25 + gk * (grout * fil * 0.25);
+  let onTiles = band * (accK * 1.8 / max(band.x + band.y + band.z + band.w, 1e-4));
+  var kickL = vec3f(0.0);
+  for (var k = 0; k < 4; k++) {
+    let lit = lines[k] + onTiles[k];
+    if (lit > 1e-5) { kickL += kickCol(k) * lit; }
+  }
 
   // ---- SNARE: light bursting through the crack ---------------------------------
   let cd4 = seamDist(th + spin + tau * zw, sSeam);
   let cph = cd4 * cellW;
   let wc = max(0.014, 1.2 * fT * cellW);
   let core = exp(-cph * cph / (wc * wc)) * min(1.0, 0.014 / wc);
-  let snareL = dot(sEnv, core * 1.2 + exp(-cd4 / 0.7) * 0.1 + bump4(cd4 / CRACK_BAND) * grout * (0.55 * fil + 0.2 * glowG))
+  let cracks = sEnv * (core * 1.2 + exp(-cd4 / 0.7) * 0.1 + bump4(cd4 / CRACK_BAND) * grout * (0.55 * fil + 0.2 * glowG))
              * (1.0 - sstep(CRACK_END - 4.0, CRACK_END, zw));
+  var snareL = vec3f(0.0);
+  for (var k = 0; k < 4; k++) {
+    if (cracks[k] > 1e-5) { snareL += snareCol(k) * cracks[k]; }
+  }
 
   // ---- HATS: pin-point sparks on the wall, round the rim of the picture and
   // mostly over the top ---------------------------------------------------------
-  var spark = 0.0;
+  var spark = vec3f(0.0);
   let wsp = max(0.011, 1.2 * fT * cellW);
   let asp = uRes.x / uRes.y;
   for (var k = 0; k < 4; k++) {
@@ -475,6 +486,7 @@ fn scene(uv: vec2f) -> vec3f {
     if (e > 0.004) {
       let seed = uHatN - f32(k);
       let run = uHatAges[k] * pace * HAT_SPEED;
+      var lit = 0.0;
       for (var s = 0; s < HAT_SPARKS; s++) {
         let h = hash22(vec2f(seed, f32(s) * 7.31 + 1.7));
         // From a little below one side, over the top, to a little below the
@@ -486,8 +498,9 @@ fn scene(uv: vec2f) -> vec3f {
         let zh = FOCAL / (rim * mix(0.55, 0.9, h.y)) + run;
         let dth = (fract((th - a) / TAU + 0.5) - 0.5) * TAU * rw;
         let dz = (zh - zs) / (zh * zh);
-        spark += exp(-dth * dth / (wsp * wsp)) * exp(-max(dz, 0.0) / 0.02) * sstep(-0.012, 0.0, dz) * e;
+        lit += exp(-dth * dth / (wsp * wsp)) * exp(-max(dz, 0.0) / 0.02) * sstep(-0.012, 0.0, dz) * e;
       }
+      if (lit > 1e-5) { spark += hatCol(k) * lit; }
     }
   }
   spark *= min(1.0, 0.011 / wsp);
@@ -506,19 +519,21 @@ fn scene(uv: vec2f) -> vec3f {
   // ---- color ---------------------------------------------------------------
   let hue = ringHue(ringF) * 2.0;
   let tc = (cellF + 0.5) / N_AROUND * 0.35 + hue;
-  let tint = pal(tc);
+  // Each tile wears it its own way, for as long as it flies; far off, where
+  // tiles are hardly larger than a pixel, they are all one.
+  let ring = ringF - nRings * floor(ringF / nRings);
+  let tint = mix(palOf(tc, hash21(vec2f(cellF, ring))), pal(tc), sstep(0.3, 1.0, max(fS, fT)));
   let farC = pal(hue + 0.15);
   // With nothing playing the bass and the tune only drift, and what they move
   // is scenery.
-  let bassC = mix(voiceCol(BASS), pal(tc + 0.5), uIdle);
-  let tuneC = mix(voiceCol(TUNE), farC, uIdle);
+  let bassC = mix(bassCol(), pal(tc + 0.5), uIdle);
   // Dim tiles take a deeper shade of their color, so they never go muddy.
   var col = pow(tint, vec3f(1.0 + 2.2 * (1.0 - sstep(0.0, 0.55, accE)))) * accE;
   col += farC * accR * sun * 0.22;
   col += pal(tc + 0.5) * groutC;
-  col += voiceCol(KICK) * kickL;
-  col += voiceCol(SNARE) * snareL;
-  col += voiceCol(HATS) * spark * 6.0;
+  col += kickL;
+  col += snareL;
+  col += spark * 6.0;
   col += bassC * bassL;
 
   let fog = exp(-zw * 0.10);
@@ -547,6 +562,8 @@ fn scene(uv: vec2f) -> vec3f {
   // fill the middle of the picture, and reach further the higher the tune.
   let pl2 = (0.35 + 0.65 * sv) * 4.5 * reach;
   let rays = (1.0 - exp(-zw * 0.25)) * sstep(1.0, 0.45, rm / pl2) * (1.0 - 0.5 * min(rm / pl2, 1.0));
-  col += tuneC * tune * (seen * petal * 2.0 + rays * 1.3);
+  // (Each petal has the shade of its note, and one goes over into the next.)
+  let petalC = mix(tuneCol(), shadeOf(TUNE, (x12 - 0.5) / 12.0), sstep(0.08, 0.3, rm));
+  col += mix(petalC, farC, uIdle) * tune * (seen * petal * 2.0 + rays * 1.3);
   return col;
 }

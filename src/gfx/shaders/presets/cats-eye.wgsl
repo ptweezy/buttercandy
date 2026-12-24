@@ -311,13 +311,13 @@ fn vanes(q: vec2f, px: f32, r: f32, out: f32, tint: f32) -> vec3f {
   let low = sstep(0.15, 0.9, uBassLine) * live * mix(0.67, 1.33, uReact);
   let gw = 0.12 + 0.40 * low * low;
   let haze = exp(-g * g / (gw * gw)) * (0.22 + 0.78 * sstep(0.0, 1.0, r));
-  col += voiceCol(BASS) * low * haze * 0.3 * inside * side;
+  col += bassCol() * low * haze * 0.3 * inside * side;
 
   // TUNE: a bent ray for each note, between the main axis and the starting
   // line as the note is low or high (30 Hz on the one, 16 kHz on the
   // other), that shoots out and draws back.
   let phi = atan2(w, s);
-  var sing = 0.0;
+  var sing = vec3f(0.0);
   for (var k = 0; k < 4; k++) {
     let e = noteEnv(k);
     if (e < 0.003) {
@@ -328,12 +328,12 @@ fn vanes(q: vec2f, px: f32, r: f32, out: f32, tint: f32) -> vec3f {
     let th = atan(gk) + LEAF * d * (1.0 - gk);
     let by = d * abs(sin(phi - th));
     let far = 0.3 + 0.9 * e;
-    sing += e * (stroke(by, 0.0025, px) + 0.45 * exp(-by / 0.008)) * (1.0 - sstep(0.5 * far, far, r)) * 1.8;
+    sing += noteCol(k) * (e * (stroke(by, 0.0025, px) + 0.45 * exp(-by / 0.008)) * (1.0 - sstep(0.5 * far, far, r)) * 1.8);
   }
   // And a fainter one that the tune holds, where it sits.
   let th0 = atan(mix(0.25, 0.7, uPitch)) + LEAF * d * 0.5;
-  sing += 0.22 * sstep(0.05, 0.5, uTune) * live * exp(-d * abs(sin(phi - th0)) / 0.006) * (1.0 - sstep(0.3, 0.7, r));
-  col += voiceCol(TUNE) * sing * inside * main;
+  sing += tuneCol() * (0.22 * sstep(0.05, 0.5, uTune) * live * exp(-d * abs(sin(phi - th0)) / 0.006) * (1.0 - sstep(0.3, 0.7, r)));
+  col += sing * inside * main;
 
   // The ruling here: 1 on a line and 0 midway between two, and whether the
   // lines are far enough apart to draw (toward the centre they are not).
@@ -358,8 +358,8 @@ fn vanes(q: vec2f, px: f32, r: f32, out: f32, tint: f32) -> vec3f {
   let sooner = LEAD * (max(tint, 0.0) - 0.5 * max(-tint, 0.0));
   let gone = LEAD * (max(tint, 0.0) + 1.3 * max(-tint, 0.0));
 
-  // SNARE: the sweeps, as a heat (see glow).
-  var lit = vec3f(0.0);
+  // SNARE: the sweeps, each as a heat (see glow) in its own shade.
+  var sweeps = vec3f(0.0);
   for (var k = 0; k < 4; k++) {
     let age = uSnareAges[k];
     // The time since the hit before this one: a sweep takes half of it at
@@ -369,6 +369,7 @@ fn vanes(q: vec2f, px: f32, r: f32, out: f32, tint: f32) -> vec3f {
     if (t0 > 1.9) {
       continue;
     }
+    var lit = vec3f(0.0);
     let hard = mix(0.45, 1.0, uSnareHits[k]) * mix(0.5, 1.0, sstep(FASTEST, CROWDED, gap));
     // How big this hit's light is: big for a hard hit with a lot of sound
     // above the bass, and small otherwise.
@@ -463,20 +464,21 @@ fn vanes(q: vec2f, px: f32, r: f32, out: f32, tint: f32) -> vec3f {
     let rays = RAYS * above * streak * (0.2 + 0.8 * mix(0.34, ruling, drawn)) * (1.0 - sstep(stay, stay + 0.22, tout));
     let hs = (crest * exp(-out / BEAM) + mix(rays * exp(-out / THROW), glare * exp(-out / BEAM), main)) * (1.0 - sstep(1.0, 1.7, tin));
     lit += glow(hs, hs * reached * e * exp(-out / REACH)) * spill;
+    sweeps += lamp(snareCol(k), lit);
   }
   // (What leaves the marble is blue above all, with less of green and
   // least of red.)
   let dye = mix(1.0, mix(mix(0.22, 0.08, max(tint, 0.0)), 1.0, max(-tint, 0.0)), spill);
-  col += lamp(voiceCol(SNARE), lit) * amp * mix(1.0, SPILL, spill) * dye;
+  col += sweeps * amp * mix(1.0, SPILL, spill) * dye;
 
-  // KICK: a cross, as a heat. Its arms are narrow bands along the two axes
+  // KICK: a cross each, as a heat. Its arms are narrow bands along the two axes
   // of the flat picture, ruled along their length, which the lens flares
   // out toward the rim (and so the rim lights with them). They narrow to
   // nothing, the one along the cross axis first; what is left is a line
   // along the main axis, and an ember on the cross axis each side, where
   // the lens folds the picture over, that cools and shrinks. (kpace is how
   // long the cross takes, and klast the embers, in seconds.)
-  var lit2 = vec3f(0.0);
+  var crosses = vec3f(0.0);
   let kpace = mix(0.24, 0.11, uReact);
   let klast = mix(0.55, 0.36, uReact);
   for (var k = 0; k < 4; k++) {
@@ -484,6 +486,7 @@ fn vanes(q: vec2f, px: f32, r: f32, out: f32, tint: f32) -> vec3f {
     if (age > klast + 0.05) {
       continue;
     }
+    var lit = vec3f(0.0);
     let gap = uKickAges[min(k + 1, 3)] - uKickAges[min(k, 2)];
     let t = age / min(kpace, max(0.5 * gap, 0.07)) + sooner;
     let hard = mix(0.5, 1.0, uKickHits[k]) * mix(0.6, 1.0, sstep(FASTEST, CROWDED, gap));
@@ -514,7 +517,7 @@ fn vanes(q: vec2f, px: f32, r: f32, out: f32, tint: f32) -> vec3f {
     // of the deep shade about it.
     let after = sstep(0.5, 0.9, t) * (1.0 - sstep(1.0, 1.5, t));
     let hl = 2.2 * hot;
-    lit2 += (glow(hm, hm * am * e) + glow(hc, hc * ac * (1.0 - am) * e)
+    lit += (glow(hm, hm * am * e) + glow(hc, hc * ac * (1.0 - am) * e)
       + glow(hl, hl * stroke(v, 0.0022, px) * after * e) + glow(0.4, 0.4 * exp(-v / 0.02) * after * e))
       * mix(1.0, 0.5 * exp(-out / (0.5 * BEAM)), spill);
     // And the embers: hottest in the middle, and as they start. (Each is
@@ -523,21 +526,22 @@ fn vanes(q: vec2f, px: f32, r: f32, out: f32, tint: f32) -> vec3f {
     let size = EMBER * (0.6 + 0.4 * hard) * (1.0 - 0.6 * cool);
     let dk = length(vec2f(0.5 * u, v - FOLD)) / size;
     let he = 1.7 * hot * exp(-dk * dk) * pow(max(1.0 - cool, 0.0), 1.5);
-    lit2 += glow(he, he * sstep(0.25, 0.6, t) * e) * inside;
+    lit += glow(he, he * sstep(0.25, 0.6, t) * e) * inside;
+    crosses += lamp(kickCol(k), lit);
   }
-  col += lamp(voiceCol(KICK), lit2) * amp * mix(1.0, SPILL, spill) * dye;
+  col += crosses * amp * mix(1.0, SPILL, spill) * dye;
 
   // HATS: a sliver on each starting line, there and gone.
-  var tick = 0.0;
+  var tick = vec3f(0.0);
   for (var k = 0; k < 4; k++) {
     let e = hatEnv(k);
     if (e < 0.003) {
       continue;
     }
     let dh = within(s, w, SLIVER * (1.0 - 0.3 * e), mix(0.86, 0.68, uHatHits[k]), onmain);
-    tick += e * cover(dh, pxs);
+    tick += hatCol(k) * (e * cover(dh, pxs));
   }
-  col += voiceCol(HATS) * tick * hatch * (0.5 + 1.2 * uTreb) * 1.6 * inside;
+  col += tick * hatch * (0.5 + 1.2 * uTreb) * 1.6 * inside;
 
   return col;
 }

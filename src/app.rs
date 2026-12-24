@@ -26,7 +26,7 @@ use crate::stage::Stage;
 use crate::support::Support;
 use crate::ui::logo;
 use crate::ui::panels::Panel;
-use crate::ui::view::{Action, Loudness, Model, Popover, TrackRow, UpdateCheck};
+use crate::ui::view::{Action, COLORS_SHOWN, Loudness, Model, Popover, TrackRow, UpdateCheck};
 use crate::ui::{Input, Pointer};
 use crate::update;
 
@@ -166,6 +166,9 @@ impl Running {
         if let Some(p) = &opts.palette_arg {
             settings.palette = p.clone();
         }
+        if let Some(v) = opts.extend {
+            settings.extend = v;
+        }
         if let Some(v) = opts.volume {
             settings.volume = v.clamp(0.0, 1.0);
             settings.muted = false;
@@ -227,11 +230,13 @@ impl Running {
         let preset = presets::index_of(&settings.preset);
         let pal = palette::index_of(&settings.palette);
         let mut stage = Stage::new(&gpu, config.format, (config.width, config.height), preset, pal);
-        // Presets that choose their own path take a new one every run.
+        // Presets that choose their own path take a new one every run, and
+        // the palette's other colors are others.
         let seed = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |t| t.as_nanos() as u64);
-        stage.renderer.shuffle_drivers(seed);
+        stage.renderer.shuffle(seed);
+        stage.renderer.colors.set_reach(settings.extend);
         stage.renderer.glow = settings.glow;
         stage.renderer.set_render_scale(&gpu, settings.render_scale);
         stage.analysis.sensitivity = settings.sensitivity;
@@ -500,7 +505,7 @@ impl Running {
     fn set_palette(&mut self, index: usize, announce: bool) {
         let index = index % PALETTES.len();
         self.palette = index;
-        self.stage.renderer.set_palette(&self.gpu, &PALETTES[index]);
+        self.stage.renderer.colors.set_palette(&PALETTES[index]);
         self.settings.palette = PALETTES[index].id.into();
         self.touch_settings();
         if announce {
@@ -611,6 +616,19 @@ impl Running {
                 }
             }
             Action::SetPalette(i) => self.set_palette(i, false),
+            Action::SetExtend(v) => {
+                self.settings.extend = v.clamp(0.0, 1.0);
+                self.stage.renderer.colors.set_reach(self.settings.extend);
+                self.touch_settings();
+            }
+            Action::NewColors => {
+                if self.settings.extend > 0.0 {
+                    self.stage.renderer.colors.another();
+                    self.toast(format!("New colors · {}", PALETTES[self.palette].name));
+                } else {
+                    self.toast("New colors need the slider in the palette picker turned up");
+                }
+            }
             Action::OpenFiles => self.open_dialog(proxy),
             Action::StartDemo => match self.engine.start_demo() {
                 Ok(()) => {
@@ -947,6 +965,7 @@ impl Running {
                     self.touch_settings();
                     self.toast(format!("Reactivity {:.0}%", self.settings.reactivity * 100.0));
                 }
+                "p" => self.apply(Action::NewColors, Some(proxy)),
                 "[" => self.set_palette(self.palette + PALETTES.len() - 1, true),
                 "]" => self.set_palette(self.palette + 1, true),
                 digit if digit.len() == 1 && ("0"..="9").contains(&digit) => {
@@ -1116,6 +1135,10 @@ impl Running {
             Source::Mic => ("Microphone", self.device.as_str()),
             Source::None => ("Nothing playing", "Open a file or pick a source"),
         };
+        let colors = match self.stage.view.popover {
+            Popover::Palette => self.stage.renderer.colors.string(COLORS_SHOWN),
+            _ => Vec::new(),
+        };
         let model = Model {
             source,
             playing: self.engine.playing(),
@@ -1128,6 +1151,7 @@ impl Running {
             current: self.current,
             preset: self.preset,
             palette: self.palette,
+            colors: &colors,
             settings: &self.settings,
             fullscreen: self.window.fullscreen().is_some(),
             fps: self.fps,

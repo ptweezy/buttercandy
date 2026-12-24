@@ -12,9 +12,11 @@
 
 mod app;
 mod audio;
+mod colors;
 #[cfg(target_os = "linux")]
 mod desktop;
 mod dmg;
+mod family;
 mod gfx;
 mod library;
 mod palette;
@@ -44,7 +46,12 @@ buttercandy [options] [files or folders...]
   --palette <id>       start with a palette: buttercandy, aurora, synthwave,
                        ember, lagoon, sherbet, toxic, noir, bubblegum, citrus,
                        peppermint, caramel, jellybean, moonlight, frost,
-                       inferno, filament
+                       inferno, filament, woodblock, peacock, dusk, ametrine,
+                       reef, verdigris, cathedral, starlight, giverny,
+                       marigold, peony, orchid, rouge
+  --extend <0..1>      how far the colors may go from the palette's own: 0 for
+                       those alone, 1 for all that still go with them (default
+                       0.5; the slider in the palette picker)
   --system             visualize system audio (what happens by default)
   --demo               start the built-in demo track instead
   --mic                start visualizing the default input device instead
@@ -141,6 +148,10 @@ Headless rendering (no window, no audio device):
   --motion             also measure how much the picture changes from frame
                        to frame over the --seconds before the capture
   --sheet palettes     a sheet of the same moment in every palette
+  --sheet sets         a sheet of the same moment in twelve of the sets of
+                       colors made from the palette (each part of a song wears
+                       one of its own)
+  --set <n>            wear the n-th of those sets (default 1)
   --sheet presets      a sheet of the same moment in every preset of the
                        chosen preset's genre
   --solo <voice>       play only one voice of the demo track: kick, snare,
@@ -163,6 +174,7 @@ Linux:
   --uninstall-desktop  remove it again
 ";
 
+#[derive(Clone)]
 pub struct Opts {
     // Windowed.
     pub files: Vec<PathBuf>,
@@ -171,6 +183,8 @@ pub struct Opts {
     pub source: Option<String>,
     pub volume: Option<f32>,
     pub reactivity: Option<f32>,
+    /// How far the colors may go from the palette's own.
+    pub extend: Option<f32>,
     pub target_fps: Option<u32>,
     pub fullscreen: bool,
     pub exit_after: Option<f32>,
@@ -193,6 +207,8 @@ pub struct Opts {
     pub silent: bool,
     pub preset_file: Option<String>,
     pub sheet: Option<shot::Sheet>,
+    /// Which of the palette's sets of colors to begin with.
+    pub set: u64,
     pub every: f32,
     pub fps: f32,
     pub motion: bool,
@@ -240,6 +256,7 @@ fn parse() -> Result<Opts, String> {
         source: None,
         volume: None,
         reactivity: None,
+        extend: None,
         target_fps: None,
         fullscreen: false,
         exit_after: None,
@@ -259,6 +276,7 @@ fn parse() -> Result<Opts, String> {
         silent: false,
         preset_file: None,
         sheet: None,
+        set: 1,
         every: 0.8,
         fps: 60.0,
         motion: false,
@@ -314,6 +332,7 @@ fn parse() -> Result<Opts, String> {
             "--idle" => o.source = Some("idle".into()),
             "--volume" => o.volume = Some(number("--volume", value("--volume")?)?),
             "--reactivity" => o.reactivity = Some(number("--reactivity", value("--reactivity")?)?.clamp(0.0, 1.0)),
+            "--extend" => o.extend = Some(number("--extend", value("--extend")?)?.clamp(0.0, 1.0)),
             "--target-fps" => o.target_fps = Some(number("--target-fps", value("--target-fps")?)?.max(0.0) as u32),
             "--fullscreen" => o.fullscreen = true,
             "--exit-after" => o.exit_after = Some(number("--exit-after", value("--exit-after")?)?),
@@ -343,13 +362,15 @@ fn parse() -> Result<Opts, String> {
                     "palettes" => shot::Sheet::Palettes,
                     "presets" => shot::Sheet::Presets,
                     "voices" => shot::Sheet::Voices,
+                    "sets" => shot::Sheet::Sets,
                     grid => {
-                        let (cols, rows) =
-                            pair(grid, 'x').ok_or("--sheet expects COLSxROWS, 'palettes', 'presets' or 'voices'")?;
+                        let (cols, rows) = pair(grid, 'x')
+                            .ok_or("--sheet expects COLSxROWS, 'palettes', 'sets', 'presets' or 'voices'")?;
                         shot::Sheet::Times { cols, rows }
                     }
                 })
             }
+            "--set" => o.set = number("--set", value("--set")?)?.max(1.0) as u64,
             "--every" => o.every = number("--every", value("--every")?)?,
             "--fps" => o.fps = number("--fps", value("--fps")?)?,
             "--motion" => o.motion = true,

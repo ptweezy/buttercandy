@@ -415,9 +415,43 @@ const PI: f32 = 3.14159265359;
 const TAU: f32 = 6.28318530718;
 const HIST_ROWS: f32 = 256.0;
 
-// The active color palette, cyclic in t.
+// ---- Colors -----------------------------------------------------------------
+//
+// The palette the viewer picked, and any number of colors that go with it
+// (src/family.rs makes them). How far those may be from the palette's own is
+// a setting, down to not at all: then every function below gives the
+// palette's own colors.
+//
+// Its texture's rows: the loop, the voices' own colors, a ring of shades
+// round each of them, and the loop once more for each of the crowd, with the
+// first again after the last.
+const PAL_ROWS: f32 = 40.0;
+const PAL_SHADES: f32 = 2.0;
+const PAL_CROWD: f32 = 7.0;
+const PAL_WEARERS: f32 = 32.0;
+
+// The active color palette, cyclic in t. It is made over for each part of a
+// song: the loop is turned, some colors get more room, and each is moved a
+// little. So ask for a color by its t, and not for "the pink".
 fn pal(t: f32) -> vec3f {
-  return textureSampleLevel(tPal, sPal, vec2f(t, 0.25), 0.0).rgb;
+  return textureSampleLevel(tPal, sPal, vec2f(t, 0.5 / PAL_ROWS), 0.0).rgb;
+}
+// The same color as one of a crowd wears it: lighter or deeper, richer or
+// paler, or a little round the hues. For many things side by side (balls,
+// petals, tiles, bars), so that no two are quite alike. `who` is 0..1 and
+// cyclic, and near values give near colors: nth(number) for things that are
+// counted, a hash for things that are not, a place for a slow change across
+// the picture.
+fn palOf(t: f32, who: f32) -> vec3f {
+  let row = PAL_CROWD + 0.5 + fract(who) * PAL_WEARERS;
+  return textureSampleLevel(tPal, sPal, vec2f(t, row / PAL_ROWS), 0.0).rgb;
+}
+// 0..1 for the i-th of any number of things (a whole number), each far from
+// those just before and after it. No two of 4096 are the same; then they
+// begin again, since a hit's number after hours of listening is too big for
+// the product's fraction to be kept.
+fn nth(i: f32) -> f32 {
+  return fract((i - 4096.0 * floor(i / 4096.0)) * 0.61803399);
 }
 
 // ---- The five voices --------------------------------------------------------
@@ -435,8 +469,10 @@ fn pal(t: f32) -> vec3f {
 //
 //   color    each voice owns one color of the palette, voiceCol(VOICE).
 //            Whatever a voice sets off is drawn in its color, and nothing
-//            else is drawn in a way that could be mistaken for it. pal() is
-//            for the scenery: whatever is there regardless of who is playing.
+//            else is drawn in a way that could be mistaken for it. Each hit
+//            has a shade of it to itself (kickCol and the rest, below).
+//            pal() is for the scenery: whatever is there regardless of who
+//            is playing.
 //   motion   KICK   a slow, heavy push outward, then a slow release.
 //            SNARE  a crack: sudden, bright, straight, gone in an instant.
 //            HATS   tiny quick sparkles.
@@ -459,9 +495,17 @@ const HATS: i32 = 2;
 const BASS: i32 = 3;
 const TUNE: i32 = 4;
 
-// The color a voice owns in the active palette.
+// The color a voice owns in the active palette. It is the same for as long
+// as the palette is worn.
 fn voiceCol(v: i32) -> vec3f {
-  return textureSampleLevel(tPal, sPal, vec2f((f32(v) + 0.5) / 5.0, 0.75), 0.0).rgb;
+  return textureSampleLevel(tPal, sPal, vec2f((f32(v) + 0.5) / 5.0, 1.5 / PAL_ROWS), 0.0).rgb;
+}
+// A shade of it: a ring of colors round the voice's own, each far nearer to
+// that than to any other voice's. `s` is 0..1 and cyclic, and near values
+// give near shades. Use nth(number) for the hits of a drum, and what the
+// music is doing for what goes on sounding (see below).
+fn shadeOf(v: i32, s: f32) -> vec3f {
+  return textureSampleLevel(tPal, sPal, vec2f(s, (PAL_SHADES + 0.5 + f32(v)) / PAL_ROWS), 0.0).rgb;
 }
 
 // The drums. For each: a pulse (1 on a hit, decaying; peaks at uReact), how
@@ -554,6 +598,52 @@ fn hatSum() -> f32 {
 }
 fn noteSum() -> f32 {
   return min(noteEnv(0) + noteEnv(1) + noteEnv(2) + noteEnv(3), 1.0);
+}
+
+// The color of hit k of each voice: a shade that is that hit's own for as
+// long as it shows. Every kick, clap and tick has another. A note has that
+// of its pitch, a semitone at a time round the ring: the same note is the
+// same shade in any octave, and a voice that slides hardly changes it.
+// (Each looks its color up, so in a loop over the hits ask only where the
+// hit's light is more than nothing.)
+fn kickCol(k: i32) -> vec3f { return shadeOf(KICK, nth(uKickN - f32(k))); }
+fn snareCol(k: i32) -> vec3f { return shadeOf(SNARE, nth(uSnareN - f32(k))); }
+fn hatCol(k: i32) -> vec3f { return shadeOf(HATS, nth(uHatN - f32(k))); }
+fn noteCol(k: i32) -> vec3f {
+  let p = uNotePitches[k];
+  return shadeOf(TUNE, select(uHarmony * 3.0, p / 12.0, p > 0.0));
+}
+// Which of the twelve notes a place on the axis of spec() is, 0..1 and
+// cyclic, counted as noteCol counts them (0 is a C): so that what stands for
+// a frequency has the shade of the notes that sound there,
+// shadeOf(TUNE, pitchClassAt(x)).
+fn pitchClassAt(x: f32) -> f32 {
+  return fract(x * 9.0588937 + 0.8755);
+}
+// And of what goes on sounding, the bass line and the tune: a shade that
+// glides to another as the chord changes.
+fn bassCol() -> vec3f { return shadeOf(BASS, uHarmony * 3.0); }
+fn tuneCol() -> vec3f { return shadeOf(TUNE, uHarmony * 3.0); }
+// All four hits of a voice at once as light, each in its own color: what
+// `voiceCol(KICK) * kickSum()` is where the hits share one.
+fn hitsLit(e: vec4f, a: vec3f, b: vec3f, c: vec3f, d: vec3f) -> vec3f {
+  return (a * e.x + b * e.y + c * e.z + d * e.w) / max(e.x + e.y + e.z + e.w, 1.0);
+}
+fn kickLit() -> vec3f {
+  let e = vec4f(kickEnv(0), kickEnv(1), kickEnv(2), kickEnv(3));
+  return hitsLit(e, kickCol(0), kickCol(1), kickCol(2), kickCol(3));
+}
+fn snareLit() -> vec3f {
+  let e = vec4f(snareEnv(0), snareEnv(1), snareEnv(2), snareEnv(3));
+  return hitsLit(e, snareCol(0), snareCol(1), snareCol(2), snareCol(3));
+}
+fn hatLit() -> vec3f {
+  let e = vec4f(hatEnv(0), hatEnv(1), hatEnv(2), hatEnv(3));
+  return hitsLit(e, hatCol(0), hatCol(1), hatCol(2), hatCol(3));
+}
+fn noteLit() -> vec3f {
+  let e = vec4f(noteEnv(0), noteEnv(1), noteEnv(2), noteEnv(3));
+  return hitsLit(e, noteCol(0), noteCol(1), noteCol(2), noteCol(3));
 }
 
 // The audio texture's rows: spectrum, waveform, peak-hold, fast spectrum,

@@ -14,28 +14,28 @@
 //
 //   voice  what              does                             where              color
 //   -----  ----------------  -------------------------------  -----------------  ---------------
-//   KICK   the balls, the    swell and glow with the kick's   from the middle    voiceCol(KICK)
+//   KICK   the balls, the    swell and glow with the kick's   from the middle    KICK
 //          largest pieces    push (kickSum), each one later   of the frame
 //                            the further out it is; and the   outward
 //                            whole fall surges a step
 //                            toward the lens at the speed
 //                            of that push
-//   SNARE  the stars         a crack runs out both ways from  along a straight   voiceCol(SNARE)
+//   SNARE  the stars         a crack runs out both ways from  along a straight   SNARE
 //                            a point (snareEnv): a streak of  line that cuts
 //                            light, the stars it passes pop,  across the frame,
 //                            flash and twist, and a row of    a new one for
 //                            fresh stars is thrown along it,  each hit
 //                            which then melts away
-//   HATS   the sugar specks  each hat fires a different two   the upper part of  voiceCol(HATS)
+//   HATS   the sugar specks  each hat fires a different two   the upper part of  HATS
 //                            thirds of the specks in focus    the frame, and
 //                            (hatEnv): four-pointed glints    round its edge
-//   BASS   the bokeh: the    swell with uBassLine: the veils  the bottom of the  voiceCol(BASS)
+//   BASS   the bokeh: the    swell with uBassLine: the veils  the bottom of the  BASS
 //          veils at the      fill with color (without it      frame
 //          lens, the lights  they are thin and gray), the
 //          behind the jar,   lights grow and brighten, the
 //          a pool of light   pool wells up, and the bokeh
 //          under it          swirls more at the corners
-//   TUNE   the rods          light in a band, the ones whose  a band across the  voiceCol(TUNE)
+//   TUNE   the rods          light in a band, the ones whose  a band across the  TUNE
 //                            note is sounding most (chroma);  middle, at the
 //                            ride up and down and lean with   height of the
 //                            the pitch; a note starting       pitch (uPitch)
@@ -343,19 +343,21 @@ fn sprinkle(v: vec2f, kind: f32, hB: vec2f, hC: vec2f, sz: f32, R: f32, px: f32,
   let dif = mix(lo, clamp(dot(n, Ll) * 0.65 + 0.35, 0.0, 1.0), sharp);
   let edge = mix(1.0, 0.6 + 0.4 * nz, sharp);
 
-  // Color. With music, a piece is its voice's color: dull and dim at rest,
-  // the full color while the voice plays. A veil at the lens is the BASS's,
-  // and swells from the bottom of the frame. With nothing playing the jar is
-  // scenery: each piece has a note, which places it in the palette (a fifth
-  // apart is one step apart, and one piece in eight takes the color
-  // opposite, as an accent) and lights it when it sounds.
+  // Color. With music, a piece is its voice's color, in a shade of its own:
+  // dull and dim at rest, the full color while the voice plays. A veil at the
+  // lens is the BASS's, and swells from the bottom of the frame. With nothing
+  // playing the jar is scenery: each piece has a note, which places it in the
+  // palette (a fifth apart is one step apart, and one piece in eight takes
+  // the color opposite, as an accent) and lights it when it sounds.
   let live = 1.0 - uIdle;
   let swell = veil * gBass * bassPlace(ctr.y);
   let on = act + swell;
-  let vcol = mix(voiceCol(voice), voiceCol(BASS), swell / (on + 1e-4));
-  let rcol = mix(voiceCol(voice), voiceCol(BASS), veil);
+  let mine = shadeOf(voice, hC.x);
+  let bass = shadeOf(BASS, hC.x);
+  let vcol = mix(mine, bass, swell / (on + 1e-4));
+  let rcol = mix(mine, bass, veil);
   let dull = mix(vec3f(dot(rcol, vec3f(0.3, 0.5, 0.2))), rcol, 0.38 * (1.0 - 0.6 * veil)) * 0.6;
-  let scen = pal(gHue + fract(pc * 7.0 / 12.0) * 0.32 + select(0.0, 0.5, hB.y > 0.88));
+  let scen = palOf(gHue + fract(pc * 7.0 / 12.0) * 0.32 + select(0.0, 0.5, hB.y > 0.88), hC.y);
   let tint = mix(mix(dull, scen, uIdle), vcol, sstep(0.0, 0.4, on) * live);
   let glow = gain * on + uIdle * chroma(i32(pc));
   // Out of focus a piece is a veil over what is behind it. Unlit veils are
@@ -428,7 +430,7 @@ fn lights(q: vec2f, seed: f32, ax: vec2f, px: f32, b: f32) -> vec3f {
   let e = max(2.0 * px, 0.1 * r);
   let disc = sstep(r, r - e, dd) * (1.0 + 0.7 * sstep(0.55 * r, r, dd));
   let on = step(h.y, 0.55);
-  let tint = mix(pal(gHue + 0.1 + 0.3 * h2.x), voiceCol(BASS), sstep(0.0, 0.4, b) * (1.0 - uIdle));
+  let tint = mix(palOf(gHue + 0.1 + 0.3 * h2.x, h2.y), shadeOf(BASS, h2.y), sstep(0.0, 0.4, b) * (1.0 - uIdle));
   return tint * (disc * on * (0.014 + 0.07 * b) * 0.04 / (r1 * r1));
 }
 
@@ -538,7 +540,7 @@ fn scene(uv: vec2f) -> vec3f {
   var col = mix(vec3f(dot(bgc, vec3f(0.3, 0.5, 0.2))), bgc, 0.55) * (0.004 + 0.035 * pool) * (0.5 + murk);
   // BASS: its own pool of light wells up from under the jar.
   let below = exp(-(p0.y + 1.2) * (p0.y + 1.2) * 1.1 - p0.x * p0.x * 0.12);
-  col += mix(bgc, voiceCol(BASS), live) * (0.06 * gBass * below * (0.5 + murk));
+  col += mix(bgc, bassCol(), live) * (0.06 * gBass * below * (0.5 + murk));
 
   let lit = 0.7 + 0.8 * pool;
   let reach = gBass * bassPlace(p0.y);
@@ -620,7 +622,7 @@ fn scene(uv: vec2f) -> vec3f {
     }
     // The crack itself.
     let along = qb.x / sb;
-    col += voiceCol(SNARE) * (0.4 * snareLate(k, along) * exp(-qb.y * qb.y * 26.0) * sstep(4.4, 1.5, abs(qb.x)) * lit);
+    col += snareCol(k) * (0.4 * snareLate(k, along) * exp(-qb.y * qb.y * 26.0) * sstep(4.4, 1.5, abs(qb.x)) * lit);
     gAx = ax;
     gInv = 1.0 / sb;
     let ratio = 1.0 + 0.8 * exp(-40.0 * a) + 1.4 * gHit * sstep(0.6, 1.3, a);

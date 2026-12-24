@@ -10,7 +10,7 @@
 //
 //   voice  what it does                               where               dye
 //   -----  -----------------------------------------  ------------------  ---------------
-//   KICK   a heavy drop bursts at the pace of         mid-tank, sinking   voiceCol(KICK)
+//   KICK   a heavy drop bursts at the pace of         mid-tank, sinking   KICK
 //          kickEnv and rolls up into a vortex ring,   toward the floor;
 //          the jellyfish: a pair of counter-turning   the biggest thing
 //          cores that sink, widen as they slow and    in the tank
@@ -23,20 +23,20 @@
 //          their rings leapfrog: the one behind
 //          narrows and speeds through the one
 //          ahead, which widens and falls behind.
-//   SNARE  a rod slashed through the water: a hot     one long steep      voiceCol(SNARE)
+//   SNARE  a rod slashed through the water: a hot     one long steep      SNARE
 //          straight sheet of dye, and the wake        stroke through the
 //          behind it curls it at once into a row of   middle
 //          hooks (a vortex street).
-//   HATS   a fine spray: droplets of every size       just under the      voiceCol(HATS)
+//   HATS   a fine spray: droplets of every size       just under the      HATS
 //          strike the surface, which glints and       surface; the finest
 //          ripples out along it, and they sink a      thing in the tank
 //          little way as teardrops, the fattest as
 //          tiny rings, and soon dissolve.
-//   BASS   syrup pooling on the floor, as deep as     the floor; the      voiceCol(BASS)
+//   BASS   syrup pooling on the floor, as deep as     the floor; the      BASS
 //          the bass line is strong, with slow waves   lowest mass
 //          along its top. The water above rides on
 //          it, and a ring that reaches it spreads.
-//   TUNE   a pipette at the pitch's height, gliding.  the middle, at the  voiceCol(TUNE)
+//   TUNE   a pipette at the pitch's height, gliding.  the middle, at the  TUNE
 //          Its thread spreads sideways along its      height of the pitch
 //          layer, so a melody leaves a stair of
 //          layers. Every note swells it.
@@ -620,7 +620,7 @@ fn dropletAt(n: f32, i: i32, sp: vec2f) -> vec3f {
 // the interface.
 fn syrup(p: vec2f, top: f32, body: f32, hot: f32) -> vec3f {
   let depth = max(top - p.y, 0.0);
-  let col = voiceCol(BASS);
+  let col = bassCol();
   let sch = vnoise(vec2f(p.x * 1.6 - uTime * 0.03, depth * 14.0 + 0.6 * sin(p.x * 2.0 + uTime * 0.2)));
   let layers = 0.5 + 0.5 * sin(depth * 70.0 + 5.0 * sch);
   var c = col * body * (0.7 + 0.5 * sch + 0.2 * layers) * mix(1.0, 0.55, sstep(0.0, 0.45, depth));
@@ -748,7 +748,7 @@ fn scene(uv: vec2f) -> vec3f {
       if (abs(p.x - sp.x) > sp.y + 0.12) {
         continue;
       }
-      let glow = voiceCol(HATS) * 2.2 * exp(-a / 0.12) * sstep(0.0, 0.02, a) * mix(0.55, 1.0, uHatHits[k]);
+      let glow = hatCol(k) * 2.2 * exp(-a / 0.12) * sstep(0.0, 0.02, a) * mix(0.55, 1.0, uHatHits[k]);
       for (var i = 0; i < 4; i++) {
         let d = dropletAt(n, i, sp);
         let gx = (abs(p.x - d.x) - 0.3 * a) / (0.003 + 0.004 * d.y);
@@ -809,7 +809,9 @@ fn scene(uv: vec2f) -> vec3f {
           // stay apart.
           let line = clamp(0.5 - (abs(fract(t) - 0.45) - 0.4) / (wx * BANDS), 0.0, 1.0);
           // The kick's dye; the tank's own drops are in the palette's.
-          let tone = mix(voiceCol(KICK), pal(hue + 0.05 * fmod(r.id, 4.0) + 0.15 * i / BANDS), uIdle);
+          // Each of either has a shade of its own.
+          let own = nth(r.id);
+          let tone = mix(shadeOf(KICK, own), palOf(hue + 0.05 * fmod(r.id, 4.0) + 0.15 * i / BANDS, own), uIdle);
           // The chord: the bands stand for the twelve pitch classes in turn,
           // each as bright as its notes are loud. With no tune they are all
           // alike.
@@ -878,9 +880,9 @@ fn scene(uv: vec2f) -> vec3f {
     if (abs(q.x - sp.x) > sp.y + 0.12 || q.y < SURF - 0.4) {
       continue;
     }
-    var tone = voiceCol(HATS) * 2.4;
+    var tone = hatCol(k) * 2.4;
     if (k == 4) {
-      tone = pal(hue + 0.5) * 1.6;
+      tone = palOf(hue + 0.5, hash21(vec2f(n, 3.0))) * 1.6;
     }
     let land = a > 0.0 && a <= dt * 1.5;
     let fall0 = exp(-max(a - dt, 0.0) / 0.3);
@@ -954,9 +956,9 @@ fn scene(uv: vec2f) -> vec3f {
       let across = abs(dot(rel, nrm));
       let wid = (0.0025 + 0.004 * size) * max(1.0 - along * along / (LEN * LEN), 0.0);
       let m = clamp((wid - across) / px + 0.5, 0.0, 1.0) * clamp(2.0 * wid / px, 0.0, 1.0);
-      var tone = voiceCol(SNARE) * 3.0;
+      var tone = snareCol(k) * 3.0;
       if (k == 4) {
-        tone = pal(hue + 0.3) * 1.8;
+        tone = palOf(hue + 0.3, nth(n)) * 1.8;
       }
       fresh += keep * m * tone * hot;
       keep *= 1.0 - m;
@@ -1013,7 +1015,7 @@ fn scene(uv: vec2f) -> vec3f {
     let wid = (0.008 + 0.012 * uTune + 0.012 * pluck) * down + 0.5 * px;
     let m = (1.0 - sstep(0.4 * wid, 1.2 * wid, dist)) * sstep(0.0, 0.3, down) * 0.9;
     if (m > 0.0) {
-      let tone = mix(voiceCol(TUNE), pal(hue + 0.3), uIdle);
+      let tone = mix(noteCol(0), pal(hue + 0.3), uIdle);
       fresh += keep * m * tone * hot * (1.5 + 1.4 * pluck);
       keep *= 1.0 - m;
     }

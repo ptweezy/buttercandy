@@ -309,9 +309,12 @@ fn scene(uv: vec2f) -> vec3f {
     // Where it touches a neighbor, deep in the corner of its region.
     let touch = select(0.0, sstep(2.4, 8.0, -wt.y), sp.settled) * detail;
 
+    // Neighbors on a string are three sevenths of the way round from one
+    // another in shade.
     let hue = uHarmony + 0.10 * girth + 0.06 * sin(TAU * along);
-    let body = pal(hue);
-    let orient = pal(hue + 0.24 + 0.22 * limb + 0.05 * side);
+    let who = 3.0 * along + 2.7 * girth + 2.0 * round;
+    let body = palOf(hue, who);
+    let orient = palOf(hue + 0.24 + 0.22 * limb + 0.05 * side, who);
     let small = mix(mix(0.55, 1.0, full), 1.0, sstep(0.02, 0.07, rs));
     var ball = body * (0.03 + 0.29 * wrap * wrap * (1.0 - 0.75 * limb * limb))
       + orient * (0.30 * limb * limb * (0.3 + 0.7 * wrap) + 0.26 * under)
@@ -332,7 +335,7 @@ fn scene(uv: vec2f) -> vec3f {
     let rr = length(d) / heart;
     let swell = exp(-rr * rr * 2.2) * huge * sstep(0.0, 0.12, bassOn());
     // As bright in a palette whose bass is dark as in one where it is pale.
-    let low = voiceCol(BASS);
+    let low = bassCol();
     let lit = low * 0.42 / clamp(dot(low, vec3f(0.21, 0.72, 0.07)), 0.25, 1.0);
     ball = ball * (1.0 - 0.3 * swell) + lit * swell * (0.55 + 0.95 * up);
 
@@ -340,11 +343,11 @@ fn scene(uv: vec2f) -> vec3f {
     // its pearls glows whole as the wave passes. The necklace is the string
     // whose pearls are biggest for how far out they are.
     let chain = sstep(-2.5, -1.9, girth) * sstep(1.5 * px, 5.0 * px, rs);
-    ball += voiceCol(KICK) * kickRing(far) * chain * (0.22 + 1.3 * glow);
+    ball += kickRing(far).rgb * chain * (0.22 + 1.3 * glow);
 
     // TUNE: the pearls of one size sing, smaller ones as the pitch rises.
-    let sing = tuneBand(depth, 0.08) * sstep(1.7, 0.9, far);
-    ball += voiceCol(TUNE) * sing * (0.45 + 2.6 * glow);
+    let sing = tuneBand(depth, 0.08).rgb * sstep(1.7, 0.9, far);
+    ball += sing * (0.45 + 2.6 * glow);
 
     // SNARE: the thread the pearl is strung on shows, from one neighbor to
     // the next. Every pearl is on many strings, and the fold finds a thread
@@ -352,19 +355,19 @@ fn scene(uv: vec2f) -> vec3f {
     // the two neighbors on opposite sides of it. `strung` is how far apart
     // the thread's two ends are, as a share of the width of the pearl.
     let swath = snareSwath(ps, 0.3);
-    if (swath > 0.002 && sp.settled) {
+    if (swath.w > 0.002 && sp.settled) {
       let ends = length(cmul(p, sp.s) - cmul(q, sp.r)) / max(length(p) * length(sp.r), 1e-30);
       let strung = sstep(0.55, 0.8, ends / (2.0 * rs));
       let middling = sstep(max(0.008, 6.0 * px), max(0.022, 14.0 * px), rs) * sstep(0.6, 0.3, rs);
       let wide = clamp(0.035 * rs, 1.3 * px, 0.008);
       let t = min(abs(wt.x) / (sp.grow * wide), 10.0);
       let thread = (exp(-t * t) + 0.28 * exp(-t * 0.5)) * sstep(1.5 * px, 5.0 * px, h);
-      ball += voiceCol(SNARE) * swath * thread * strung * middling * 4.5;
+      ball += swath.rgb * thread * strung * middling * 4.5;
     }
 
     // HATS: a scatter of the smallest pearls glints.
     let tiny = sstep(1.2 * px, 3.0 * px, rs) * sstep(0.045, 0.02, rs) * sstep(0.35, 0.8, far);
-    ball += voiceCol(HATS) * hatPick(id, 0.2) * tiny * (1.5 + 3.0 * glow);
+    ball += hatPick(id, 0.2).rgb * tiny * (1.5 + 3.0 * glow);
 
     col = mix(between(0.0, px, full), ball, cover);
   } else {
@@ -381,6 +384,6 @@ fn scene(uv: vec2f) -> vec3f {
   // The light at the far end, where the string winds out of sight; the kick
   // fires it.
   let r = length(ps);
-  col += pal(uHarmony + 0.1) * 0.2 * exp(-r / 0.04) + voiceCol(KICK) * kickSum() * 1.0 * exp(-r / 0.08);
+  col += pal(uHarmony + 0.1) * 0.2 * exp(-r / 0.04) + kickLit() * 1.0 * exp(-r / 0.08);
   return col;
 }

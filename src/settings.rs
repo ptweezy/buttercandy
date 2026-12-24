@@ -15,6 +15,9 @@ pub const MAX_TARGET_FPS: u32 = 1000;
 pub struct Settings {
     pub preset: String,
     pub palette: String,
+    /// How far the colors may go from the palette's own, 0 (not at all) to 1
+    /// (as far as they still go with it).
+    pub extend: f32,
     pub volume: f32,
     pub muted: bool,
     /// Gain applied to the analysis, on top of automatic gain control.
@@ -52,6 +55,7 @@ impl Default for Settings {
         Self {
             preset: "suminagashi".into(),
             palette: "buttercandy".into(),
+            extend: 0.5,
             volume: 0.8,
             muted: false,
             sensitivity: 1.0,
@@ -105,6 +109,7 @@ impl Settings {
             .and_then(|p| std::fs::read_to_string(p).ok())
             .and_then(|s| serde_json::from_str::<Settings>(&s).ok());
         let mut s = loaded.unwrap_or_default();
+        s.extend = s.extend.clamp(0.0, 1.0);
         s.volume = s.volume.clamp(0.0, 1.0);
         s.sensitivity = s.sensitivity.clamp(0.25, 3.0);
         s.reactivity = s.reactivity.clamp(0.0, 1.0);
@@ -173,6 +178,7 @@ mod tests {
         assert_eq!((s.show_fps, s.show_key, s.auto_update), (true, true, false));
         assert_eq!(s.places, Places::default());
         assert!(!s.show_ear);
+        assert_eq!(s.extend, Settings::default().extend);
     }
 
     /// Nothing that is wrong with where a panel was put costs the settings

@@ -8,7 +8,7 @@
 // circle of fifths, and then the tunnel repeats.
 //
 // The five voices (see preset_header.wgsl). Each lights the line-work in its
-// own color, voiceCol(VOICE), and only while it sounds:
+// own color, every hit in a shade of it, and only while it sounds:
 //
 //   voice  what it does                         where                color
 //   -----  -----------------------------------  -------------------  ------
@@ -122,11 +122,17 @@ fn scene(uv: vec2f) -> vec3f {
   // to the edge, fading as it goes.
   let push = kickSum();
   var ring = 0.0;
+  var ringCol = vec3f(0.0);
   for (var k = 0; k < 4; k++) {
     let a = uKickAges[k];
     let x = (log(r) + 3.2 - 6.5 * pace * a) / 0.32;
-    ring += exp(-x * x) * exp(-a * 2.0) * uKickHits[k];
+    let e = exp(-x * x) * exp(-a * 2.0) * uKickHits[k];
+    if (e > 1e-5) {
+      ring += e;
+      ringCol += kickCol(k) * e;
+    }
   }
+  ringCol /= max(ring, 1e-5);
   ring = min(ring * amp, 1.0);
 
   // BASS: the outer part of the figure. A little low end left between the
@@ -139,7 +145,8 @@ fn scene(uv: vec2f) -> vec3f {
   // own scatter.
   let outer = sstep(0.62, 0.95, r);
   var spots = 0.0;
-  var stars = 0.0;
+  var spotCol = vec3f(0.0);
+  var stars = vec3f(0.0);
   if (outer > 0.0) {
     let gc = vec2f(ang / TAU * 40.0, log(r) * 6.0);
     for (var k = 0; k < 4; k++) {
@@ -152,9 +159,13 @@ fn scene(uv: vec2f) -> vec3f {
       if (h.x < 0.82) { continue; }
       let c = fract(g) - 0.5 - 0.3 * (vec2f(h.y, fract(h.x * 57.0)) - 0.5);
       let d2 = dot(c, c);
-      spots += e * exp(-d2 * 24.0);
-      stars += e * exp(-d2 * 300.0);
+      let spot = e * exp(-d2 * 24.0);
+      let c3 = hatCol(k);
+      spots += spot;
+      spotCol += c3 * spot;
+      stars += c3 * (e * exp(-d2 * 300.0));
     }
+    spotCol /= max(spots, 1e-5);
   }
 
   // Where we are in the tunnel, in dials. The harmony sets it (cyclic: one
@@ -245,7 +256,9 @@ fn scene(uv: vec2f) -> vec3f {
     let hue = hue0 + fi * 0.12 + 0.07 * sin(q.x * 5.0 + q.y * 3.0 + uTime * 0.3);
     let gain = 0.7 * (0.5 + 0.3 * sparse + 0.6 * body) * pow(0.68 + 0.27 * tension, fi) * (1.0 + 0.5 * tension);
     let light = core * gain * wgt;
-    scenery += pal(hue) * light * (1.0 - 0.85 * low * bone) + pal(hue + 0.18) * halo * 0.05 * (0.4 + body) * wgt;
+    // (And no two levels of any dial wear it quite alike.)
+    let who = nth(zm + DIALS * fi);
+    scenery += palOf(hue, who) * light * (1.0 - 0.85 * low * bone) + palOf(hue + 0.18, who) * halo * 0.05 * (0.4 + body) * wgt;
     lines += light;
     bones += (light + 0.10 * halo * wgt) * bone;
     wake += (light + 0.06 * halo * wgt) * pow(0.8, fi);
@@ -262,10 +275,12 @@ fn scene(uv: vec2f) -> vec3f {
   // Scenery: the line-work in the palette's colors. Where a voice lights
   // the lines it takes them over. With nothing playing the notes of the
   // ambient harmony throw their beams in the scenery's own colors.
-  var col = scenery * mix(0.36, 0.7 + 0.9 * beam, uIdle) + voiceCol(BASS) * bones * low * 1.4 * heft;
-  col = col * (1.0 - 0.85 * max(kick, tune)) + voiceCol(TUNE) * lines * tune * 2.2;
-  col += voiceCol(KICK) * wake * kick * (1.2 + 2.0 * ring);
-  col += voiceCol(HATS) * (lace * 4.0 + stars * 12.0);
+  var col = scenery * mix(0.36, 0.7 + 0.9 * beam, uIdle) + bassCol() * bones * low * 1.4 * heft;
+  // (Each of the twelve notes has a shade of the tune's to its sector.)
+  let noted = shadeOf(TUNE, pci / 12.0);
+  col = col * (1.0 - 0.85 * max(kick, tune)) + noted * lines * tune * 2.2;
+  col += ringCol * wake * kick * (1.2 + 2.0 * ring);
+  col += spotCol * lace * 4.0 + stars * 12.0;
 
   // Interference between the waves from the two coarsest levels.
   col += pal(hue0 + 0.6) * field * field * 0.035 * (0.4 + 0.5 * full) * sstep(0.03, 0.2, R);
@@ -279,17 +294,18 @@ fn scene(uv: vec2f) -> vec3f {
   let groove = min(R - r, r - rin);
   let edge = abs(r - rimR);
   let rimLine = stroke(edge, 0.0022 * sqrt(clamp(rimR, 0.0, 1.5)), px);
-  let tuneCol = mix(pal(rimHue), voiceCol(TUNE), live);
+  let rimLit = mix(pal(rimHue), noted, live);
   col *= sstep(0.0, 0.05 * rimR, groove);
-  col += (pal(rimHue) * (0.25 + 0.15 * full) + tuneCol * 1.2 * beam) * rimLine;
+  col += (pal(rimHue) * (0.25 + 0.15 * full) + rimLit * 1.2 * beam) * rimLine;
 
   // Twelve beads on every rim, one per note. A sounding note of the tune
   // swells and lights its bead. Beads too small to draw fade out.
   let dAng = (fract(pc) - 0.5) * TAU / 12.0;
   let bd = length(vec2f(r * sin(dAng), r * cos(dAng) - rimR));
   let br = rimR * (0.009 + 0.040 * min(sing, 1.3));
-  let bcol = pal(fmod(pci * 7.0, 12.0) / 12.0);
-  let lit = mix(bcol, voiceCol(TUNE), live);
+  let rimOf = fmod(zm + select(0.0, 1.0, inner), DIALS);
+  let bcol = palOf(fmod(pci * 7.0, 12.0) / 12.0, nth(pci + 12.0 * rimOf));
+  let lit = mix(bcol, noted, live);
   let bz = clamp(1.0 - bd * bd / (br * br), 0.0, 1.0);
   let bvis = sstep(0.4 * px, 1.6 * px, br);
   col = mix(col, (bcol * 0.10 + lit * 2.6 * sing) * (0.3 + 0.7 * bz * sqrt(bz)), clamp((br - bd) / px + 0.5, 0.0, 1.0) * bvis);
@@ -297,19 +313,18 @@ fn scene(uv: vec2f) -> vec3f {
 
   // SNARE: a crack straight across one diameter, a different one each time,
   // lighting the lines it crosses.
-  var crack = 0.0;
-  var cut = 0.0;
+  var crack = vec3f(0.0);
   for (var k = 0; k < 4; k++) {
     let e = snareEnv(k);
     let th = (floor(hash21(vec2f(uSnareN - f32(k), 2.7)) * 12.0) + 0.5) * PI / 12.0;
     let dn = abs(dot(p, vec2f(-sin(th), cos(th))));
-    crack += e * (4.5 * stroke(dn, 0.0035, px) + 0.4 * exp(-dn / 0.025));
-    cut += e * exp(-dn / 0.09);
+    let lit = e * (4.5 * stroke(dn, 0.0035, px) + 0.4 * exp(-dn / 0.025) + 3.0 * exp(-dn / 0.09) * lines);
+    if (lit > 1e-5) { crack += snareCol(k) * lit; }
   }
-  col += voiceCol(SNARE) * (crack + 3.0 * cut * lines);
+  col += crack;
 
   // The light at the far end of the tunnel, which the kick fires.
-  col += pal(uHarmony) * 0.2 * exp(-r / 0.02) + voiceCol(KICK) * push * 1.2 * exp(-r / 0.035);
+  col += pal(uHarmony) * 0.2 * exp(-r / 0.02) + kickLit() * 1.2 * exp(-r / 0.035);
 
   col *= sstep(2.6, 1.0, length(ps));
 

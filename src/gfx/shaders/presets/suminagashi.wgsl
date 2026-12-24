@@ -10,7 +10,7 @@
 //
 //   voice  what it does                            where               ink
 //   -----  --------------------------------------  ------------------  ---------------
-//   KICK   a fat drop of ink. It blooms at the     the middle of the   voiceCol(KICK)
+//   KICK   a fat drop of ink. It blooms at the     the middle of the   KICK
 //          pace of kickEnv (a heavy push, a slow   bath and just
 //          release) and shoves all that is on the  below it; the
 //          bath outward, area for area. Its size   biggest thing on
@@ -18,16 +18,16 @@
 //          nest into a bullseye, then the marbler
 //          moves on. A kick after a long gap (the
 //          drop) lands much bigger, and slower.
-//   SNARE  the stylus: one straight hair of ink,   one long steep      voiceCol(SNARE)
+//   SNARE  the stylus: one straight hair of ink,   one long steep      SNARE
 //          blazing for an instant, and a tug       slash through the
 //          along it at the pace of snareEnv (a     middle of the bath
 //          crack) that feathers the ink it cuts.
-//   HATS   a flick of the brush: a short streak    along the top       voiceCol(HATS)
+//   HATS   a flick of the brush: a short streak    along the top       HATS
 //          of pin-point droplets, each a hot ring  edge; the finest
 //          round a clear eye, landed whole in one  thing on the bath
 //          frame (a tick). Harder hat, fatter
 //          droplets.
-//   BASS   the tide: a body of ink comes up over   the bottom rim, in  voiceCol(BASS)
+//   BASS   the tide: a body of ink comes up over   the bottom rim, in  BASS
 //          the bottom rim and lifts the lower      a low dome; the
 //          bath with it, as high as the bass line  lowest mass
 //          is strong (uBassLine), and sinks back
@@ -36,7 +36,7 @@
 //          while it stands. The bass also
 //          quickens the current low down, which
 //          pulls wisps off the tide.
-//   TUNE   the pipette: a thread trailed across    the middle, at the  voiceCol(TUNE)
+//   TUNE   the pipette: a thread trailed across    the middle, at the  TUNE
 //          the bath. Its weight is how much tune   height of the
 //          there is (uTune; none, and it lifts     pitch (uPitch),
 //          clear), and every note swells and       to which it glides
@@ -363,11 +363,11 @@ fn scene(uv: vec2f) -> vec3f {
       let line = clamp(0.5 - (abs(fract(t) - 0.32) - 0.27) / (wx * rings / 0.82), 0.0, 1.0);
       let live = step(t, rings);
       // The kick's ink; the marbler's own drops are in the palette's.
-      var tone = voiceCol(KICK);
+      var tone = kickCol(k);
       var rim = tone;
       if (k == 4) {
-        tone = pal(hue + 0.04 * j + 0.175 * i / rings);
-        rim = pal(hue + 0.04 * j + 0.12);
+        tone = palOf(hue + 0.04 * j + 0.175 * i / rings, nth(n));
+        rim = palOf(hue + 0.04 * j + 0.12, nth(n));
       }
       // The chord shows in the banding: the rings stand for the twelve
       // pitch classes in order and each is as bright as its notes are loud.
@@ -417,9 +417,9 @@ fn scene(uv: vec2f) -> vec3f {
     let c0 = vec2f((h.x - 0.5) * ar * 1.7, 0.58 + 0.34 * h.y);
     let th = (hash21(vec2f(n, 5.0)) - 0.5) * 0.9;
     let dir = vec2f(cos(th), sin(th));
-    var tone = voiceCol(HATS) * 2.4;
+    var tone = hatCol(k) * 2.4;
     if (k == 4) {
-      tone = pal(hue + 0.5 + 0.1 * h.x) * 1.7;
+      tone = palOf(hue + 0.5 + 0.1 * h.x, h.y) * 1.7;
     }
     for (var i = 0; i < 6; i++) {
       let hi = hash22(vec2f(n, f32(i) + 0.5));
@@ -477,9 +477,9 @@ fn scene(uv: vec2f) -> vec3f {
     if (land) {
       let wid = (0.003 + 0.006 * size) * (1.0 - along * along / 0.81);
       let m = clamp((wid - across) / px + 0.5, 0.0, 1.0) * clamp(2.0 * wid / px, 0.0, 1.0);
-      var tone = voiceCol(SNARE) * 3.0;
+      var tone = snareCol(k) * 3.0;
       if (k == 4) {
-        tone = pal(hue + 0.3) * 1.8;
+        tone = palOf(hue + 0.3, nth(n)) * 1.8;
       }
       fresh += keep * m * tone * hot;
       keep *= 1.0 - m;
@@ -532,7 +532,7 @@ fn scene(uv: vec2f) -> vec3f {
     let wid = (0.003 + 0.0065 * uTune + 0.006 * pluck) * down + 0.5 * px;
     let m = clamp((wid - dist) / px + 0.5, 0.0, 1.0) * sstep(0.0, 0.3, down);
     if (m > 0.0) {
-      let tone = mix(voiceCol(TUNE), pal(hue + 0.3), uIdle);
+      let tone = mix(noteCol(0), pal(hue + 0.3), uIdle);
       fresh += keep * m * tone * (0.9 + 1.6 * pluck);
       keep *= 1.0 - m;
     }
@@ -551,7 +551,7 @@ fn scene(uv: vec2f) -> vec3f {
     // Each band is brightest at its leading edge and falls away behind it.
     let f = fract(t);
     let shade = mix(0.5, 1.15 * hot, sstep(1.0 - 2.0 * wt, 1.0, f) + 1.0 - sstep(0.0, 0.7, f));
-    let pool = voiceCol(BASS) * (0.6 + 0.5 * bassLine) * shade * sstep(0.0, 0.05, bassLine);
+    let pool = bassCol() * (0.6 + 0.5 * bassLine) * shade * sstep(0.0, 0.05, bassLine);
     old = mix(pool, old, clamp(e.y, 0.0, 1.0));
   }
   // Nothing comes in over the other three rims, except that the tide runs

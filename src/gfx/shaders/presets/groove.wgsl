@@ -30,7 +30,8 @@
 // The driver (src/gfx/groove.rs) keeps the record: sixteen bars, sixteen
 // slots to a beat. uDrive[0]: x is the beat now, counted round the record's
 // 64 beats; y is the beat the bar begins on (eased: when the grid changes its
-// mind, the picture turns to the new first beat). In the table, slot i (of
+// mind, the picture turns to the new first beat). uDrive[1] is the slots the
+// last four snares fell in, the newest first. In the table, slot i (of
 // 1024, by beats) has three texels: at i how hard the kick, snare, hat and
 // note in it were (0 for none); at 1024 + i where in the slot each fell
 // (0..1); and at 2048 + i the bass line, the tune's pitch, the tune and the
@@ -51,6 +52,13 @@ struct Slot {
   hits: vec4f,
   when: vec4f,
   sound: vec4f,
+}
+
+// The shade a mark in slot n is drawn in, whichever turn of the record it is
+// counted on: far from those of the marks an eighth, a beat, two or a bar
+// away.
+fn shadeAt(n: f32) -> f32 {
+  return n * 349.0 / SLOTS;
 }
 
 fn slotAt(n: f32) -> Slot {
@@ -149,11 +157,12 @@ fn scene(uv: vec2f) -> vec3f {
     let bass = sstep(0.1, 0.9, sound.x);
     let bassEdge = abs(across) - 0.27 * bass;
     let inside = 1.0 - sstep(-pxw, pxw, bassEdge);
-    col += voiceCol(BASS) * bass * (0.07 * inside + 0.45 * ink(abs(bassEdge) * width, 0.6 * px, px)) * fade;
-    // TUNE: a thread across the groove at the pitch.
+    // (Its shade goes round once in eight bars.)
+    col += shadeOf(BASS, here / 32.0) * bass * (0.07 * inside + 0.45 * ink(abs(bassEdge) * width, 0.6 * px, px)) * fade;
+    // TUNE: a thread across the groove at the pitch, and shaded by it.
     let tune = sstep(0.04, 0.5, sound.z);
     let height = mix(0.34, -0.34, sound.y);
-    col += voiceCol(TUNE) * 1.1 * tune * ink(abs(across - height) * width, 0.035 * width, px) * fade;
+    col += shadeOf(TUNE, 2.0 * sound.y) * 1.1 * tune * ink(abs(across - height) * width, 0.035 * width, px) * fade;
   }
 
   // The marks, in their slots.
@@ -179,6 +188,7 @@ fn scene(uv: vec2f) -> vec3f {
     let dx = vec4f(along) - (f32(j) + s.when) * slotLen;
     let life = fade * mix(0.35, 1.0, sstep(0.1, 0.6, s.sound.w)) * select(1.0, 0.0, ghost > 0.5);
     let shade = select(life, 0.22 * sstep(-1.0, -0.6, ago) * mix(0.4, 1.0, sure), ghost > 0.5);
+    let own = shadeAt(n);
 
     // KICK: a round mark on the middle of the groove, swelling as it lands.
     if (s.hits.x > 0.0) {
@@ -187,7 +197,7 @@ fn scene(uv: vec2f) -> vec3f {
       let rad = (0.17 + 0.15 * sqrt(s.hits.x)) * (1.0 + 0.6 * env);
       let d = length(vec2f(dx.x, across)) - rad;
       let mark = select(1.0 - sstep(-pxw, pxw, d), ink(abs(d), 0.03, pxw), ghost > 0.5);
-      col += voiceCol(KICK) * mark * shade * select(markLife(a, s.hits.x, env), 1.0, ghost > 0.5);
+      col += shadeOf(KICK, own) * mark * shade * select(markLife(a, s.hits.x, env), 1.0, ghost > 0.5);
     }
     // SNARE: a stroke across the groove.
     if (s.hits.y > 0.0) {
@@ -195,7 +205,7 @@ fn scene(uv: vec2f) -> vec3f {
       let env = hitEnv(a, s.hits.y, 0.012, 0.055);
       let d = max(abs(dx.y) - 0.035 - 0.05 * env, abs(across) - 0.42);
       let mark = select(1.0 - sstep(-pxw, pxw, d), ink(abs(d), 0.025, pxw), ghost > 0.5);
-      col += voiceCol(SNARE) * mark * shade * select(markLife(a, s.hits.y, env), 1.0, ghost > 0.5);
+      col += shadeOf(SNARE, own) * mark * shade * select(markLife(a, s.hits.y, env), 1.0, ghost > 0.5);
     }
     // HATS: a fine point on the groove's outer edge.
     if (s.hits.z > 0.0) {
@@ -203,7 +213,7 @@ fn scene(uv: vec2f) -> vec3f {
       let env = hitEnv(a, s.hits.z, 0.008, 0.03);
       let d = length(vec2f(dx.z, across + 0.38)) - 0.075 * (1.0 + env);
       let mark = 1.0 - sstep(-pxw, pxw, d);
-      col += voiceCol(HATS) * 1.6 * mark * shade * select(markLife(a, s.hits.z, 2.0 * env), 0.7, ghost > 0.5);
+      col += shadeOf(HATS, own) * 1.6 * mark * shade * select(markLife(a, s.hits.z, 2.0 * env), 0.7, ghost > 0.5);
     }
     // TUNE: where a note began, a diamond on its thread.
     if (s.hits.w > 0.0) {
@@ -213,21 +223,24 @@ fn scene(uv: vec2f) -> vec3f {
       let q = vec2f(dx.w, across - height);
       let d = (abs(q.x) + abs(q.y)) - 0.09 * (1.0 + 0.5 * env);
       let mark = select(1.0 - sstep(-pxw, pxw, d), ink(abs(d), 0.02, pxw), ghost > 0.5);
-      col += voiceCol(TUNE) * mark * shade * select(markLife(a, s.hits.w, env), 1.0, ghost > 0.5);
+      col += shadeOf(TUNE, own) * mark * shade * select(markLife(a, s.hits.w, env), 1.0, ghost > 0.5);
     }
   }
 
-  // SNARE, while it is new: a crack along the radius, right across.
+  // SNARE, while it is new: a crack along the radius, right across, in the
+  // shade of the mark it leaves.
   for (var k2 = 0; k2 < 4; k2++) {
     let en = snareEnv(k2);
     if (en < 0.003) {
       continue;
     }
-    let at = fract(nowBar - (uSnareAges[k2] + TOLD) / (4.0 * beatLen));
+    let beats = (uSnareAges[k2] + TOLD) / beatLen;
+    let at = fract(nowBar - beats / 4.0);
     let dir = vec2f(sin(at * TAU), cos(at * TAU));
     let off = abs(p.x * dir.y - p.y * dir.x);
     let along2 = dot(p, dir);
-    col += voiceCol(SNARE) * en * 1.4 * ink(off, 0.0025 + 0.003 * en, px) * sstep(0.0, 0.2, along2)
+    let own = shadeOf(SNARE, shadeAt(uDrive[1][k2]));
+    col += own * en * 1.4 * ink(off, 0.0025 + 0.003 * en, px) * sstep(0.0, 0.2, along2)
       * sstep(NOW_R * 1.25, NOW_R * 0.9, along2);
   }
 
@@ -241,7 +254,7 @@ fn scene(uv: vec2f) -> vec3f {
   col += paperInk(0.4) * ink(handOff, 0.7 * px, px) * handReach * 1.3;
   // The live end of the groove, under the hand.
   let tip = length(p - hand * NOW_R);
-  col += mix(paperInk(0.4), voiceCol(BASS) * 0.6, sstep(0.05, 0.5, uBassLine)) * exp(-tip * tip / (0.0004 + 0.002 * uBassLine));
+  col += mix(paperInk(0.4), shadeOf(BASS, now / 32.0) * 0.6, sstep(0.05, 0.5, uBassLine)) * exp(-tip * tip / (0.0004 + 0.002 * uBassLine));
 
   // ---- The tempo -----------------------------------------------------------
   let corner = vec2f(uRes.x / uRes.y - 0.08, -0.92);

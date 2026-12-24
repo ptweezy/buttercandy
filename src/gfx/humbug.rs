@@ -213,8 +213,10 @@ const FALL: f64 = 0.085;
 const FALL_LOUD: f64 = 0.03;
 /// The picture rocks slowly from side to side, this far (radians).
 const SWAY: f64 = 0.14;
-/// The shader numbers its stripes from this many wraps round.
-const WRAP_COUNT: u32 = 1024;
+/// The shader numbers its stripes from this many wraps round: as many as
+/// there are numbers to its `nth`, so that no stripe changes color when the
+/// count begins again.
+const WRAP_COUNT: u32 = 4096;
 
 /// The log of the wrap ratio L.
 fn ln_ratio() -> f64 {

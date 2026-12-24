@@ -63,10 +63,10 @@
 //
 // Scenery, in pal() colors and dimmer than anything a voice lights:
 //
-// - The terraces, alternately light and dark, a step round the palette each,
-//   lit from the upper left; the glaze, whose color is how long its pixels
-//   took to leave, so that the fall passes through the palette; the dark
-//   body.
+// - The terraces, alternately light and dark, a step round the palette each
+//   and each a shade of its own, lit from the upper left; the glaze, whose
+//   color is how long its pixels took to leave, so that the fall passes
+//   through the palette; the dark body.
 // - Fullness (uEnergy): how deeply the terraces are carved. A breakdown is
 //   nearly flat; a full mix is cut deep and glossy.
 // - Harmony (uHarmony): turns the palette.
@@ -374,7 +374,7 @@ fn tread(idx: f32, b: f32, away: vec2f, carve: f32) -> Tread {
   // The foot of each riser sits in shadow.
   let foot = exp(-pow((b - 0.34) / 0.07, 2.0));
   let tone = mix(0.16, 0.34, fmod(idx, 2.0));
-  let col = pal(idx * 0.137 + uHarmony + 0.3) * tone * (0.25 + 1.0 * lambert) * (1.0 - 0.55 * foot);
+  let col = palOf(idx * 0.137 + uHarmony + 0.3, nth(idx)) * tone * (0.25 + 1.0 * lambert) * (1.0 - 0.55 * foot);
   return Tread(col, lambert, gloss);
 }
 
@@ -390,8 +390,8 @@ fn paint(g: vec4f, away: vec2f, ls: f32, ps: vec2f, px: f32) -> vec3f {
   if (g.w > 0.25) {
     // The body of the set: dark, with the bass glowing at its edge.
     let edge = clamp(2.0 * g.w - 1.0, 0.0, 1.0);
-    return pal(uHarmony + 0.6) * 0.008 + voiceCol(BASS) * bass * fracHeft() * (0.03 + 0.2 * edge * edge)
-      + voiceCol(KICK) * ring * 0.08;
+    return pal(uHarmony + 0.6) * 0.008 + bassCol() * bass * fracHeft() * (0.03 + 0.2 * edge * edge)
+      + ring.rgb * 0.08;
   }
 
   let lam = g.x;
@@ -420,7 +420,7 @@ fn paint(g: vec4f, away: vec2f, ls: f32, ps: vec2f, px: f32) -> vec3f {
   // Its color is how long the pixel took to leave, which climbs slowly all
   // the way down, so the fall passes through the palette.
   let thick = sstep(-3.0, 0.7, lam - log(px));
-  col = mix(pal(uHarmony + 0.75 + 0.1 * thick + g.z) * (0.07 + 0.34 * thick), col, fine);
+  col = mix(palOf(uHarmony + 0.75 + 0.1 * thick + g.z, 1.618 * g.z) * (0.07 + 0.34 * thick), col, fine);
   col += vec3f(1.0) * gloss * 0.22 * fine * mix(0.5, 1.0, full);
   // The filaments themselves, lit from within.
   let wire = exp(-de / 1.2);
@@ -437,44 +437,44 @@ fn paint(g: vec4f, away: vec2f, ls: f32, ps: vec2f, px: f32) -> vec3f {
 
   // BASS: the glow that hugs the body, wider the more bass is held.
   let hug = exp(-d / (0.02 * (0.6 + fracHeft()))) * bass;
-  col = col * (1.0 - 0.45 * hug) + voiceCol(BASS) * hug * (0.10 + 0.8 * glow);
+  col = col * (1.0 - 0.45 * hug) + bassCol() * hug * (0.10 + 0.8 * glow);
 
   // TUNE: the terraces at one distance from the set.
   let sing = tuneBand(depth, 0.073);
-  col = col * (1.0 - 0.7 * min(sing, 1.0)) + voiceCol(TUNE) * sing * (0.2 + 1.8 * glow);
+  col = col * (1.0 - 0.7 * min(sing.w, 1.0)) + sing.rgb * (0.2 + 1.8 * glow);
 
   // KICK: the ring lights the relief it passes.
-  col = col * (1.0 - 0.5 * ring) + voiceCol(KICK) * ring * (0.1 + 1.7 * glow);
+  col = col * (1.0 - 0.5 * ring.w) + ring.rgb * (0.1 + 1.7 * glow);
 
   // SNARE: the sweet cracks. The cracks are the set's rays, drawn where this
   // pixel lies on one: its place between the rays changes by about
   // 1.6 / (its distance from the set) a pixel, a little more on the inner
   // side of each step of the escape time than the outer, so a crack tapers.
   let swath = snareSwath(ps, 0.3);
-  if (swath > 0.002) {
+  if (swath.w > 0.002) {
     let off = g.y * 0.63 * de;
     let crack = clamp(1.3 - off, 0.0, 1.0) + 0.3 * exp(-off / 3.5);
     // In the middle layers: not out where the layers are a screen wide, and
     // not close in, where the rays (0.63 of the distance to the set apart)
     // crowd into a fringe. Nothing but the cracks is lit.
     let middle = sstep(0.02, 0.16, depth) * sstep(9.0, 30.0, de);
-    col += voiceCol(SNARE) * swath * middle * crack * 3.4;
+    col += swath.rgb * middle * crack * 3.4;
   }
 
   // HATS: the filaments glint at a scatter of points round the edge.
   let gp = ps * 7.0;
   let cell = floor(gp);
-  var glint = 0.0;
+  var glint = vec3f(0.0);
   for (var k = 0; k < 4; k++) {
     let en = hatEnv(k);
     if (en < 0.003) { continue; }
     let h = hash22(cell + 3.7 * (uHatN - f32(k)));
     if (h.x > 0.7) {
       let o = fract(gp) - 0.25 - 0.5 * vec2f(h.y, fract(h.x * 57.0));
-      glint += en * exp(-dot(o, o) * 40.0);
+      glint += hatCol(k) * (en * exp(-dot(o, o) * 40.0));
     }
   }
-  col += voiceCol(HATS) * glint * exp(-de / 2.5) * sstep(0.3, 0.8, r) * 5.0;
+  col += glint * exp(-de / 2.5) * sstep(0.3, 0.8, r) * 5.0;
 
   return col;
 }

@@ -59,7 +59,7 @@
 //   much sugar it crossed, bent again coming out) and a little of what it
 //   mirrors, so the facets turned toward the far end of the fall blaze and
 //   the rest stay dim. A crystal's color is its place in the order of
-//   sizes, which the fall does not change.
+//   sizes and a shade of its own, neither of which the fall changes.
 // - Fullness (uEnergy): how far the eye reaches through the mist. A
 //   breakdown closes in to the nearest crystals; a full mix shows the swarm.
 // - Harmony (uHarmony): turns the palette.
@@ -347,7 +347,7 @@ fn scene(uv: vec2f) -> vec3f {
   let full = mix(sstep(0.35, 0.9, uEnergy), 0.6, uIdle);
   let thick = mix(0.26, 0.13, full);
   // The light at the far end, which the kick flares.
-  gEnd = pal(uHarmony + 0.1) * (0.75 + 0.35 * full) + voiceCol(KICK) * kickSum() * 1.6;
+  gEnd = pal(uHarmony + 0.1) * (0.75 + 0.35 * full) + kickLit() * 1.6;
 
   // The march. A step goes OVER times as far as the room found allows,
   // which is safe while the room found where it lands reaches back to the
@@ -398,6 +398,7 @@ fn scene(uv: vec2f) -> vec3f {
   if (hit) {
     // A number that stays with the crystal as it falls past: whole.
     let order = round(c.lvl + fall);
+    let name = vec2f(c.id * 3.7, order * 11.3);
     let size = length(HB) * c.g;
 
     // The facet under the eye. Its edges are bevelled a little, so that
@@ -441,7 +442,7 @@ fn scene(uv: vec2f) -> vec3f {
     let rs = 0.6 * size / c.k / t * 1.35;
     let depth = clamp(log(0.5 / max(rs, 1e-5)) * 0.27, 0.0, 1.0);
 
-    let base = pal(order * 0.21 + 0.09 * fract(c.id * 0.618) + uHarmony);
+    let base = palOf(order * 0.21 + 0.09 * fract(c.id * 0.618) + uHarmony, hash21(name));
     let tint = mix(vec3f(1.0), base, 0.8);
     let facing = max(dot(n, -rd), 0.0);
     let fres = 0.04 + 0.96 * pow(1.0 - facing, 5.0);
@@ -476,29 +477,28 @@ fn scene(uv: vec2f) -> vec3f {
     let low = sstep(0.75, -0.35, ps.y);
     let fill = sstep(1.5 - 1.3 * weight, 1.9 - 1.3 * weight, thick_in + 0.5 * facing) * sstep(0.0, 0.12, bassOn());
     let body = fill * sstep(0.42, 0.16, depth) * low;
-    surf = mix(surf, surf * 0.55 + voiceCol(BASS) * (0.10 + 0.75 * glow), 0.8 * body);
+    surf = mix(surf, surf * 0.55 + bassCol() * (0.10 + 0.75 * glow), 0.8 * body);
 
     // KICK: a ring of light out from the center, through the big crystals.
-    surf += voiceCol(KICK) * kickRing(length(ps)) * sstep(0.6, 0.3, depth) * (0.12 + 2.2 * glow);
+    surf += kickRing(length(ps)).rgb * sstep(0.6, 0.3, depth) * (0.12 + 2.2 * glow);
 
     // TUNE: the crystals of one size light up inside.
-    surf += voiceCol(TUNE) * tuneBand(depth, 0.075) * (0.10 + 1.7 * glow);
+    surf += tuneBand(depth, 0.075).rgb * (0.10 + 1.7 * glow);
 
     // HATS: a scatter of the smallest crystals glints.
-    let name = vec2f(c.id * 3.7, order * 11.3);
     let small = sstep(0.7, 0.88, depth) * sstep(0.3, 0.8, length(ps));
-    surf += voiceCol(HATS) * hatPick(name, 0.28) * small * (0.3 + 2.0 * edge + 2.5 * fres + 1.5 * diff);
+    surf += hatPick(name, 0.28).rgb * small * (0.3 + 2.0 * edge + 2.5 * fres + 1.5 * diff);
 
     // SNARE: the edges crack with light. An edge is where two facets of a
     // crystal meet, where another crystal grows out of it, or where the
     // mirror that twinned it runs.
     let swath = snareSwath(ps, 0.3);
-    if (swath > 0.002) {
+    if (swath.w > 0.002) {
       let wide = max(0.05 * size / c.k, 2.0 * t * px);
       let joint = sstep(wide, 0.0, c.d2 - c.d);
       let twin = sstep(wide, 0.0, c.seam);
       let mid = sstep(0.08, 0.3, depth) * sstep(0.98, 0.75, depth);
-      surf += voiceCol(SNARE) * swath * max(edge, max(joint, twin)) * mid * 3.0;
+      surf += swath.rgb * max(edge, max(joint, twin)) * mid * 3.0;
     }
 
     col = mix(mist, surf, exp(-t * thick) * sstep(FAR, 0.65 * FAR, t));

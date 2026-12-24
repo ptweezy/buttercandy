@@ -15,7 +15,9 @@ use super::driver::{self, DATA_H, DATA_W, Driver, PARAMS};
 use super::presets::{self, MAX_LAYERS, PRESETS, Preset};
 use crate::audio::analysis::{Analysis, BINS, HIST_H, HIST_W, ROWS};
 use crate::audio::sense::Sense;
-use crate::palette::{PALETTE_ROWS, PALETTE_TEXELS, Palette};
+use crate::colors::Colors;
+use crate::family;
+use crate::palette::{PALETTE_TEXELS, Palette};
 
 const SCENE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 pub const FRAME_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -191,6 +193,8 @@ struct Slot {
 pub struct Renderer {
     /// Bloom amount, 0..2.
     pub glow: f32,
+    /// What the presets read their colors from.
+    pub colors: Colors,
     render_scale: f32,
     out_size: (u32, u32),
     scene_size: (u32, u32),
@@ -581,7 +585,7 @@ impl Renderer {
             device,
             "palette",
             PALETTE_TEXELS as u32,
-            PALETTE_ROWS as u32,
+            family::ROWS as u32,
             wgpu::TextureFormat::Rgba8UnormSrgb,
         );
 
@@ -768,6 +772,7 @@ impl Renderer {
 
         let r = Self {
             glow: 0.7,
+            colors: Colors::new(palette),
             render_scale: 1.0,
             out_size: (width.max(1), height.max(1)),
             scene_size,
@@ -803,7 +808,6 @@ impl Renderer {
             current: 0,
             transition: None,
         };
-        r.set_palette(gpu, palette);
         log::info!(
             "renderer ready in {:.0} ms ({} presets)",
             started.elapsed().as_secs_f32() * 1000.0,
@@ -1013,10 +1017,6 @@ impl Renderer {
         self.scene_size = scene_size;
     }
 
-    pub fn set_palette(&self, gpu: &Gpu, palette: &Palette) {
-        write_texture(&gpu.queue, &self.pal_tex, 4, &palette.texels());
-    }
-
     /// The preset on screen, or the one being faded in.
     pub fn preset(&self) -> usize {
         let slot = if self.transition.is_some() {
@@ -1042,8 +1042,10 @@ impl Renderer {
         Ok(())
     }
 
-    /// Let every driver take its own path from here on (see `Driver::shuffle`).
-    pub fn shuffle_drivers(&mut self, seed: u64) {
+    /// Let every driver take its own path from here on (see
+    /// `Driver::shuffle`), and the colors theirs.
+    pub fn shuffle(&mut self, seed: u64) {
+        self.colors.shuffle(seed);
         for (i, driver) in self.drivers.iter_mut().enumerate() {
             if let Some(driver) = driver {
                 driver.shuffle(seed.wrapping_add(i as u64));
@@ -1051,12 +1053,14 @@ impl Renderer {
         }
     }
 
-    /// Let the drivers hear `dt` seconds of the music in `analysis` without
-    /// anything being drawn: the drivers of the presets on screen, and
-    /// every driver that listens, as `render` would. For frames that are not
-    /// drawn (the headless renderer's `--warm`, before its capture).
+    /// Let the colors and the drivers hear `dt` seconds of the music in
+    /// `analysis` without anything being drawn: the drivers of the presets on
+    /// screen, and every driver that listens, as `render` would. For frames
+    /// that are not drawn (the headless renderer's `--warm`, before its
+    /// capture).
     pub fn hear(&mut self, analysis: &Analysis, dt: f32) {
         let dt = dt.clamp(0.0005, 0.05);
+        self.colors.step(&analysis.form, dt);
         let drawn = [self.slots[self.current].preset, self.slots[1 - self.current].preset];
         let both = self.transition.is_some();
         let shown = |preset| preset == drawn[0] || (both && preset == drawn[1]);
@@ -1323,6 +1327,10 @@ impl Renderer {
         if analysis.hist_dirty {
             write_texture(&gpu.queue, &self.hist_tex, 1, &analysis.hist);
             analysis.hist_dirty = false;
+        }
+        self.colors.step(&analysis.form, dt);
+        if let Some(texels) = self.colors.fresh() {
+            write_texture(&gpu.queue, &self.pal_tex, 4, texels);
         }
         let mut globals = Globals::of(analysis, &analysis.sense, self.scene_size, time, dt);
 

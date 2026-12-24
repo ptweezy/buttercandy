@@ -20,28 +20,28 @@
 //
 //   voice  what it does                          where                 color
 //   -----  ------------------------------------  --------------------  ---------------
-//   KICK   A pulse of light rises from the foot  The trunk and the     voiceCol(KICK)
+//   KICK   A pulse of light rises from the foot  The trunk and the     KICK
 //          of the trunk and divides at every     great boughs, from
 //          fork, spent before it reaches the     below: the biggest
 //          twigs; the crown opens a little as    thing there is. And
 //          it passes and the ground swells       along the ground,
 //          outward from the trunk. A heavy       outward from the
 //          push, then a slow release.            foot.
-//   SNARE  One bough cracks: it and the limb it  One limb of the       voiceCol(SNARE)
+//   SNARE  One bough cracks: it and the limb it  One limb of the       SNARE
 //          carries flash white-hot to the        crown, a different
 //          twigs, like a fork of lightning, and  one each time; a
 //          are gone. A hard hit takes a bigger   quarter or an eighth
 //          limb.                                 of it.
-//   HATS   Blossoms twinkle, a different         The twig tips: the    voiceCol(HATS)
+//   HATS   Blossoms twinkle, a different         The twig tips: the    HATS
 //          handful each time. A tick.            finest detail, at
 //                                                the top and the edge.
-//   BASS   Light runs out along the roots as     Under the ground:     voiceCol(BASS)
+//   BASS   Light runs out along the roots as     Under the ground:     BASS
 //          the bass line swells, further the     the lowest thing in
 //          more of it there is, and the roots    the picture.
 //          thicken; it drains back as the line
 //          falls. Which roots are brightest is
 //          the note being played.
-//   TUNE   A sugarplum hangs under every bough   The middle of the     voiceCol(TUNE)
+//   TUNE   A sugarplum hangs under every bough   The middle of the     TUNE
 //          of the middle crown, and the ones on  crown. The lit band
 //          the limbs of the notes now sounding   glides up and down
 //          glow from inside, with those limbs.   it with uPitch. And
@@ -135,11 +135,10 @@ var<private> gPace: f32; // uReact, as a speed
 var<private> gAz: f32; // which way the tree is turned
 var<private> gOsc: array<f32, 8>; // the wind: eight slow oscillators
 var<private> gHeave: f32;
-var<private> gColKick: vec3f;
-var<private> gColSnare: vec3f;
-var<private> gColHats: vec3f;
+// The colors of the bass line, and of the tune's fruit when nothing is
+// playing.
 var<private> gColBass: vec3f;
-var<private> gColTune: vec3f;
+var<private> gColRest: vec3f;
 // The last four kicks: how far up the tree each pulse is (0 the foot, 1 the
 // twigs) and how bright.
 var<private> gKickAt: vec4f;
@@ -194,6 +193,10 @@ fn last4(k: i32, newest: f32) -> f32 {
 fn noteAt(xs: f32) -> f32 {
   return chromaAt(fract(xs - 0.1243) + 0.5 / 12.0);
 }
+// And its shade of the tune's color: that note's, in every octave.
+fn tuneAt(xs: f32) -> vec3f {
+  return mix(shadeOf(TUNE, xs - 0.1243), gColRest, uIdle);
+}
 
 // The spectrum at place xs of octave n, over the last quarter second: slow
 // enough that no single hit makes the sap jump.
@@ -226,13 +229,13 @@ fn blossom(q: vec2f, h: u32, xs: f32, n: f32, z: f32) -> vec3f {
   // spectrum, each with a slow shimmer of its own.
   let air = spec(min((n + xs) / OCTAVES, 1.0));
   let shimmer = 0.75 + 0.25 * sin(uTime * (0.3 + 0.5 * hb) * gPace + TAU * bits(h, 10u));
-  var c = pal(gHue + xs + 0.08 * hb) * (0.06 + 0.36 * gBloom) * shimmer * (0.6 + 2.0 * air) * (0.35 + 0.65 * near) * (1.5 - hb);
+  var c = palOf(gHue + xs + 0.08 * hb, bits(h, 10u)) * (0.06 + 0.36 * gBloom) * shimmer * (0.6 + 2.0 * air) * (0.35 + 0.65 * near) * (1.5 - hb);
   // HATS: one blossom in sixteen twinkles, a different sixteenth each time.
-  var tw = 0.0;
   for (var k = 0; k < 4; k++) {
-    tw += select(0.0, gHatAmp[k], ((h >> 20u) + gHatId[k]) % 16u == 0u);
+    if (((h >> 20u) + gHatId[k]) % 16u == 0u) {
+      c += hatCol(k) * gHatAmp[k] * 4.5 * (0.5 + 0.5 * near);
+    }
   }
-  c += gColHats * tw * 4.5 * (0.5 + 0.5 * near);
   return c * (g + 0.6 * g * g * g);
 }
 
@@ -381,15 +384,16 @@ fn walk(p: vec2f, roots: bool) -> Light {
           let sap = sapAt(n, xs);
           let rim = 1.0 - round;
           c = pal(gHue + 0.55) * (0.008 + 0.035 * rim * rim);
-          c += pal(gHue + xs) * (sap * sap * (0.30 + 0.07 * n) + 0.02 * n * gBloom) * strand * round;
+          c += palOf(gHue + xs, 3.0 * xs) * (sap * sap * (0.30 + 0.07 * n) + 0.02 * n * gBloom) * strand * round;
           // KICK: a pulse of light climbs from the foot, sharp in front and
           // trailing behind.
-          var kick = 0.0;
+          var kick = vec3f(0.0);
           for (var k = 0; k < 4; k++) {
             let dl = sN - gKickAt[k];
-            kick += select(exp(-dl * dl / 0.0025), exp(dl / 0.24), dl < 0.0) * gKickAmp[k];
+            let lit = select(exp(-dl * dl / 0.0025), exp(dl / 0.24), dl < 0.0) * gKickAmp[k];
+            if (lit > 1e-5) { kick += kickCol(k) * lit; }
           }
-          c += gColKick * kick * round * (0.4 + 0.6 * strand) * 2.6;
+          c += kick * round * (0.4 + 0.6 * strand) * 2.6;
           // With nothing playing, a slow pulse of the tree's own (scenery).
           let di = sN - gIdleAt;
           c += pal(gHue + 0.12) * select(exp(-di * di / 0.006), exp(di / 0.3), di < 0.0) * gIdleAmp * round * strand;
@@ -398,13 +402,24 @@ fn walk(p: vec2f, roots: bool) -> Light {
           let wl = exp(-(n - gPitchLv) * (n - gPitchLv) / 1.6);
           if (wl * gTune > 0.02) {
             let note = sstep(0.2, 0.75, noteAt(xs));
-            c += gColTune * note * wl * gTune * round * 1.5;
+            c += tuneAt(xs) * note * wl * gTune * round * 1.5;
           }
           // SNARE: the bough that cracked, hard and thin in a soft sheath,
-          // and the crack running out along everything it carries.
-          let cw = 0.3 * ww + px;
-          let core = exp(-dist * dist / (cw * cw));
-          out.add += gColSnare * (own * (core * 5.0 + exp(-dist / (1.2 * ww + px)) * 0.9) + crack * (core * 3.2 + 0.5 * cov)) * depth;
+          // and the crack running out along everything it carries, a fifth
+          // of it gone at every fork.
+          if (own + crack > 1e-5) {
+            let cw = 0.3 * ww + px;
+            let core = exp(-dist * dist / (cw * cw));
+            let here = core * 5.0 + exp(-dist / (1.2 * ww + px)) * 0.9;
+            for (var k = 0; k < 4; k++) {
+              // How many forks below the bough that snare cracked.
+              let up = n - gSnareLv[k];
+              if (gSnareAmp[k] > 1e-5 && up >= 0.0 && f32(ju >> u32(up)) == gSnareJ[k]) {
+                let lit = select(pow(0.8, up) * (core * 3.2 + 0.5 * cov), here, up == 0.0);
+                out.add += snareCol(k) * gSnareAmp[k] * lit * depth;
+              }
+            }
+          }
         }
         out.body = max(out.body, c * cov * depth);
         out.cover = max(out.cover, cov);
@@ -442,10 +457,10 @@ fn walk(p: vec2f, roots: bool) -> Light {
           // Scenery: dim glass in the color of its note, with a rim and a
           // glint.
           let gl = q / rp - vec2f(-0.35, 0.4);
-          var c = pal(gHue + xs) * (0.035 + 0.06 * (1.0 - shade) + 0.3 * exp(-dot(gl, gl) * 14.0)) * ball;
+          var c = palOf(gHue + xs, bits(hn, 0u)) * (0.035 + 0.06 * (1.0 - shade) + 0.3 * exp(-dot(gl, gl) * 14.0)) * ball;
           // Lit from inside, and glowing a little way round.
           let glow = note * wl * gTune;
-          c += gColTune * glow * (ball * (0.5 + 1.6 * shade) + 0.3 * exp(-r * r * 0.6)) * 2.4;
+          c += tuneAt(xs) * glow * (ball * (0.5 + 1.6 * shade) + 0.3 * exp(-r * r * 0.6)) * 2.4;
           out.add += c * depth;
           out.cover = max(out.cover, ball * 0.5);
         }
@@ -505,14 +520,15 @@ fn walk(p: vec2f, roots: bool) -> Light {
   return out;
 }
 
-// KICK: how strongly a kick's swell is passing along the ground at x. It
-// leaves the foot of the tree and slows as it goes.
-fn kickOnGround(x: f32) -> f32 {
-  var s = 0.0;
+// KICK: how strongly a kick's swell is passing along the ground at x (w), and
+// the light of it. It leaves the foot of the tree and slows as it goes.
+fn kickOnGround(x: f32) -> vec4f {
+  var s = vec4f(0.0);
   for (var k = 0; k < 4; k++) {
     let r = 1.7 * (1.0 - exp(-uKickAges[k] * 1.5 * gPace));
     let d = abs(x) - r;
-    s += gKickAmp[k] * exp(-d * d / 0.03) * sstep(0.0, 0.15, r);
+    let lit = gKickAmp[k] * exp(-d * d / 0.03) * sstep(0.0, 0.15, r);
+    if (lit > 1e-5) { s += vec4f(kickCol(k), 1.0) * lit; }
   }
   return s;
 }
@@ -591,14 +607,14 @@ fn eighth(i: i32) -> vec2f {
 
 // The constellation of the patch of sky that p is in, as far as its note has
 // drawn it. q is p on the chart. x: its lines. y: the glow it lends the stars
-// it has reached.
-fn figure(p: vec2f, q: vec2f) -> vec2f {
+// it has reached. z: which note.
+fn figure(p: vec2f, q: vec2f) -> vec3f {
   // Which patch: cells out from the tree's side, and cells up.
   let ax = abs(q.x);
   let out = floor(ax * STARS) - STARS;
   let high = floor((q.y - CHART_FLOOR) * STARS);
   if (ax < 1.0 || out > 5.0 || high < 0.0 || high > 8.0) {
-    return vec2f(0.0);
+    return vec3f(0.0);
   }
   let col = floor(out / 3.0);
   let row = floor(high / 3.0);
@@ -609,7 +625,7 @@ fn figure(p: vec2f, q: vec2f) -> vec2f {
   // through must not start a figure.)
   let amt = sstep(0.2, 0.55, chroma(i32(note))) * sstep(0.1, 0.35, uTune);
   if (amt <= 0.0) {
-    return vec2f(0.0);
+    return vec3f(0.0);
   }
   // The figure: from one star of its patch to a neighbor, holding its course
   // or turning, never to a star it has been to. The same every time.
@@ -672,7 +688,7 @@ fn figure(p: vec2f, q: vec2f) -> vec2f {
     }
     a = b;
   }
-  return vec2f(min(lines, 1.0), stars) * sqrt(amt);
+  return vec3f(vec2f(min(lines, 1.0), stars) * sqrt(amt), note);
 }
 
 // Everything behind the tree (scenery).
@@ -692,8 +708,8 @@ fn sky(p: vec2f, night: vec3f) -> vec3f {
   let hc = (p - vec2f(0.0, GROUND + 0.80)) * vec2f(0.72, 1.0);
   let halo = exp(-dot(hc, hc) / 0.42);
   let seen = sstep(0.12, 0.55, up) * (1.0 - 0.8 * halo);
-  let starlight = mix(vec3f(1.0), pal(gHue + 0.5), 0.35);
-  c += starlight * on * tw * exp(-dot(sd, sd) / (r * r)) * 0.4 * (0.3 + 0.7 * h.x) * seen;
+  // (White, with a tint of the palette: each star another.)
+  c += mix(vec3f(1.0), palOf(gHue + 0.5, h.y), 0.35) * on * tw * exp(-dot(sd, sd) / (r * r)) * 0.4 * (0.3 + 0.7 * h.x) * seen;
   let q = toChart(p);
   let cell = floor(q * STARS);
   let bd = p - brightStar(cell);
@@ -702,10 +718,13 @@ fn sky(p: vec2f, night: vec3f) -> vec3f {
   let btw = 0.8 + 0.2 * sin(uTime * (0.3 + 0.6 * hs.x) + TAU * hs.y);
   // (They show lower in the sky than the dust does.)
   let seenBright = sstep(0.04, 0.22, up) * (1.0 - 0.8 * halo);
-  c += starlight * exp(-dot(bd, bd) / (br * br)) * 0.55 * btw * seenBright;
+  c += mix(vec3f(1.0), palOf(gHue + 0.5, hs.y), 0.35) * exp(-dot(bd, bd) / (br * br)) * 0.55 * btw * seenBright;
   // TUNE: the constellations of the notes now sounding.
   let fig = figure(p, q);
-  c += gColTune * (fig.x * 0.9 + fig.y * 1.5) * (0.7 + 0.8 * noteSum()) * seenBright;
+  if (fig.x + fig.y > 0.0) {
+    let lit = mix(shadeOf(TUNE, fig.z / 12.0), gColRest, uIdle);
+    c += lit * (fig.x * 0.9 + fig.y * 1.5) * (0.7 + 0.8 * noteSum()) * seenBright;
+  }
   // The light of the tree in the air behind it: more in a fuller mix.
   let air = mix(pal(gHue + 0.3), night, 0.3);
   c += air * halo * (0.04 + 0.07 * uEnergy);
@@ -745,7 +764,7 @@ fn petals(p: vec2f) -> vec3f {
     let a = uTime * (0.5 + h.x) * gPace + TAU * h.y;
     let rr = rot(a) * f;
     let el = length(vec2f(rr.x, rr.y * (2.2 + 1.2 * sin(a * 1.7)))) / (sc * 0.0085);
-    c += pal(gHue + 0.1 + 0.5 * h.x) * on * sstep(1.0, 0.5, el) * (0.42 - 0.15 * fl);
+    c += palOf(gHue + 0.1 + 0.5 * h.x, h.y) * on * sstep(1.0, 0.5, el) * (0.42 - 0.15 * fl);
   }
   return c * zone;
 }
@@ -768,13 +787,10 @@ fn scene(uv: vec2f) -> vec3f {
     gOsc[i] = sin(st * (0.5 + 0.09 * f32(i)) + 2.4 * f32(i));
   }
   gHeave = HEAVE * kickSum();
-  gColKick = voiceCol(KICK);
-  gColSnare = voiceCol(SNARE);
-  gColHats = voiceCol(HATS);
   // With nothing playing the plums and the roots follow the idle animation,
   // and that is scenery.
-  gColBass = mix(voiceCol(BASS), pal(gHue + 0.9) * 0.5, uIdle);
-  gColTune = mix(voiceCol(TUNE), pal(gHue + 0.3), uIdle);
+  gColBass = mix(bassCol(), pal(gHue + 0.9) * 0.5, uIdle);
+  gColRest = pal(gHue + 0.3);
   for (var k = 0; k < 4; k++) {
     // KICK: the pulse starts fast and slows as it climbs, and is spent in
     // about half a second: the kick's own push, with a longer release for
@@ -803,7 +819,7 @@ fn scene(uv: vec2f) -> vec3f {
 
   let night = deep();
   let swell = kickOnGround(p.x);
-  let gy = ground(p.x, swell);
+  let gy = ground(p.x, swell.w);
   var col = vec3f(0.0);
   if (p.y > gy) {
     let tree = walk(p, false);
@@ -827,6 +843,6 @@ fn scene(uv: vec2f) -> vec3f {
   let lc = pal(gHue + 0.45);
   col += mix(vec3f(dot(lc, vec3f(0.3333))), lc, 0.5) * line * (0.05 + 0.22 * exp(-p.x * p.x / 0.6));
   // KICK: the swell, running outward along it.
-  col += gColKick * swell * (line * 1.2 + 0.35 * exp(-dy / 0.02));
+  col += swell.rgb * (line * 1.2 + 0.35 * exp(-dy / 0.02));
   return col;
 }

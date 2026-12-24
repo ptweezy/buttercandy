@@ -49,9 +49,9 @@
 //
 // Scenery, in pal() colors and dimmer than anything a voice lights:
 //
-// - The sweets: each basin striped in a tint of its own and cream, every
-//   stripe a rib of pulled sugar with a soft sheen, and the seams between
-//   them dark.
+// - The sweets: each basin striped in a tint of its own and cream, no two
+//   of its stripes quite alike, every stripe a rib of pulled sugar with a
+//   soft sheen, and the seams between them dark.
 // - Harmony (uHarmony): turns the palette.
 // - Idle: no events and the voices' colors are put away; the fall goes on
 //   and the weights wander.
@@ -218,38 +218,50 @@ fn scene(uv: vec2f) -> vec3f {
 
     // At rest a sweet is pale, its color only a tint in the sugar; the
     // small ones in the seams are stronger.
-    let base = pal((f32(k) + 0.5) / 5.0 + uHarmony);
+    // A stripe's shade is its number's, which falls with it; where the
+    // stripes are too fine to draw, the sweet's own.
+    let at0 = (f32(k) + 0.5) / 5.0 + uHarmony;
+    let base = mix(pal(at0), palOf(at0, nth(floor(s.nu + 0.5) + uDrive[1].z)), seen);
     let tint = mix(vec3f(dot(base, vec3f(0.3, 0.55, 0.15))), base, mix(0.6, 0.95, deep));
     let shade = (0.50 + 0.62 * wrap * wrap) * (0.66 + 0.34 * dome);
     var candy = mix(cream * 0.36, tint * mix(0.20, 0.30, deep), stripe) * shade;
     candy += cream * sheen * 0.12 * (0.4 + 0.6 * dome);
 
-    // How strongly the basin's own voice lights this part of it.
+    // How strongly the basin's own voice lights this part of it, and the
+    // shade of its color it does that in.
     var light = 0.0;
+    var own = voiceCol(k);
     // KICK: a ring of light runs out from the center along its sweet.
     if (k == KICK) {
-      var ring = 0.0;
+      var ring = vec4f(0.0);
       for (var h = 0; h < 4; h++) {
         let a = uKickAges[h];
         let x = (rad - 0.04 - 1.3 * fracPace() * a) / 0.24;
-        ring += exp(-x * x) * exp(-a * 1.1) * uKickHits[h];
+        let lit = exp(-x * x) * exp(-a * 1.1) * uKickHits[h];
+        if (lit > 1e-5) { ring += vec4f(kickCol(h), 1.0) * lit; }
       }
-      light = (min(ring * fracAmp(), 1.0) * 1.5 + 0.25 * kickSum()) * coarse;
+      ring *= min(fracAmp(), 1.0 / max(ring.w, 1e-6));
+      ring = ring * 1.5 + 0.25 * vec4f(kickLit(), kickSum());
+      light = ring.w * coarse;
+      own = colorOf(ring);
     }
     // BASS: its sweet glows from the middle outward.
     if (k == BASS) {
       let on = min(bassOn() * fracHeft(), 1.0);
       let edge = mix(0.6, 0.06, on);
       light = sstep(edge, edge + 0.2, body) * sstep(0.0, 0.12, on) * (0.4 + 0.6 * on);
+      own = bassCol();
     }
     // TUNE: the stripes of one fineness light, finer as the pitch rises.
     if (k == TUNE) {
-      light = tuneBand(depth, 0.12) * 1.5;
+      let sing = tuneBand(depth, 0.12);
+      light = sing.w * 1.5;
+      own = colorOf(sing);
     }
     // A voice lights the colored stripes of its sweet in its own color,
     // and the cream ones only a little.
-    let lit = (cream * 0.36 * (1.0 - stripe) + voiceCol(k) * (0.10 + 0.95 * stripe)) * shade;
-    candy = mix(candy, lit, min(light, 1.0)) + voiceCol(k) * (max(light - 1.0, 0.0) * stripe * shade + 0.4 * light * sheen);
+    let lit = (cream * 0.36 * (1.0 - stripe) + own * (0.10 + 0.95 * stripe)) * shade;
+    candy = mix(candy, lit, min(light, 1.0)) + own * (max(light - 1.0, 0.0) * stripe * shade + 0.4 * light * sheen);
 
     // HATS: the light catches the ridges of its ribs, a scatter of short
     // lengths of them each tick. On a broad stripe that is a hair of light
@@ -266,7 +278,7 @@ fn scene(uv: vec2f) -> vec3f {
       let off = (across - at) / hair;
       let ends = sin(PI * fract(along));
       let glint = exp(-off * off) * ends * seen * sstep(0.15, 0.7, rad);
-      candy += voiceCol(HATS) * hatPick(id, 0.25) * glint * 2.4;
+      candy += hatPick(id, 0.25).rgb * glint * 2.4;
     }
 
     // The seams: a dark line of treacle where the sweets are pressed
@@ -276,19 +288,19 @@ fn scene(uv: vec2f) -> vec3f {
 
     // SNARE: light in the seams.
     let swath = snareSwath(ps, 0.3);
-    if (swath > 0.002) {
+    if (swath.w > 0.002) {
       let x = s.room / (2.0 * px + 0.004);
       var seam = exp(-x * x);
       if (k == SNARE) {
         seam += 0.5 * exp(-s.room / (0.03 + 0.05 * rad));
       }
-      col += voiceCol(SNARE) * swath * seam * 2.2;
+      col += swath.rgb * seam * 2.2;
     }
   } else if (snareSum() > 0.002) {
-    col += voiceCol(SNARE) * snareSwath(ps, 0.3) * 2.2;
+    col += snareSwath(ps, 0.3).rgb * 2.2;
   }
 
   // The far end, where the sweets come to a point; the kick fires it.
-  col += pal(uHarmony + 0.1) * 0.45 * exp(-rad / 0.04) + voiceCol(KICK) * kickSum() * 1.1 * exp(-rad / 0.08);
+  col += pal(uHarmony + 0.1) * 0.45 * exp(-rad / 0.04) + kickLit() * 1.1 * exp(-rad / 0.08);
   return col;
 }

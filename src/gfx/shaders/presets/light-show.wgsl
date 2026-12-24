@@ -634,14 +634,15 @@ fn state(uv: vec2f) -> vec4f {
 
 // ---- the wall ----------------------------------------------------------------
 
-// The color of a body of oil: its voice's, or the operator's own from the
-// palette.
+// The color of a body of oil: a shade of its voice's, or the operator's own
+// from the palette. No two bodies are dyed quite alike.
 fn oilColor(label: f32) -> vec3f {
   let kind = kindOf(label);
+  let own = nth(seedOf(label));
   if (kind == OWN) {
-    return pal(uHarmony * 3.0 + 0.27 * fract(seedOf(label) * 0.618)) * 0.9;
+    return palOf(uHarmony * 3.0 + 0.27 * fract(seedOf(label) * 0.618), own) * 0.9;
   }
-  return voiceCol(kind);
+  return shadeOf(kind, own);
 }
 
 // A blot of light: a disc of the second dish, far out of focus.
@@ -784,7 +785,7 @@ fn show(uv: vec2f) -> vec3f {
     let drift = vec2f(sin(uTime * 0.019 * (1.0 + hi.x) + hi.y * TAU), cos(uTime * 0.015 * (1.0 + hi.y) + hi.x * TAU));
     let bc = vec2f((hi.x - 0.5) * ar * 1.5, (hi.y - 0.5) * 1.2) + 0.3 * drift;
     let br = 0.45 + 0.4 * hash21(vec2f(f32(i), 9.1));
-    c += pal(hue + 0.21 * f32(i) + 0.05) * blot(p0, bc, br) * 0.018;
+    c += palOf(hue + 0.21 * f32(i) + 0.05, nth(f32(i))) * blot(p0, bc, br) * 0.018;
   }
 
   // ---- BASS: the heavy dyed water, pooled along the bottom -----------------
@@ -800,10 +801,11 @@ fn show(uv: vec2f) -> vec3f {
     // Light from the rippling surface, thrown down in soft wavering bands.
     let wav = dd * 26.0 + 1.6 * sin(p.x * 2.1 + uTime * 0.5) + 0.8 * sin(p.x * 5.3 - uTime * 0.7);
     let rip = pow(0.5 + 0.5 * sin(wav - uTime * 1.2), 6.0) * exp(-dd * 5.0) * (0.6 + 0.8 * vein);
-    let body = voiceCol(BASS) * (mix(1.0, 0.35, depth) * (0.35 + 1.3 * vein * vein) + 0.8 * rip);
+    let dyed = bassCol();
+    let body = dyed * (mix(1.0, 0.35, depth) * (0.35 + 1.3 * vein * vein) + 0.8 * rip);
     // Its surface is a meniscus too: dark on the line, bright just under it.
     let lip = cover1(dd, 0.004, 0.011, px);
-    c = mix(c, body + voiceCol(BASS) * 0.9 * lip + vec3f(0.06) * lip, inPool);
+    c = mix(c, body + dyed * 0.9 * lip + vec3f(0.06) * lip, inPool);
     c *= 1.0 - 0.8 * cover1(dd, -0.0035, 0.004, px) * sstep(0.0, 0.02, tide);
   }
 
@@ -846,6 +848,7 @@ fn show(uv: vec2f) -> vec3f {
     let c0 = vec2f((h.x - 0.5) * ar * 1.6, 0.66 + 0.24 * h.y);
     let th = (hash21(vec2f(n, 5.0)) - 0.5) * 0.7;
     let dir = vec2f(cos(th), sin(th));
+    let bead = oilColor(labelFor(HATS, n));
     for (var i = 0; i < 8; i++) {
       let hi = hash22(vec2f(n, f32(i) + 0.5));
       let bc = c0 + dir * (f32(i) - 3.5 + hi.x) * 0.07 + vec2f(-dir.y, dir.x) * (hi.y - 0.5) * 0.07;
@@ -853,7 +856,7 @@ fn show(uv: vec2f) -> vec3f {
       // A point of light with a four-way sparkle.
       let star = exp(-dot(rel, rel) * 2.0)
         + 0.35 * (exp(-abs(rel.y) * 5.0 - rel.x * rel.x * 0.08) + exp(-abs(rel.x) * 5.0 - rel.y * rel.y * 0.08));
-      c += voiceCol(HATS) * star * e * 1.4;
+      c += bead * star * e * 1.4;
     }
   }
 
@@ -869,7 +872,7 @@ fn show(uv: vec2f) -> vec3f {
     let s = dot(rel, vec2f(-cl.w, cl.z));
     let taper = max(1.0 - along * along / 0.64, 0.0);
     let wid = max(0.005, px);
-    c += voiceCol(SNARE) * 3.5 * hot * snareEnv(k) * taper * (exp(-abs(s) / wid) + 0.25 * exp(-abs(s) / (6.0 * wid)));
+    c += oilColor(labelFor(SNARE, uSnareN - f32(k))) * 3.5 * hot * snareEnv(k) * taper * (exp(-abs(s) / wid) + 0.25 * exp(-abs(s) / (6.0 * wid)));
   }
 
   // ---- the projector -------------------------------------------------------

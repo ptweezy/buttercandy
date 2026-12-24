@@ -1,5 +1,6 @@
 //! Color palettes. Each is a cyclic gradient the shaders sample with `pal(t)`,
-//! plus a pair of accents that re-skin the interface to match.
+//! plus a pair of accents that re-skin the interface to match. Any number of
+//! other colors that go with them are made from these (family.rs).
 
 pub struct Palette {
     pub id: &'static str,
@@ -146,10 +147,114 @@ pub const PALETTES: &[Palette] = &[
         voices: [0xf2a03c, 0xe3cd80, 0x6f9cf0, 0x8fa832, 0x36d1bd],
         accent: [0xf2c15a, 0xd23a22],
     },
+    // A Japanese woodblock print: Prussian blue and vermilion on paper.
+    Palette {
+        id: "woodblock",
+        name: "Woodblock",
+        stops: &[0x24509e, 0x5a9bd0, 0xb5dbe0, 0xf6e8c8, 0xf5a676, 0xdd4a35],
+        voices: [0xe5503a, 0xf2c566, 0xc2e8ef, 0x2f66cc, 0xf79a72],
+        accent: [0xf5a676, 0x3f78d8],
+    },
+    // A peacock's tail feather: the indigo eye in turquoise, then emerald, bronze
+    // and copper.
+    Palette {
+        id: "peacock",
+        name: "Peacock",
+        stops: &[0x3330cf, 0x1284ea, 0x12c9c1, 0x1fae68, 0xdba63a, 0xc8673a],
+        voices: [0x14cfc3, 0xe8a544, 0xe9f0a4, 0x3d3fe8, 0x3dbb5a],
+        accent: [0x12c9c1, 0xdba63a],
+    },
+    // The pink band over the Earth's own shadow, just after sunset.
+    Palette {
+        id: "dusk",
+        name: "Dusk",
+        stops: &[0x5468b8, 0x9580c8, 0xe58fb4, 0xffb498, 0xffe3b0, 0xb4c4ea],
+        voices: [0xff7f88, 0xffdd8f, 0xd3ddff, 0x6275d2, 0xc09af0],
+        accent: [0xffb498, 0x7d7fd0],
+    },
+    // A gem that is half amethyst and half citrine.
+    Palette {
+        id: "ametrine",
+        name: "Ametrine",
+        stops: &[0x5b2db0, 0x8f58ea, 0xc8a2ff, 0xf4e6ff, 0xffd584, 0xf2a534],
+        voices: [0xf59622, 0xffdf82, 0xecdfff, 0x6a35dc, 0xb678ff],
+        accent: [0xffd584, 0x8f58ea],
+    },
+    // Coral, sun and turquoise water over deep blue.
+    Palette {
+        id: "reef",
+        name: "Reef",
+        stops: &[0x3a7bff, 0x22aef0, 0x3adcc4, 0xffe07a, 0xff8a5c, 0xf2558c],
+        voices: [0xff6b57, 0xffd447, 0xd9fbf2, 0x0fb0c4, 0x4f7dff],
+        accent: [0x3fe0c0, 0xff8a5c],
+    },
+    // Copper, and the blue-green it turns.
+    Palette {
+        id: "verdigris",
+        name: "Verdigris",
+        stops: &[0xc4602f, 0xf09a5c, 0xffdcb8, 0x9fe8cf, 0x35c2a4, 0x14808a, 0xe8c9a8],
+        voices: [0xe5793f, 0xf2ca62, 0xc8f6e8, 0x1f8d98, 0x52d0ae],
+        accent: [0xf09a5c, 0x35c2a4],
+    },
+    // Stained glass: cobalt, emerald, amber and ruby.
+    Palette {
+        id: "cathedral",
+        name: "Cathedral",
+        stops: &[0x1b3fc4, 0x3f7bff, 0x18a27c, 0xf7b52c, 0xf0502c, 0xb3123f],
+        voices: [0x2f5bff, 0xffc548, 0xe3ecff, 0xc4183f, 0x22b389],
+        accent: [0xffc548, 0x3f6bff],
+    },
+    // The colors stars are: orange giants, white suns and blue giants.
+    Palette {
+        id: "starlight",
+        name: "Starlight",
+        stops: &[0xff8038, 0xffb066, 0xffe9cf, 0xcfdeff, 0x9db9ff, 0x5f82ff],
+        voices: [0xff7f38, 0xffd58c, 0xe8efff, 0x4a6cff, 0x96b4ff],
+        accent: [0xffbe82, 0x7c9bff],
+    },
+    // Monet's water lilies: periwinkle, wisteria, rose, butter, willow and pond.
+    Palette {
+        id: "giverny",
+        name: "Giverny",
+        stops: &[0x7489ee, 0xb58eec, 0xf196c2, 0xffe59c, 0x92d68c, 0x44b0b2],
+        voices: [0xb48af6, 0xffdd70, 0xe2f4ec, 0x2fa3a8, 0xf575a8],
+        accent: [0xb58eec, 0x92d68c],
+    },
+    // Garlands of marigolds, with peacock blue, violet and hot pink.
+    Palette {
+        id: "marigold",
+        name: "Marigold",
+        stops: &[0xff8f1a, 0xffcb38, 0x17b3a6, 0x6a2bc2, 0xd31c86, 0xff4f5e],
+        voices: [0xff8a1a, 0xffda4a, 0xfff2cc, 0xd91f87, 0x16bdb0],
+        accent: [0xffcb38, 0xea1f86],
+    },
+    // A peony from blush to wine, with the gold of its stamens.
+    Palette {
+        id: "peony",
+        name: "Peony",
+        stops: &[0x8f1846, 0xd43a68, 0xff7d98, 0xffc4c8, 0xffe2b8, 0xc45fb0],
+        voices: [0xf23d6e, 0xffc78c, 0xffe6ec, 0x96308e, 0xff90b6],
+        accent: [0xffc4c8, 0xd43a68],
+    },
+    // Magenta petals round a chartreuse throat, and green leaves.
+    Palette {
+        id: "orchid",
+        name: "Orchid",
+        stops: &[0x7a22a8, 0xc436a4, 0xf476c8, 0xdcea70, 0x8fbc3a, 0xffdcef],
+        voices: [0xdb3fae, 0xe6f27a, 0xffe6f5, 0x7dad33, 0x9a5cf0],
+        accent: [0xf476c8, 0xdcea70],
+    },
+    // A black-and-white film, but for the red of the lips.
+    Palette {
+        id: "rouge",
+        name: "Rouge",
+        stops: &[0xffffff, 0x9aa5b8, 0xe3e7ef, 0x6c778c, 0xe21a3b, 0x9e1230],
+        voices: [0xe81c3a, 0xffffff, 0xd5dbe6, 0x66728a, 0xa3adbf],
+        accent: [0xf6f7fa, 0xe81c3a],
+    },
 ];
 
 pub const PALETTE_TEXELS: usize = 256;
-pub const PALETTE_ROWS: usize = 2;
 
 /// `0xRRGGBB` to sRGB floats.
 pub fn rgb(hex: u32) -> [f32; 3] {
@@ -177,11 +282,11 @@ impl Palette {
         ]
     }
 
-    /// RGBA8 sRGB texels for the palette texture, `PALETTE_TEXELS` wide and
-    /// `PALETTE_ROWS` high: the gradient, then the voice colors in five
-    /// equal blocks.
+    /// The palette as it was written, as RGBA8 sRGB texels: two rows of
+    /// `PALETTE_TEXELS`, the gradient and then the voice colors in five
+    /// equal blocks. (The texture the shaders read has more to it: family.rs.)
     pub fn texels(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(PALETTE_TEXELS * PALETTE_ROWS * 4);
+        let mut out = Vec::with_capacity(PALETTE_TEXELS * 2 * 4);
         let mut put = |c: [f32; 3]| {
             out.extend_from_slice(&[
                 (c[0] * 255.0 + 0.5) as u8,
@@ -214,7 +319,8 @@ mod tests {
         for (i, p) in PALETTES.iter().enumerate() {
             assert_eq!(index_of(p.id), i, "duplicate palette id {}", p.id);
             assert!(p.stops.len() >= 3, "{} needs a gradient", p.id);
-            assert_eq!(p.texels().len(), PALETTE_TEXELS * PALETTE_ROWS * 4);
+            assert!(p.stops.len() <= crate::family::STOPS, "{} has too many stops", p.id);
+            assert_eq!(p.texels().len(), PALETTE_TEXELS * 2 * 4);
         }
     }
 

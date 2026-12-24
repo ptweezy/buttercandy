@@ -26,6 +26,8 @@ const SLOTS: i64 = 1024;
 const HITS: usize = 0;
 const WHEN: usize = SLOTS as usize;
 const SOUND: usize = 2 * SLOTS as usize;
+/// The snare's place among the voices.
+const SNARE: usize = 1;
 /// The clock goes to the shader modulo this many beats, the length of the
 /// ring, so that it keeps its precision as a 32-bit float.
 const RING_BEATS: f64 = SLOTS as f64 / PER_BEAT;
@@ -42,6 +44,8 @@ pub struct Record {
     turn: f64,
     /// Hits so far of the kick, the snare, the hats and the tune's notes.
     counts: [f32; 4],
+    /// The slots the last four snares fell in, the newest first.
+    snares: [i64; 4],
     started: bool,
 }
 
@@ -60,6 +64,7 @@ impl Record {
             written: 0,
             turn: 0.0,
             counts: [0.0; 4],
+            snares: [0; 4],
             started: false,
         }
     }
@@ -95,6 +100,22 @@ impl Driver for Record {
             &analysis.note,
         ];
         let now = (beats * PER_BEAT).floor() as i64;
+        let period = grid.period().max(0.1) as f64;
+        // When a hit that is `age` seconds old was heard. (No voice is told
+        // quite as long after it sounds as another.)
+        let heard = |voice: usize, age: f32| beats - (age + WAITS[voice]) as f64 / period;
+        // The slots of the snares that are new. (Those from before the record
+        // began may still show.)
+        let snare = voices[SNARE];
+        let new = if self.started {
+            snare.count - self.counts[SNARE]
+        } else {
+            4.0
+        };
+        for k in (0..new.clamp(0.0, 4.0) as usize).rev() {
+            self.snares.rotate_right(1);
+            self.snares[0] = (heard(SNARE, snare.ages[k]) * PER_BEAT).floor() as i64;
+        }
         // A grid that has started again from nothing starts the record again.
         if !self.started || beats < self.beats {
             self.table.fill(0.0);
@@ -121,15 +142,12 @@ impl Driver for Record {
         here[2] = here[2].max(sound[2]);
         here[3] = sound[3];
 
-        // New hits, placed where they were heard. (No voice is told quite
-        // as long after it sounds as another.)
-        let period = grid.period().max(0.1) as f64;
+        // New hits, placed where they were heard.
         for (v, onset) in voices.iter().enumerate() {
             let new = (onset.count - self.counts[v]).clamp(0.0, 4.0) as usize;
             self.counts[v] = onset.count;
             for k in 0..new {
-                let beat = beats - (onset.ages[k] + WAITS[v]) as f64 / period;
-                self.note(v, beat, onset.hits[k]);
+                self.note(v, heard(v, onset.ages[k]), onset.hits[k]);
             }
         }
 
@@ -142,6 +160,7 @@ impl Driver for Record {
     fn params(&self) -> [[f32; 4]; PARAMS] {
         let mut p = [[0.0; 4]; PARAMS];
         p[0] = [self.beats.rem_euclid(RING_BEATS) as f32, self.turn as f32, 0.0, 0.0];
+        p[1] = self.snares.map(|slot| slot.rem_euclid(SLOTS) as f32);
         p
     }
 
@@ -158,6 +177,36 @@ impl Driver for Record {
 mod tests {
     use super::*;
     use crate::audio::analysis::tests::demo;
+
+    /// A snare's crack is drawn in the shade of its slot, so that slot is the
+    /// one its mark is in and stays so while the crack shows, however the
+    /// grid moves its clock.
+    #[test]
+    fn a_crack_keeps_the_slot_of_its_mark() {
+        for fps in [60.0, 144.0, 240.0] {
+            let mut record = Record::new();
+            let mut was = (0.0, [0; 4]);
+            let mut seen = 0;
+            demo(None, 40.0, fps, |_, a| {
+                record.update(a, 1.0 / fps);
+                let snare = &a.onsets[SNARE];
+                let new = (snare.count - was.0) as usize;
+                for k in 0..4 {
+                    if snare.count <= k as f32 || snare.ages[k] > 0.5 {
+                        continue;
+                    }
+                    let slot = record.snares[k];
+                    assert!(record.texel(HITS, slot)[SNARE] > 0.0, "no mark in slot {slot}");
+                    if k >= new {
+                        assert_eq!(slot, was.1[k - new], "snare {} moved", snare.count);
+                    }
+                    seen += 1;
+                }
+                was = (snare.count, record.snares);
+            });
+            assert!(seen > 200, "{seen} times a crack showed at {fps} fps");
+        }
+    }
 
     /// After the demo track has played a while, the kicks are written down
     /// on the beats: the slots that hold one are (nearly all) at the start
