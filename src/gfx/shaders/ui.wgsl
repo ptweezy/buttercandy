@@ -22,7 +22,8 @@ struct Screen {
 @group(0) @binding(0) var<uniform> screen: Screen;
 @group(0) @binding(1) var atlas: texture_2d<f32>;
 // The finished visualizer frame, three ways: heavily blurred, as it is, and
-// at half size (a very light blur).
+// at half size (a very light blur). The first and the last are only made for
+// a frame with glass in it, and nothing else may read them.
 @group(0) @binding(2) var backdrop: texture_2d<f32>;
 @group(0) @binding(3) var art: texture_2d<f32>;
 @group(0) @binding(4) var samp: sampler;

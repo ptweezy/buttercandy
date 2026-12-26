@@ -25,10 +25,25 @@ pub fn is_audio(path: &Path) -> bool {
 
 fn walk(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
-    let mut entries: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
-    entries.sort_by_key(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase()));
-    for path in entries {
-        if path.is_dir() {
+    // (The listing itself says which of them are folders, and on a slow disk,
+    // or one across a network, asking after every song again would take long.
+    // What a link leads to it does not say, and some network shares list a
+    // link as a file: so all else is asked after.)
+    let mut entries: Vec<(PathBuf, bool)> = entries
+        .flatten()
+        .map(|e| {
+            let path = e.path();
+            let folder = match e.file_type() {
+                Ok(kind) if kind.is_dir() => true,
+                Ok(kind) if kind.is_file() && is_audio(&path) => false,
+                _ => path.is_dir(),
+            };
+            (path, folder)
+        })
+        .collect();
+    entries.sort_by_cached_key(|(p, _)| p.file_name().map(|n| n.to_string_lossy().to_lowercase()));
+    for (path, folder) in entries {
+        if folder {
             if depth > 0 {
                 walk(&path, depth - 1, out);
             }
@@ -133,5 +148,25 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(listed, vec![album.join("01 Song.mp3"), album.join("02 Other.m4a")]);
         assert!(dropped.is_empty());
+    }
+
+    /// A link in a folder counts as what it leads to: a folder is searched, a
+    /// song is a song, and one that leads nowhere is neither.
+    #[cfg(unix)]
+    #[test]
+    fn links_are_followed() {
+        use std::os::unix::fs::symlink;
+        let dir = std::env::temp_dir().join(format!("buttercandy-links-{}", std::process::id()));
+        let (album, elsewhere) = (dir.join("Album"), dir.join("Elsewhere"));
+        for folder in [&album, &elsewhere] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        std::fs::write(elsewhere.join("one.mp3"), b"").unwrap();
+        symlink(&elsewhere, album.join("a folder")).unwrap();
+        symlink("../Elsewhere/one.mp3", album.join("b.mp3")).unwrap();
+        symlink("nowhere", album.join("c")).unwrap();
+        let listed = expand(vec![album.clone()]);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(listed, [album.join("a folder/one.mp3"), album.join("b.mp3")]);
     }
 }

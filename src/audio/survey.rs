@@ -1,6 +1,6 @@
 //! Hearing a whole file before it is played. When a file is loaded, a
 //! second analyzer (the surveyor, on a thread of its own) hears it from
-//! end to end as fast as it can, some twenty times faster than it plays,
+//! end to end as fast as it can, dozens of times faster than it plays,
 //! and writes down where every beat falls, which beats begin bars, where
 //! the song goes from one part to another, and where the beat comes back
 //! (`Song`). The render thread reads that against where in the file the
@@ -30,7 +30,7 @@
 //! Music from elsewhere (what the system plays, the microphone) and the
 //! demo have no survey, and are heard only as they sound.
 
-use super::analysis::{AGE_CAP, Analysis, PACE};
+use super::analysis::{AGE_CAP, Analysis, For, PACE};
 use super::form::Form;
 use super::grid::{self, Grid, Hop, WAITS};
 use super::looks::Look;
@@ -353,7 +353,7 @@ impl Surveyor {
     pub fn new() -> Self {
         let tap = Tap::new();
         tap.set_rate(RATE);
-        let mut analysis = Analysis::new();
+        let mut analysis = Analysis::made_for(For::Song);
         analysis.hops = Some(Vec::new());
         analysis.looks = Some(Vec::new());
         analysis.form = Form::ahead();

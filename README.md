@@ -365,7 +365,7 @@ sources:
 
 - `--hear demo`: exactly as the app plays the demo.
 - `--hear file`: as the app plays a file, which it hears through beside the
-  music, some twenty times faster than it plays (`--survey-speed`, or `done`
+  music, here twenty times faster than it plays (`--survey-speed`, or `done`
   for a file heard through before it plays). The beat is known once that finds
   it, and the kinds of part once it has heard the whole file. Nothing is known
   past the file's end, and a shot plays silence after it, where the app goes
@@ -443,7 +443,7 @@ The audio callbacks never wait for a lock, block or allocate: samples cross
 threads through atomics-backed ring buffers (`src/audio/ring.rs`).
 
 When a file is loaded, a second analyzer on a thread of its own hears it
-from end to end, some twenty times faster than it plays
+from end to end, dozens of times faster than it plays
 (`src/audio/survey.rs`), and writes down its beats, its bars, where it goes
 from one part to another and where the beat comes back. The beats and the
 bars are found in the whole of what has been heard (`src/audio/whole.rs`),

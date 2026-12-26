@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, DeviceEvents, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, NamedKey};
 use winit::window::{CursorIcon, Fullscreen, Theme, Window, WindowId};
 
@@ -22,7 +22,7 @@ use crate::gfx::{Gpu, pick_surface_format};
 use crate::library;
 use crate::palette::{self, PALETTES};
 use crate::settings::{self, Settings};
-use crate::stage::Stage;
+use crate::stage::{Kit, Stage};
 use crate::support::Support;
 use crate::ui::logo;
 use crate::ui::panels::Panel;
@@ -111,6 +111,9 @@ pub fn run(opts: Opts) -> Result<(), String> {
         .build()
         .map_err(|e| e.to_string())?;
     event_loop.set_control_flow(ControlFlow::Poll);
+    // What the mouse and the keyboard report by themselves, up to some
+    // thousand times a second, is not read: only what they do in the window.
+    event_loop.listen_device_events(DeviceEvents::Never);
     let mut app = App {
         opts,
         proxy: event_loop.create_proxy(),
@@ -180,6 +183,8 @@ impl Running {
             settings.target_fps = settings::clamp_target_fps(v);
         }
 
+        // (Begun before the window is made, which takes a moment of its own.)
+        let kit = Kit::begin();
         let attrs = Window::default_attributes()
             .with_title(TITLE)
             .with_inner_size(LogicalSize::new(1280.0, 760.0))
@@ -229,7 +234,7 @@ impl Running {
 
         let preset = presets::index_of(&settings.preset);
         let pal = palette::index_of(&settings.palette);
-        let mut stage = Stage::new(&gpu, config.format, (config.width, config.height), preset, pal);
+        let mut stage = Stage::new(&gpu, kit, config.format, (config.width, config.height), preset, pal);
         // Presets that choose their own path take a new one every run, and
         // the palette's other colors are others.
         let seed = std::time::SystemTime::now()
@@ -244,6 +249,9 @@ impl Running {
 
         let engine = Engine::new();
         engine.set_volume(if settings.muted { 0.0 } else { settings.volume });
+        // (A file that is about to be opened is scored with the listener's
+        // settings from its first sound.)
+        engine.tune(settings.sensitivity, settings.reactivity);
 
         // Smoke tests leave the network alone.
         let persist = opts.exit_after.is_none();

@@ -346,11 +346,11 @@ fn state(uv: vec2f) -> vec4f {
     var size = 0.0;
     var kind = KICK;
     if (k < 4) {
-      a = uKickAges[k];
+      a = G.kick_ages[k];
       n = uKickN - f32(k);
-      size = uKickHits[k] * reach;
+      size = G.kick_hits[k] * reach;
       if (k < 3) {
-        gain = 1.0 + 1.6 * mix(BIG0, 1.0, uReact) * sstep(0.7, 3.0, uKickAges[k + 1] - a);
+        gain = 1.0 + 1.6 * mix(BIG0, 1.0, uReact) * sstep(0.7, 3.0, G.kick_ages[k + 1] - a);
       }
     } else {
       n = floor(uTime / IDLE_P);
@@ -404,10 +404,10 @@ fn state(uv: vec2f) -> vec4f {
     var kind = HATS;
     var a = 0.0;
     if (k < 4) {
-      a = uHatAges[k];
+      a = G.hat_ages[k];
       n = uHatN - f32(k);
       land_ = a > 0.0 && a <= dt * 1.5;
-      size = mix(0.6, 1.0, uHatHits[k]);
+      size = mix(0.6, 1.0, G.hat_hits[k]);
     } else if (uIdle > 0.5) {
       n = floor(uTime / IDLE_H);
       a = uTime - n * IDLE_H;
@@ -448,9 +448,9 @@ fn state(uv: vec2f) -> vec4f {
     var size = 0.0;
     var kind = SNARE;
     if (k < 4) {
-      a = uSnareAges[k];
+      a = G.snare_ages[k];
       n = uSnareN - f32(k);
-      size = uSnareHits[k] * reach;
+      size = G.snare_hits[k] * reach;
     } else {
       n = floor(uTime / IDLE_Q);
       a = uTime - n * IDLE_Q;
@@ -528,6 +528,18 @@ fn state(uv: vec2f) -> vec4f {
     for (var x = 0; x < 4; x++) {
       v[y * 4 + x] = cellAt(base + vec2i(x - 1, y - 1), top);
     }
+  }
+  // Open water: only what landed this frame is here, and the oil has no
+  // shape to keep.
+  var most = 0.0;
+  for (var i = 0; i < 16; i++) {
+    most = max(most, v[i].x);
+  }
+  if (most == 0.0) {
+    if (fresh.phi < 0.004) {
+      return vec4f(0.0);
+    }
+    return vec4f(fresh.phi, fresh.label, fresh.birth, fresh.dye);
   }
   // Whose oil this is: the body most of the four nearest pixels belong to.
   let bw = vec4f((1.0 - fr.x) * (1.0 - fr.y), fr.x * (1.0 - fr.y), (1.0 - fr.x) * fr.y, fr.x * fr.y);
@@ -709,7 +721,7 @@ fn show(uv: vec2f) -> vec3f {
   // lifts again before the next.
   var down = 0.0;
   for (var k = 0; k < 4; k++) {
-    down += hitEnv(uKickAges[k], uKickHits[k], PRESS_IN, PRESS_OUT);
+    down += hitEnv(G.kick_ages[k], G.kick_hits[k], PRESS_IN, PRESS_OUT);
   }
   let press = PRESS * min(down, 1.0);
   let squash = press * exp(-dot(dp, dp) / (PRESS_R * PRESS_R));
@@ -731,8 +743,7 @@ fn show(uv: vec2f) -> vec3f {
   // fade, not leave a dark spot.
   let edge = sstep(0.3, 0.7, 0.5 * length(grad) * XI / max(1.41421 * phi * (1.0 - phi), 1e-4));
 
-  // Whose oil: of the four nearest pixels, the one with the most oil; and
-  // its age and dye, blended over that body's pixels.
+  // Whose oil: of the four nearest pixels, the one with the most oil.
   let tq = uq * S - 0.5;
   let f = tq - floor(tq);
   let b = vec2i(floor(tq));
@@ -751,29 +762,6 @@ fn show(uv: vec2f) -> vec3f {
       label = cs[i].y;
     }
   }
-  var age = 0.0;
-  var dye = 0.0;
-  var sw = 0.0;
-  for (var i = 0; i < 4; i++) {
-    let w = (cs[i].x * bw[i] + 1e-6) * select(0.0, 1.0, cs[i].y == label);
-    age += w * ageOf(cs[i].z);
-    dye += w * cs[i].w;
-    sw += w;
-  }
-  age /= max(sw, 1e-6);
-  dye /= max(sw, 1e-6);
-
-  // How deep inside its body this is, from the oil further round: under a
-  // lens of oil the light gathers in the middle.
-  var deep = 0.0;
-  for (var i = 0; i < 12; i++) {
-    let an = f32(i) * 2.39996 + 0.3;
-    let r = 0.02 + 0.007 * f32(i);
-    let at = vec2i((uq + vec2f(cos(an) / ar, -sin(an)) * 0.5 * r) * S);
-    let t = cellAt(at, top);
-    deep += t.x * select(0.0, 1.0, t.y == label);
-  }
-  deep /= 12.0;
 
   // ---- the water: the dark wall, the color wheel, the dish behind ----------
   let wheel = pal(hue + 0.012 * uTime + 0.06 * p0.x);
@@ -785,7 +773,10 @@ fn show(uv: vec2f) -> vec3f {
     let drift = vec2f(sin(uTime * 0.019 * (1.0 + hi.x) + hi.y * TAU), cos(uTime * 0.015 * (1.0 + hi.y) + hi.x * TAU));
     let bc = vec2f((hi.x - 0.5) * ar * 1.5, (hi.y - 0.5) * 1.2) + 0.3 * drift;
     let br = 0.45 + 0.4 * hash21(vec2f(f32(i), 9.1));
-    c += palOf(hue + 0.21 * f32(i) + 0.05, nth(f32(i))) * blot(p0, bc, br) * 0.018;
+    let bl = blot(p0, bc, br);
+    if (bl > 0.0) {
+      c += palOf(hue + 0.21 * f32(i) + 0.05, nth(f32(i))) * bl * 0.018;
+    }
   }
 
   // ---- BASS: the heavy dyed water, pooled along the bottom -----------------
@@ -794,18 +785,20 @@ fn show(uv: vec2f) -> vec3f {
     let level = tide * dome(p.x, ar) - 1.0 + wob * sstep(0.0, 0.05, tide);
     let dd = level - p.y; // how far below its surface
     let inPool = cover1(dd, 0.0, 1e3, px) * sstep(0.0, 0.02, tide);
-    let depth = clamp(dd / max(tide, 0.05), 0.0, 1.0);
-    // Dye in the heavy water, swirling slowly in denser and thinner veins.
-    let sw2 = vec2f(p.x * 1.4 + uTime * 0.025, dd * 3.0 - uTime * 0.01);
-    let vein = fbm(sw2 + 0.8 * vec2f(fbm(sw2 * 1.3 + 4.1), fbm(sw2 * 1.3 - 2.7)));
-    // Light from the rippling surface, thrown down in soft wavering bands.
-    let wav = dd * 26.0 + 1.6 * sin(p.x * 2.1 + uTime * 0.5) + 0.8 * sin(p.x * 5.3 - uTime * 0.7);
-    let rip = pow(0.5 + 0.5 * sin(wav - uTime * 1.2), 6.0) * exp(-dd * 5.0) * (0.6 + 0.8 * vein);
-    let dyed = bassCol();
-    let body = dyed * (mix(1.0, 0.35, depth) * (0.35 + 1.3 * vein * vein) + 0.8 * rip);
-    // Its surface is a meniscus too: dark on the line, bright just under it.
-    let lip = cover1(dd, 0.004, 0.011, px);
-    c = mix(c, body + dyed * 0.9 * lip + vec3f(0.06) * lip, inPool);
+    if (inPool > 0.0) {
+      let depth = clamp(dd / max(tide, 0.05), 0.0, 1.0);
+      // Dye in the heavy water, swirling slowly in denser and thinner veins.
+      let sw2 = vec2f(p.x * 1.4 + uTime * 0.025, dd * 3.0 - uTime * 0.01);
+      let vein = fbm(sw2 + 0.8 * vec2f(fbm(sw2 * 1.3 + 4.1), fbm(sw2 * 1.3 - 2.7)));
+      // Light from the rippling surface, thrown down in soft wavering bands.
+      let wav = dd * 26.0 + 1.6 * sin(p.x * 2.1 + uTime * 0.5) + 0.8 * sin(p.x * 5.3 - uTime * 0.7);
+      let rip = pow(0.5 + 0.5 * sin(wav - uTime * 1.2), 6.0) * exp(-dd * 5.0) * (0.6 + 0.8 * vein);
+      let dyed = bassCol();
+      let body = dyed * (mix(1.0, 0.35, depth) * (0.35 + 1.3 * vein * vein) + 0.8 * rip);
+      // Its surface is a meniscus too: dark on the line, bright just under it.
+      let lip = cover1(dd, 0.004, 0.011, px);
+      c = mix(c, body + dyed * 0.9 * lip + vec3f(0.06) * lip, inPool);
+    }
     c *= 1.0 - 0.8 * cover1(dd, -0.0035, 0.004, px) * sstep(0.0, 0.02, tide);
   }
 
@@ -814,6 +807,30 @@ fn show(uv: vec2f) -> vec3f {
   // bends the light away.
   c *= 1.0 - 0.6 * sstep(-0.018, 0.0, d) * step(d, 0.0) * edge;
   if (label > 0.5) {
+    // Its age and dye, blended over that body's pixels.
+    var age = 0.0;
+    var dye = 0.0;
+    var sw = 0.0;
+    for (var i = 0; i < 4; i++) {
+      let w = (cs[i].x * bw[i] + 1e-6) * select(0.0, 1.0, cs[i].y == label);
+      age += w * ageOf(cs[i].z);
+      dye += w * cs[i].w;
+      sw += w;
+    }
+    age /= max(sw, 1e-6);
+    dye /= max(sw, 1e-6);
+
+    // How deep inside its body this is, from the oil further round: under a
+    // lens of oil the light gathers in the middle.
+    var deep = 0.0;
+    for (var i = 0; i < 12; i++) {
+      let an = f32(i) * 2.39996 + 0.3;
+      let r = 0.02 + 0.007 * f32(i);
+      let at = vec2i((uq + vec2f(cos(an) / ar, -sin(an)) * 0.5 * r) * S);
+      let t = cellAt(at, top);
+      deep += t.x * select(0.0, 1.0, t.y == label);
+    }
+    deep /= 12.0;
     let col = oilColor(label) * dye;
     // Fresh oil lands hot and cools in a moment to its body color.
     let heat = 1.0 + 1.1 * hot * exp(-age / 0.22);
@@ -862,7 +879,7 @@ fn show(uv: vec2f) -> vec3f {
 
   // ---- SNARE: the flash of the cut, gone at once ----------------------------
   for (var k = 0; k < 4; k++) {
-    let a = uSnareAges[k];
+    let a = G.snare_ages[k];
     if (a > 0.2) {
       continue;
     }

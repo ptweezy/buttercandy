@@ -4,6 +4,12 @@
 
 - Every palette now makes endless new colors that go with it, a fresh set for each part of a song. Press `P` for another set, or use the slider in the palette picker to turn them down or off.
 - Thirteen new palettes: Woodblock, Peacock, Dusk, Ametrine, Reef, Verdigris, Cathedral, Starlight, Giverny, Marigold, Peony, Orchid and Rouge.
+- buttercandy starts faster, above all the first time after an install or an update.
+- buttercandy uses less of the processor, the graphics card and memory while music plays.
+- The beats and parts of a song are known about twice as soon after it is loaded.
+- When you add a big folder, all its songs show their names much sooner.
+- A song with a large cover starts without a wait.
+- Tonnetz names and lights the right notes on graphics cards that only have OpenGL.
 
 ## 1.0.5
 

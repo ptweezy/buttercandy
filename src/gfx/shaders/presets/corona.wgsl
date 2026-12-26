@@ -237,6 +237,10 @@ fn scene(uv: vec2f) -> vec3f {
   var shockLit = vec3f(0.0);
   var wakeLit = vec3f(0.0);
   for (var n = 0; n < 4; n++) {
+    // The front is as bright as the kick's push is strong: it swells as it
+    // clears the limb and is spent a few star-widths out.
+    let fade = kickEnv(n) * last4(n, uKickAges.x);
+    if (fade == 0.0) { continue; }
     let age = uKickAges[n];
     let sd = hash21(vec2f(uKickN - f32(n), 1.7));
     let grow = 1.9 * pace * (1.0 - exp(-age * 0.8));
@@ -247,9 +251,6 @@ fn scene(uv: vec2f) -> vec3f {
     // leaves in the feedback is smooth at any frame rate.
     let wf = max(1.5 * px, 0.004 + 0.008 * age);
     let wb = wf + 0.003 + 0.95 * pace * exp(-age * 0.8) * bulge * dt;
-    // The front is as bright as the kick's push is strong: it swells as it
-    // clears the limb and is spent a few star-widths out.
-    let fade = kickEnv(n) * last4(n, uKickAges.x);
     let front = select(exp(-(d * d) / (wf * wf)), exp(d / wb), d < 0.0) * fade;
     // Behind the front the corona is swept thin for a moment.
     let swept = sstep(0.0, -2.0 * wb, d) * exp(d / 0.13) * fade;
@@ -344,6 +345,8 @@ fn scene(uv: vec2f) -> vec3f {
     // A spark's speed: the wind's, without the gusts.
     let sv = 0.42 * pace * (1.0 + 1.4 * hc);
     for (var n = 0; n < 4; n++) {
+      // (Most of the time every hat is spent: see `lit`.)
+      if (hatEnv(n) < 9e-6) { continue; }
       let age = uHatAges[n];
       let id = uHatN - f32(n);
       // Each hat scatters its own lattice of sparks, and the whole lattice
@@ -353,6 +356,8 @@ fn scene(uv: vec2f) -> vec3f {
       let sf = sc - si;
       let cell = vec2f(fmod(si.x, 48.0), si.y) + floor(hash22(vec2f(fmod(id, 512.0), 2.3)) * 61.0) * vec2f(48.0, 16.0);
       let hh = hash22(cell);
+      // (Nine cells in ten hold no spark.)
+      if (hh.x < 0.9) { continue; }
       let pos = vec2f(0.3, 0.45) + vec2f(0.4, 0.35) * hash22(cell + 7.7);
       let dd = (sf - pos) * vec2f(TAU / 48.0, 0.2) * r;
       let sz = max(1.2 * px, 0.002 + 0.0028 * r);
@@ -361,7 +366,7 @@ fn scene(uv: vec2f) -> vec3f {
       let head = max(sz, 0.7 * sv * dt);
       let tail = max(head, 0.5 * sv * min(age, 0.1));
       let along = select(dd.y / head, 1.4 * dd.y / tail, dd.y < 0.0);
-      let lit = step(0.9, hh.x) * exp(-dd.x * dd.x / (sz * sz) - along * along) * hatEnv(n);
+      let lit = exp(-dd.x * dd.x / (sz * sz) - along * along) * hatEnv(n);
       if (lit > 1e-5) { spark += hatCol(n) * lit; }
     }
     fresh += spark * rim * 4.0;
@@ -407,6 +412,8 @@ fn scene(uv: vec2f) -> vec3f {
   // ---- SNARE: a flare, one straight jet out of the limb -------------------
   for (var n = 0; n < 4; n++) {
     let crack = snareEnv(n) * last4(n, uSnareAges.x);
+    // (Spent, it gives no light a picture can hold.)
+    if (crack < 1e-19) { continue; }
     let id = uSnareN - f32(n);
     let fa = hash21(vec2f(id, 7.3)) * TAU;
     let fd = vec2f(cos(fa), sin(fa));

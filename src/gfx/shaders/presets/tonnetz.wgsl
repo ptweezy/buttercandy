@@ -49,12 +49,14 @@ fn toLattice(w: vec2f) -> vec2f {
 }
 
 fn pcOf(ij: vec2f) -> i32 {
-  return ((7 * i32(ij.x) + 4 * i32(ij.y)) % 12 + 12) % 12;
+  // (The octaves on top keep it from below zero, where OpenGL leaves open
+  // what the remainder is.)
+  return (7 * i32(ij.x) + 4 * i32(ij.y) + 1200000) % 12;
 }
 
 // Whether pitch class pc is in the key on `tonic`, major or (natural) minor.
 fn inKey(pc: i32, tonic: i32, minor: bool) -> bool {
-  let d = ((pc - tonic) % 12 + 12) % 12;
+  let d = (pc - tonic + 12) % 12;
   // The scale's steps, as bits: 0 2 4 5 7 9 11, or 0 2 3 5 7 8 10.
   let bits = select(0xAB5u, 0x5ADu, minor);
   return ((bits >> u32(d)) & 1u) == 1u;
@@ -148,12 +150,19 @@ fn scene(uv: vec2f) -> vec3f {
   let steps = i32(uDrive[0].z);
   var walk = 0.0;
   var stops = 0.0;
+  // How far off a step's dot still shows, and a little more. (Its line shows
+  // less far.)
+  let shows = 1.01 * (0.035 + pxw);
+  var b = driveData(0);
   for (var k = 0; k < steps; k++) {
-    let a = driveData(k);
+    let a = b;
+    let last = k + 1 == steps;
+    if (!last) { b = driveData(k + 1); }
+    // (Most steps are nowhere near.)
+    if (any(abs(2.0 * w - a.xy - b.xy) > abs(a.xy - b.xy) + 2.0 * shows)) { continue; }
     let fade = exp(-a.z / 45.0) * mix(0.45, 1.0, sstep(0.3, 0.8, a.w));
     stops = max(stops, (1.0 - sstep(0.035 - pxw, 0.035 + pxw, length(w - a.xy))) * fade);
-    if (k + 1 < steps) {
-      let b = driveData(k + 1);
+    if (!last) {
       // The newest step is drawn as it is taken.
       let head = select(a.xy, mix(b.xy, a.xy, sstep(0.0, 0.4, since)), k == 0);
       walk = max(walk, ink(segment(w, b.xy, head) * zoom, 0.0032, px) * fade);
@@ -205,15 +214,19 @@ fn scene(uv: vec2f) -> vec3f {
     var best = vec2f(0.0);
     var bestD = 1e9;
     let near = floor(toLattice(here));
+    let off = bassPc - pcOf(near);
     for (var j = -2; j <= 2; j++) {
-      for (var i = -2; i <= 2; i++) {
+      // (Where along this row it is, from two to the left. A step along is
+      // seven semitones, and seven times seven is one more than whole
+      // octaves: so seven times the gap is how many steps it takes. The
+      // twelve octaves on top are for the remainder, as in pcOf.)
+      let i = (7 * (off - 4 * j) + 146) % 12 - 2;
+      if (i <= 2) {
         let q = near + vec2f(f32(i), f32(j));
-        if (pcOf(q) == bassPc) {
-          let d = length(toPlane(q) - here);
-          if (d < bestD) {
-            bestD = d;
-            best = q;
-          }
+        let d = length(toPlane(q) - here);
+        if (d < bestD) {
+          bestD = d;
+          best = q;
         }
       }
     }

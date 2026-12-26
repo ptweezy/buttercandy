@@ -85,7 +85,8 @@ pub enum AudioEvent {
     Failed { id: u64, error: String },
     /// A file played through to its end.
     Ended { id: u64 },
-    /// Tags for a queued file, read in the background.
+    /// Tags for a queued file, read in the background. (Where its length takes
+    /// counting, they may come without it first, and once more with it.)
     Meta { id: u64, info: TrackInfo },
     /// What was listened to was lost, and is again, through the device of
     /// this name: another one, as where the system plays through other
@@ -396,6 +397,13 @@ impl Engine {
         self.playing().then_some(&*self.tap)
     }
 
+    /// Hand the listener's settings on for the scorer to hear with.
+    pub fn tune(&self, sensitivity: f32, reactivity: f32) {
+        if let Ok(mut score) = self.shared.player.score.lock() {
+            (score.sensitivity, score.reactivity) = (sensitivity, reactivity);
+        }
+    }
+
     /// What is known of the music about frame `now` of the tap (as far as
     /// the analyser has heard), when it is a file or the demo, played here:
     /// `None` for music from elsewhere. The listener's settings are handed
@@ -430,15 +438,9 @@ impl Engine {
     /// Read tags for queued files off the main thread.
     pub fn scan(&self, items: Vec<(u64, PathBuf)>) {
         let events = self.events_tx.clone();
-        let _ = std::thread::Builder::new().name("tag-scan".into()).spawn(move || {
-            for (id, path) in items {
-                if let Some(info) = player::probe(&path)
-                    && events.send(AudioEvent::Meta { id, info }).is_err()
-                {
-                    return;
-                }
-            }
-        });
+        let _ = std::thread::Builder::new()
+            .name("tag-scan".into())
+            .spawn(move || player::scan(items, &events));
     }
 
     /// Drain pending events. Call once per frame, with the output that the

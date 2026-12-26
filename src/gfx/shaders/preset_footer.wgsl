@@ -27,9 +27,9 @@ fn loadGlobals() {
   uTonal = G.f.w;
   uBeatAges = G.beat_ages;
   uBeatAge = G.beat_ages.x;
-  uOnsetLowAges = G.low_ages;
-  uOnsetMidAges = G.mid_ages;
-  uOnsetHighAges = G.high_ages;
+  uOnsetLowAges = G.kick_ages;
+  uOnsetMidAges = G.snare_ages;
+  uOnsetHighAges = G.hat_ages;
   uReact = G.g.x;
   uBassLine = G.g.y;
   uTune = G.g.z;
@@ -40,9 +40,9 @@ fn loadGlobals() {
   uKickN = G.f.x;
   uSnareN = G.f.y;
   uHatN = G.f.z;
-  uKickAges = G.low_ages;
-  uSnareAges = G.mid_ages;
-  uHatAges = G.high_ages;
+  uKickAges = G.kick_ages;
+  uSnareAges = G.snare_ages;
+  uHatAges = G.hat_ages;
   uKickHits = G.kick_hits;
   uSnareHits = G.snare_hits;
   uHatHits = G.hat_hits;

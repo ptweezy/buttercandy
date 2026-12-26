@@ -449,7 +449,7 @@ mod tests {
         /// a system without a single font, where no text can be laid out.
         fn new() -> Option<Self> {
             let (device, queue) = wgpu::Device::noop(&Default::default());
-            let ui = Ui::new(&device, &queue);
+            let ui = Ui::new(&device, &queue, crate::ui::text::Fonts::find());
             if !ui.text.has_fonts() {
                 return None;
             }

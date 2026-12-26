@@ -76,7 +76,8 @@ pub struct Heard<'a> {
     /// The bass line, the tune and all that is pitched (each 0..1), how
     /// clearly there is a key, how wide the sound is and where between
     /// the speakers it sits, whether it is stereo at all, and the bass
-    /// note's pitch (a MIDI number; 0 for none).
+    /// note's pitch (a MIDI number; 0 for none). (In a survey of a file
+    /// nothing is known of the speakers: those three are 0.)
     pub measures: [f32; 8],
 }
 

@@ -2100,10 +2100,7 @@ impl Grid {
 
         // ---- the tempo --------------------------------------------------------
         let lags = LAGS.min(n - 1);
-        for lag in 1..=lags {
-            let s: f32 = o[lag..].iter().zip(o).map(|(a, b)| a * b).sum();
-            self.acf[lag] = s / (n - lag) as f32;
-        }
+        alike(o, 1, &mut self.acf[1..=lags]);
         self.acf[lags + 1..=LAGS].fill(0.0);
         let acf = |lag: usize| self.acf.get(lag).copied().unwrap_or(0.0);
         let keep = 1.0 - (-EVERY / 2.0).exp();
@@ -2161,11 +2158,7 @@ impl Grid {
         // the tempo is looked for in them alone.
         let mut another = false;
         if n > RECENT && self.lag > 0 {
-            let recent = &o[n - RECENT..];
-            for lag in 1..=FAR {
-                let s: f32 = recent[lag..].iter().zip(recent).map(|(a, b)| a * b).sum();
-                self.near[lag] = s / (RECENT - lag) as f32;
-            }
+            alike(&o[n - RECENT..], 1, &mut self.near[1..]);
             let near = |lag: usize| self.near.get(lag).copied().unwrap_or(0.0);
             let fresh = |lag: usize| {
                 let twos = 0.5 * near(2 * lag) + 0.25 * near(4 * lag);
@@ -2854,6 +2847,60 @@ impl Grid {
             bars_known: self.bars_known(),
             moves: self.moves,
             settled: self.settled as f64 / RATE,
+        }
+    }
+}
+
+/// How like itself a stretch of music is so many samples on, for as many
+/// numbers of samples as `out` has room for, from `first` up: the mean of all
+/// products of two samples that far apart.
+///
+/// (Sixteen are summed side by side, which is several times as fast. Each is
+/// summed in the order it would be alone, so it is the same to the last bit.)
+pub(super) fn alike(samples: &[f32], first: usize, out: &mut [f32]) {
+    const ABREAST: usize = 16;
+    for (block, out) in out.chunks_mut(ABREAST).enumerate() {
+        let later = &samples[first + block * ABREAST..];
+        // (An empty sum is -0.0, as `Iterator::sum` has it.)
+        let mut sums = [-0.0f32; ABREAST];
+        let together = later.windows(ABREAST);
+        let done = together.len();
+        for (a, b) in samples.iter().zip(together) {
+            for (sum, b) in sums.iter_mut().zip(b) {
+                *sum += a * b;
+            }
+        }
+        // (The nearer ones go on for a few samples more.)
+        for (i, (out, sum)) in out.iter_mut().zip(sums).enumerate() {
+            let rest = samples[done..].iter().zip(&later[done + i..]);
+            *out = rest.fold(sum, |sum, (a, b)| sum + a * b) / (later.len() - i) as f32;
+        }
+    }
+}
+
+#[cfg(test)]
+mod likeness {
+    use super::*;
+
+    /// Side by side, to the last bit what each would be alone.
+    #[test]
+    fn is_the_same_side_by_side() {
+        let mut dice = crate::family::Dice::new(7);
+        for (n, first, last) in [
+            (1, 0, 0),
+            (9, 0, 8),
+            (200, 1, 199),
+            (400, 1, 300),
+            (1024, 1, 482),
+            (1600, 0, 482),
+        ] {
+            let samples: Vec<f32> = (0..n).map(|_| dice.roll() * 3.0 - 1.0).collect();
+            let mut out = vec![0.0; last + 1 - first];
+            alike(&samples, first, &mut out);
+            for (lag, out) in (first..).zip(out) {
+                let alone: f32 = samples[lag..].iter().zip(&samples).map(|(a, b)| a * b).sum();
+                assert_eq!(out.to_bits(), (alone / (n - lag) as f32).to_bits(), "{lag} of {n}");
+            }
         }
     }
 }

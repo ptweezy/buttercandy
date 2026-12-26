@@ -120,14 +120,20 @@ fn scene(uv: vec2f) -> vec3f {
   if (markX >= left - px && markX <= nowX + px) {
     let tick = ink(abs(p.x - markX), 0.5 * px, px) * sstep(BASE - 0.028, BASE - 0.026, p.y) * sstep(BASE + px, BASE, p.y);
     col += paperInk(0.62) * 1.4 * tick * shown;
-    let whole = i32(mark);
-    var s = numberText(whole / 60);
-    let n = numberLength(whole / 60);
-    s[n] = 58;
-    s[n + 1] = 48 + (whole % 60) / 10;
-    s[n + 2] = 48 + whole % 10;
     let lanesEnd = LANES - 5.0 * LANE;
-    col += paperInk(0.62) * 1.8 * label(p, vec2f(markX, lanesEnd - 0.085), 0.0085, px, s, n + 3, 0.5) * shown;
+    let foot = lanesEnd - 0.085;
+    let size = 0.0085;
+    // (Only as high as a label is, and a little more, is there one to write.)
+    let row = (p.y - foot) / size;
+    if (row > -0.01 && row < 7.01) {
+      let whole = i32(mark);
+      var s = numberText(whole / 60);
+      let n = numberLength(whole / 60);
+      s[n] = 58;
+      s[n + 1] = 48 + (whole % 60) / 10;
+      s[n + 2] = 48 + whole % 10;
+      col += paperInk(0.62) * 1.8 * label(p, vec2f(markX, foot), size, px, s, n + 3, 0.5) * shown;
+    }
   }
   // Now: a hairline down through the lanes.
   let nowLine = ink(abs(p.x - nowX), 0.5 * px, px) * sstep(LANES - 5.0 * LANE - 0.01, LANES - 5.0 * LANE, p.y)
@@ -177,6 +183,7 @@ fn scene(uv: vec2f) -> vec3f {
   if (p.y >= BASE - px) {
     var light = vec3f(0.0);
     let dy = (p.y - BASE) / squash;
+    let push = kickSum();
     for (var k = 0; k < arcs; k++) {
       let a = driveData(table + k);
       let outer = (a.y - a.x + a.z) * 0.5 * unit;
@@ -201,7 +208,7 @@ fn scene(uv: vec2f) -> vec3f {
       // A wide arch is filled more thinly, so that it does not hide the rest.
       let thin = clamp(0.35 / outer, 0.25, 1.0);
       let live = a.w;
-      light += c * (band * thin * (0.026 + live * (0.035 + 0.12 * kickSum() * react)) + edge * (0.45 + 0.7 * live));
+      light += c * (band * thin * (0.026 + live * (0.035 + 0.12 * push * react)) + edge * (0.45 + 0.7 * live));
     }
     col += light * sstep(left - 0.04, left, p.x) * shown;
   }

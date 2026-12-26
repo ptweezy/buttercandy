@@ -56,9 +56,9 @@ struct Globals {
   e: vec4f, // onset pulses: low, mid, high; harmony
   f: vec4f, // onset counts: low, mid, high; tonal
   beat_ages: vec4f,
-  low_ages: vec4f,
-  mid_ages: vec4f,
-  high_ages: vec4f,
+  kick_ages: vec4f,
+  snare_ages: vec4f,
+  hat_ages: vec4f,
   g: vec4f, // reactivity, bass line, tune, pitch
   note_ages: vec4f,
   kick_hits: vec4f,
@@ -90,6 +90,12 @@ struct Globals {
   drive: array<vec4f, 10>,
 }
 
+// (The u* variables further down are copies of these, to be read by name.
+// Where a loop picks from one by number, some graphics cards are quicker with
+// the block itself, `G.kick_ages[k]` for `uKickAges[k]`: they put the whole
+// copy in memory, at every pixel, to pick from it. Loops that gained nothing
+// by that read the copies, and a preset that changes a copy, as sprinkles
+// does, has to.)
 @group(0) @binding(0) var<uniform> G: Globals;
 @group(0) @binding(1) var tAudio: texture_2d<f32>;
 @group(0) @binding(2) var tHist: texture_2d<f32>;

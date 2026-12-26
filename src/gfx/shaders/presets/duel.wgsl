@@ -163,7 +163,7 @@ fn cubeBump(k: i32) -> f32 {
   let wait = BUMP_WAIT * f32(k);
   var push = 0.0;
   for (var i = 0; i < 4; i++) {
-    push += hitEnv(uKickAges[i] - wait, uKickHits[i], 0.06, 0.2);
+    push += hitEnv(G.kick_ages[i] - wait, G.kick_hits[i], 0.06, 0.2);
   }
   push = min(push, 1.2) * BUMP * (1.0 + 0.25 * f32(k));
   if (k == 0) {
@@ -263,7 +263,7 @@ fn facetLight(fc: Facet, t: f32, across: f32, low: f32, high: f32, g: vec2f, pxc
   var ribs = vec3f(0.0);
   let wait = max(t - 0.6, 0.0) / 9.0;
   for (var k = 0; k < 4; k++) {
-    let e = hitEnv(uKickAges[k] - wait, uKickHits[k], 0.06, 0.2);
+    let e = hitEnv(G.kick_ages[k] - wait, G.kick_hits[k], 0.06, 0.2);
     kick += e;
     ribs += kickCol(k) * e;
   }
@@ -386,9 +386,9 @@ fn duelRoom(q: vec2f) -> vec3f {
       if (k == 0) {
         var ring = vec3f(0.0);
         for (var i = 0; i < 4; i++) {
-          let age = uNoteAges[i];
+          let age = G.note_ages[i];
           let outward = 0.5 * (1.0 - exp(-age * 5.0)) * Rn / df;
-          ring += noteCol(i) * (exp(-pow((off - outward) / 0.012, 2.0)) * exp(-age / 0.3) * uNoteHits[i] * step(age, 2.0));
+          ring += noteCol(i) * (exp(-pow((off - outward) / 0.012, 2.0)) * exp(-age / 0.3) * G.note_hits[i] * step(age, 2.0));
         }
         col += noteLit() * (frame * 1.8) + ring * mix(0.4, 1.0, uReact);
       }

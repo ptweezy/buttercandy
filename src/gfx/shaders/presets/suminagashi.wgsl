@@ -202,6 +202,21 @@ fn dome(x: f32, ar: f32) -> f32 {
 fn prevSharp(uv: vec2f) -> vec3f {
   let sp = uv * uRes;
   let tc = floor(sp - 0.5) + 0.5;
+  // Never beyond the four texels around the sample. Without this the
+  // kernel's overshoot feeds on itself, frame after frame, and thin lines
+  // of ink brighten and break into beads.
+  let b = vec2i(tc);
+  let top = vec2i(textureDimensions(tPrev)) - vec2i(1, 1);
+  let a00 = textureLoad(tPrev, clamp(b, vec2i(0, 0), top), 0).rgb;
+  let a10 = textureLoad(tPrev, clamp(b + vec2i(1, 0), vec2i(0, 0), top), 0).rgb;
+  let a01 = textureLoad(tPrev, clamp(b + vec2i(0, 1), vec2i(0, 0), top), 0).rgb;
+  let a11 = textureLoad(tPrev, clamp(b + vec2i(1, 1), vec2i(0, 0), top), 0).rgb;
+  let lo = min(min(a00, a10), min(a01, a11));
+  let hi = max(max(a00, a10), max(a01, a11));
+  // Clear water, or one flat color: whatever the kernel says, it is this.
+  if (all(lo == hi)) {
+    return lo;
+  }
   let f = sp - tc;
   let w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
   let w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
@@ -220,16 +235,7 @@ fn prevSharp(uv: vec2f) -> vec3f {
   c += prev(vec2f(t0.x, t3.y)) * (w0.x * w3.y);
   c += prev(vec2f(t12.x, t3.y)) * (w12.x * w3.y);
   c += prev(vec2f(t3.x, t3.y)) * (w3.x * w3.y);
-  // Never beyond the four texels around the sample. Without this the
-  // kernel's overshoot feeds on itself, frame after frame, and thin lines
-  // of ink brighten and break into beads.
-  let b = vec2i(tc);
-  let top = vec2i(textureDimensions(tPrev)) - vec2i(1, 1);
-  let a00 = textureLoad(tPrev, clamp(b, vec2i(0, 0), top), 0).rgb;
-  let a10 = textureLoad(tPrev, clamp(b + vec2i(1, 0), vec2i(0, 0), top), 0).rgb;
-  let a01 = textureLoad(tPrev, clamp(b + vec2i(0, 1), vec2i(0, 0), top), 0).rgb;
-  let a11 = textureLoad(tPrev, clamp(b + vec2i(1, 1), vec2i(0, 0), top), 0).rgb;
-  return clamp(c, min(min(a00, a10), min(a01, a11)), max(max(a00, a10), max(a01, a11)));
+  return clamp(c, lo, hi);
 }
 
 // How far across the bath the pipette's tip is at time t.
@@ -300,13 +306,13 @@ fn scene(uv: vec2f) -> vec3f {
     var gain = 1.0;
     var size = 0.0;
     if (k < 4) {
-      a = uKickAges[k];
+      a = G.kick_ages[k];
       n = uKickN - f32(k);
-      size = uKickHits[k] * reach;
+      size = G.kick_hits[k] * reach;
       // A kick after a long gap (the drop, a lone kick in the intro) lands
       // as a much bigger drop than one in a run of kicks.
       if (k < 3) {
-        gain = 1.0 + 2.2 * mix(BIG0, 1.0, uReact) * sstep(0.7, 3.0, uKickAges[k + 1] - a);
+        gain = 1.0 + 2.2 * mix(BIG0, 1.0, uReact) * sstep(0.7, 3.0, G.kick_ages[k + 1] - a);
       }
     } else {
       // The marbler's own clock, while nothing is playing.
@@ -400,10 +406,10 @@ fn scene(uv: vec2f) -> vec3f {
     var size = 1.0;
     if (k < 4) {
       // A hit's age is 0 on the frame it is heard and dt on the next.
-      let a = uHatAges[k];
+      let a = G.hat_ages[k];
       n = uHatN - f32(k);
       land = a > 0.0 && a <= dt * 1.5;
-      size = mix(0.55, 1.0, uHatHits[k]);
+      size = mix(0.55, 1.0, G.hat_hits[k]);
     } else if (uIdle > 0.5) {
       n = floor(uTime / IDLE_H);
       land = uTime - n * IDLE_H < dt;
@@ -450,9 +456,9 @@ fn scene(uv: vec2f) -> vec3f {
     var size = 0.0;
     var land = false;
     if (k < 4) {
-      a = uSnareAges[k];
+      a = G.snare_ages[k];
       n = uSnareN - f32(k);
-      size = uSnareHits[k] * reach;
+      size = G.snare_hits[k] * reach;
       land = a > 0.0 && a <= dt * 1.5;
     } else {
       n = floor(uTime / IDLE_Q);

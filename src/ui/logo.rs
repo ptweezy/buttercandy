@@ -20,6 +20,7 @@
 //! drawn nowhere for now.
 
 use super::icons::{polygon, round_rect};
+use crate::crew;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Logo {
@@ -736,88 +737,89 @@ pub fn rasterize(logo: Logo, w: u32, h: u32) -> Vec<u8> {
         WrapEnd::new(l.body_x1, 1.0, tiny, scale),
     ];
 
-    let mut out = Vec::with_capacity((w * h * 4) as usize);
-    for py in 0..h {
-        for px in 0..w {
-            // Canvas pixel -> logo units.
-            let cx = (px as f32 + 0.5 - w as f32 * 0.5) / scale;
-            let cy = (py as f32 + 0.5 - h as f32 * 0.5) / scale;
-            let x = cx * cos + cy * sin + l.width * 0.5;
-            let y = -cx * sin + cy * cos + 0.5;
+    let pixel = |px: usize, py: usize| -> [u8; 4] {
+        // Canvas pixel -> logo units.
+        let cx = (px as f32 + 0.5 - w as f32 * 0.5) / scale;
+        let cy = (py as f32 + 0.5 - h as f32 * 0.5) / scale;
+        let x = cx * cos + cy * sin + l.width * 0.5;
+        let y = -cx * sin + cy * cos + 0.5;
 
-            let d_body = round_rect(
+        let d_body = round_rect(
+            x,
+            y,
+            l.body_x0,
+            BODY_Y0,
+            l.body_x1 - l.body_x0,
+            BODY_Y1 - BODY_Y0,
+            BODY_RADIUS,
+        );
+        let end = if x < l.width * 0.5 { &ends[0] } else { &ends[1] };
+        let (dx, dy) = end.local(x, y);
+        // Deep inside the block the wrapper end is too far off to matter.
+        let d_end = if dx > -0.2 { end.sdf(x, y) } else { f32::MAX };
+        // A smooth union: the paper is stretched taut from the end of
+        // the block to the twist, with no corner where it leaves.
+        let web = (1.0 - (d_body - d_end).abs() / 0.09).max(0.0);
+        let alpha = (0.5 - (d_body.min(d_end) - 0.0225 * web * web) * scale).clamp(0.0, 1.0);
+        if alpha <= 0.0 {
+            return [0; 4];
+        }
+
+        let on_body = (0.5 - d_body * scale).clamp(0.0, 1.0);
+        let mut color = if on_body < 1.0 {
+            end.paper(dx, dy, scale)
+        } else {
+            [0.0; 3]
+        };
+        if on_body > 0.0 {
+            // The butter: a soft block lit from overhead, with a glint
+            // along its top shoulder and its edges rounded off, the
+            // underside most.
+            let t = (y - BODY_Y0) / (BODY_Y1 - BODY_Y0);
+            let mut body = mix(BODY_TOP, BODY_BOTTOM, smoothstep(0.0, 1.0, t));
+            let glint = round_rect(
                 x,
                 y,
-                l.body_x0,
-                BODY_Y0,
-                l.body_x1 - l.body_x0,
-                BODY_Y1 - BODY_Y0,
-                BODY_RADIUS,
+                l.body_x0 + 0.11,
+                BODY_Y0 + 0.04,
+                l.body_x1 - l.body_x0 - 0.22,
+                0.03,
+                0.015,
             );
-            let end = if x < l.width * 0.5 { &ends[0] } else { &ends[1] };
-            let (dx, dy) = end.local(x, y);
-            // Deep inside the block the wrapper end is too far off to matter.
-            let d_end = if dx > -0.2 { end.sdf(x, y) } else { f32::MAX };
-            // A smooth union: the paper is stretched taut from the end of
-            // the block to the twist, with no corner where it leaves.
-            let web = (1.0 - (d_body - d_end).abs() / 0.09).max(0.0);
-            let alpha = (0.5 - (d_body.min(d_end) - 0.0225 * web * web) * scale).clamp(0.0, 1.0);
-            if alpha <= 0.0 {
-                out.extend_from_slice(&[0, 0, 0, 0]);
-                continue;
-            }
-
-            let on_body = (0.5 - d_body * scale).clamp(0.0, 1.0);
-            let mut color = if on_body < 1.0 {
-                end.paper(dx, dy, scale)
-            } else {
-                [0.0; 3]
-            };
-            if on_body > 0.0 {
-                // The butter: a soft block lit from overhead, with a glint
-                // along its top shoulder and its edges rounded off, the
-                // underside most.
-                let t = (y - BODY_Y0) / (BODY_Y1 - BODY_Y0);
-                let mut body = mix(BODY_TOP, BODY_BOTTOM, smoothstep(0.0, 1.0, t));
-                let glint = round_rect(
-                    x,
-                    y,
-                    l.body_x0 + 0.11,
-                    BODY_Y0 + 0.04,
-                    l.body_x1 - l.body_x0 - 0.22,
-                    0.03,
-                    0.015,
-                );
-                body = mix(body, SHEEN, 0.55 * smoothstep(0.04, -0.015, glint));
-                body = mix(
-                    body,
-                    BODY_EDGE,
-                    (0.25 + 0.55 * t) * smoothstep(-0.05 - 0.04 * t, 0.0, d_body),
-                );
-                // A shadow where the paper is pinched off the end of the block.
-                body = mix(body, BODY_EDGE, 0.5 * smoothstep(0.2, 0.0, dx.hypot(dy)));
-                color = mix(color, body, on_body);
-            }
-            // The gathers cross from the stretched paper on to the block: it
-            // is one sheet.
-            if dx > -0.2 && dx < end.twist {
-                color = mix(color, WRAP_DEEP, 0.5 * end.gathers(dx, dy, scale));
-            }
-
-            // The print: one ink, on the body only.
-            let d_ink = l.runs.iter().map(|r| r.sdf(x, y)).fold(f32::MAX, f32::min);
-            let ink = (0.5 - d_ink * scale).clamp(0.0, 1.0) * on_body;
-            color = mix(color, INK, ink);
-
-            out.extend_from_slice(&[
-                (color[0] * 255.0 + 0.5) as u8,
-                (color[1] * 255.0 + 0.5) as u8,
-                (color[2] * 255.0 + 0.5) as u8,
-                (alpha * 255.0 + 0.5) as u8,
-            ]);
+            body = mix(body, SHEEN, 0.55 * smoothstep(0.04, -0.015, glint));
+            body = mix(
+                body,
+                BODY_EDGE,
+                (0.25 + 0.55 * t) * smoothstep(-0.05 - 0.04 * t, 0.0, d_body),
+            );
+            // A shadow where the paper is pinched off the end of the block.
+            body = mix(body, BODY_EDGE, 0.5 * smoothstep(0.2, 0.0, dx.hypot(dy)));
+            color = mix(color, body, on_body);
         }
-    }
-    out
+        // The gathers cross from the stretched paper on to the block: it
+        // is one sheet.
+        if dx > -0.2 && dx < end.twist {
+            color = mix(color, WRAP_DEEP, 0.5 * end.gathers(dx, dy, scale));
+        }
+
+        // The print: one ink, on the body only.
+        let d_ink = l.runs.iter().map(|r| r.sdf(x, y)).fold(f32::MAX, f32::min);
+        let ink = (0.5 - d_ink * scale).clamp(0.0, 1.0) * on_body;
+        color = mix(color, INK, ink);
+
+        [
+            (color[0] * 255.0 + 0.5) as u8,
+            (color[1] * 255.0 + 0.5) as u8,
+            (color[2] * 255.0 + 0.5) as u8,
+            (alpha * 255.0 + 0.5) as u8,
+        ]
+    };
+
+    // (A big one is a good many milliseconds' work, and the window waits for
+    // it: a few threads share its rows.)
+    let threads = if w * h < 20_000 { 1 } else { crew::all().min(8) };
+    let row = |py: usize| (0..w as usize).map(|px| pixel(px, py)).collect::<Vec<_>>();
+    crew::share(h as usize, threads, row).concat().into_flattened()
 }
 
 // ---- the app icon ----------------------------------------------------------

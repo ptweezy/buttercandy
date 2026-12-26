@@ -94,6 +94,8 @@ const WOBBLE: f32 = 0.045;
 const SWAY: f32 = 0.07;
 // The snare: how fast its sheet of light crosses, in stage units a second.
 const CUT_SPEED: f32 = 6.0;
+// And how much of that light there has to be for it to show.
+const CUT_SHOWS: f32 = 0.002;
 const STAGE_C: vec3f = vec3f(0.0, 0.55, 0.0);
 
 var<private> gDrop: array<vec4f, 4>; // droplet centers and radii
@@ -240,17 +242,20 @@ fn setup() {
   // never as a flash of the whole jelly.
   let across = vec2f(cos(gCam.x), sin(gCam.x));
   let along = vec2f(-across.y, across.x);
-  for (var k = 0; k < 4; k++) {
-    let seed = uSnareN - f32(k);
-    let turn = (hash21(vec2f(seed, 2.9)) - 0.5) * 1.9;
-    let tilt = (hash21(vec2f(seed, 8.3)) - 0.5) * 1.1;
-    let side = sign(hash21(vec2f(seed, 5.1)) - 0.5);
-    let nh = across * cos(turn) + along * sin(turn);
-    gCutN[k] = normalize(vec3f(nh.x, tilt, nh.y)) * side;
-    gCutC[k] = (uSnareAges[k] - 0.06) * CUT_SPEED * mix(0.6, 1.0, uReact);
-    gCutE[k] = snareEnv(k);
-  }
+  gCutE = vec4f(snareEnv(0), snareEnv(1), snareEnv(2), snareEnv(3));
   gCut = gCutE.x + gCutE.y + gCutE.z + gCutE.w;
+  // (Where they are is asked only while they show.)
+  if (gCut > CUT_SHOWS) {
+    for (var k = 0; k < 4; k++) {
+      let seed = uSnareN - f32(k);
+      let turn = (hash21(vec2f(seed, 2.9)) - 0.5) * 1.9;
+      let tilt = (hash21(vec2f(seed, 8.3)) - 0.5) * 1.1;
+      let side = sign(hash21(vec2f(seed, 5.1)) - 0.5);
+      let nh = across * cos(turn) + along * sin(turn);
+      gCutN[k] = normalize(vec3f(nh.x, tilt, nh.y)) * side;
+      gCutC[k] = (uSnareAges[k] - 0.06) * CUT_SPEED * mix(0.6, 1.0, uReact);
+    }
+  }
 
   // HATS.
   gTick = vec4f(hatEnv(0), hatEnv(1), hatEnv(2), hatEnv(3));
@@ -756,7 +761,7 @@ fn shadeBody(pos: vec3f, n: vec3f, rd: vec3f, pxw: f32) -> vec3f {
     col += gSpark * 6.0 * sstep(0.22, 0.6, q.y / gTop) * onBody;
   }
   // SNARE: the sheet of light strikes the skin and shows as a slice inside.
-  if (gCut > 0.002) {
+  if (gCut > CUT_SHOWS) {
     col += cut(pos) * 3.2 + cutInside(pos, tr, len) * 0.4;
   }
   return col;
@@ -848,7 +853,7 @@ fn scene(uv: vec2f) -> vec3f {
     col = floorDiffuse(fp, sh, pool(fp, focus)) + refl * f;
     col += ring * 0.3 / (1.0 + 0.3 * r);
     // SNARE: the sheet of light strikes the floor in a straight line.
-    if (gCut > 0.002) {
+    if (gCut > CUT_SHOWS) {
       col += cut(fp) * exp(-r * r * 0.10);
     }
   } else {

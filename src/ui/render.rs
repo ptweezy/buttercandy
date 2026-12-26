@@ -200,6 +200,10 @@ impl UiRenderer {
 
     /// Upload this frame's quads. `size` is the target size in pixels.
     pub fn prepare(&mut self, gpu: &Gpu, quads: &[Quad], size: (u32, u32), scene: &Scene) {
+        if quads.is_empty() {
+            (self.count, self.bind) = (0, None);
+            return;
+        }
         if quads.len() > self.capacity {
             self.capacity = quads.len().next_power_of_two();
             self.instances = instance_buffer(&gpu.device, self.capacity);

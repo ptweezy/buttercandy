@@ -54,8 +54,10 @@
 //! by chance. What is told is that the sound changed and stayed changed,
 //! which is what a picture wants to know.
 
+use std::sync::{Arc, LazyLock};
+
 use super::analysis::AGE_CAP;
-use super::net::Follower;
+use super::net::{Follower, Net};
 
 /// The form net's answers at a look (`teach/teach_form.py`): how likely
 /// it is that the song last went over to another part each of `SINCE`
@@ -206,7 +208,9 @@ pub fn net() -> Option<Follower> {
         }
         None => {}
     }
-    Some(Follower::read(include_bytes!("form.bin")).expect("form.bin is no net"))
+    static NET: LazyLock<Arc<Net>> =
+        LazyLock::new(|| Net::read(include_bytes!("form.bin")).expect("form.bin is no net"));
+    Some(Follower::of(&NET))
 }
 
 /// A number a test may set by name, to try another.

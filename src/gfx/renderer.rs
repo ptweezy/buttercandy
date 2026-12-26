@@ -16,6 +16,7 @@ use super::presets::{self, MAX_LAYERS, PRESETS, Preset};
 use crate::audio::analysis::{Analysis, BINS, HIST_H, HIST_W, ROWS};
 use crate::audio::sense::Sense;
 use crate::colors::Colors;
+use crate::crew;
 use crate::family;
 use crate::palette::{PALETTE_TEXELS, Palette};
 
@@ -39,9 +40,9 @@ struct Globals {
     e: [f32; 4],
     f: [f32; 4],
     beat_ages: [f32; 4],
-    low_ages: [f32; 4],
-    mid_ages: [f32; 4],
-    high_ages: [f32; 4],
+    kick_ages: [f32; 4],
+    snare_ages: [f32; 4],
+    hat_ages: [f32; 4],
     g: [f32; 4],
     note_ages: [f32; 4],
     kick_hits: [f32; 4],
@@ -99,9 +100,9 @@ impl Globals {
             ],
             f: [low.count, mid.count, high.count, analysis.tonal],
             beat_ages: analysis.beat.ages,
-            low_ages: low.ages,
-            mid_ages: mid.ages,
-            high_ages: high.ages,
+            kick_ages: low.ages,
+            snare_ages: mid.ages,
+            hat_ages: high.ages,
             g: [react, analysis.bassline, analysis.melody, analysis.pitch],
             note_ages: analysis.note.ages,
             kick_hits: low.hits,
@@ -479,6 +480,33 @@ fn compile_preset(
     }
 }
 
+/// A preset's pipeline and, if it keeps state, that of its second pass.
+type Compiled = (Option<wgpu::RenderPipeline>, Option<wgpu::RenderPipeline>);
+
+/// Compile every preset; a broken one is skipped, not fatal. The driver
+/// takes seconds over them the first time it sees them, so a few threads
+/// share them: only a few, as each takes a good deal of memory. (Not with
+/// OpenGL: wgpu lets one thread at a time at its one context, and panics when
+/// another has waited for some seconds. Nor with DirectX, whose compiler is
+/// not made to be shared.)
+fn compile_presets(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    layers_layout: &wgpu::PipelineLayout,
+) -> Vec<Compiled> {
+    let threads = match device.adapter_info().backend {
+        wgpu::Backend::Metal => 4,
+        wgpu::Backend::Vulkan => 3,
+        _ => 1,
+    };
+    crew::share(PRESETS.len(), threads.min(crew::all()), |i| {
+        let p = &PRESETS[i];
+        compile_preset(device, layout, layers_layout, p, p.source)
+            .inspect_err(|err| log::error!("preset '{}' failed to compile:\n{err}", p.id))
+            .map_or((None, None), |(main, show)| (Some(main), show))
+    })
+}
+
 /// The size of a slot's feedback pair: the picture's (`scene`), or for a
 /// preset that keeps a fixed number of rows of state, that many rows in the
 /// shape of the window (`out`), which the render scale does not change.
@@ -757,14 +785,8 @@ impl Renderer {
             None,
         );
 
-        // Compile every preset up front; a broken one is skipped, not fatal.
-        let (preset_pipelines, show_pipelines) = PRESETS
-            .iter()
-            .map(|p| {
-                compile_preset(device, &preset_layout, &layers_layout, p, p.source)
-                    .inspect_err(|err| log::error!("preset '{}' failed to compile:\n{err}", p.id))
-                    .map_or((None, None), |(main, show)| (Some(main), show))
-            })
+        let (preset_pipelines, show_pipelines) = compile_presets(device, &preset_layout, &layers_layout)
+            .into_iter()
             .unzip();
 
         let (slots, bloom, frame, backdrop, scene_size) =
@@ -1313,7 +1335,8 @@ impl Renderer {
         })
     }
 
-    /// Render one frame of the visualizer into `frame` and refresh the backdrop.
+    /// Render one frame of the visualizer into `frame`, and refresh the
+    /// backdrop where there is `glass` to see it through.
     pub fn render(
         &mut self,
         gpu: &Gpu,
@@ -1321,6 +1344,7 @@ impl Renderer {
         analysis: &mut Analysis,
         time: f32,
         dt: f32,
+        glass: bool,
     ) {
         let dt = dt.clamp(0.0005, 0.05);
         write_texture(&gpu.queue, &self.audio_tex, 1, &analysis.tex);
@@ -1389,24 +1413,27 @@ impl Renderer {
         };
 
         // Bloom: threshold + downsample, then accumulate back up the chain.
-        {
-            let bind = self.post_bind(gpu, a, b, a);
-            let mut pass = begin(encoder, &self.bloom[0].view, true);
-            pass.set_pipeline(&self.prefilter);
-            pass.set_bind_group(0, &bind, &[]);
-            pass.draw(0..3, 0..1);
-        }
-        for i in 1..self.bloom.len() {
-            let mut pass = begin(encoder, &self.bloom[i].view, true);
-            pass.set_pipeline(&self.bloom_down);
-            pass.set_bind_group(0, &self.bloom[i - 1].bind, &[]);
-            pass.draw(0..3, 0..1);
-        }
-        for i in (0..self.bloom.len() - 1).rev() {
-            let mut pass = begin(encoder, &self.bloom[i].view, false);
-            pass.set_pipeline(&self.bloom_up);
-            pass.set_bind_group(0, &self.bloom[i + 1].bind, &[]);
-            pass.draw(0..3, 0..1);
+        // (With the glow turned off, the composite adds none of it.)
+        if self.glow > 0.0 {
+            {
+                let bind = self.post_bind(gpu, a, b, a);
+                let mut pass = begin(encoder, &self.bloom[0].view, true);
+                pass.set_pipeline(&self.prefilter);
+                pass.set_bind_group(0, &bind, &[]);
+                pass.draw(0..3, 0..1);
+            }
+            for i in 1..self.bloom.len() {
+                let mut pass = begin(encoder, &self.bloom[i].view, true);
+                pass.set_pipeline(&self.bloom_down);
+                pass.set_bind_group(0, &self.bloom[i - 1].bind, &[]);
+                pass.draw(0..3, 0..1);
+            }
+            for i in (0..self.bloom.len() - 1).rev() {
+                let mut pass = begin(encoder, &self.bloom[i].view, false);
+                pass.set_pipeline(&self.bloom_up);
+                pass.set_bind_group(0, &self.bloom[i + 1].bind, &[]);
+                pass.draw(0..3, 0..1);
+            }
         }
 
         {
@@ -1418,22 +1445,24 @@ impl Renderer {
         }
 
         // Backdrop: blur the finished frame for the glass panels.
-        for i in 0..self.backdrop.len() {
-            let src = if i == 0 {
-                &self.frame.bind
-            } else {
-                &self.backdrop[i - 1].bind
-            };
-            let mut pass = begin(encoder, &self.backdrop[i].view, true);
-            pass.set_pipeline(&self.blur_down);
-            pass.set_bind_group(0, src, &[]);
-            pass.draw(0..3, 0..1);
-        }
-        for i in (1..self.backdrop.len() - 1).rev() {
-            let mut pass = begin(encoder, &self.backdrop[i].view, true);
-            pass.set_pipeline(&self.blur_up);
-            pass.set_bind_group(0, &self.backdrop[i + 1].bind, &[]);
-            pass.draw(0..3, 0..1);
+        if glass {
+            for i in 0..self.backdrop.len() {
+                let src = if i == 0 {
+                    &self.frame.bind
+                } else {
+                    &self.backdrop[i - 1].bind
+                };
+                let mut pass = begin(encoder, &self.backdrop[i].view, true);
+                pass.set_pipeline(&self.blur_down);
+                pass.set_bind_group(0, src, &[]);
+                pass.draw(0..3, 0..1);
+            }
+            for i in (1..self.backdrop.len() - 1).rev() {
+                let mut pass = begin(encoder, &self.backdrop[i].view, true);
+                pass.set_pipeline(&self.blur_up);
+                pass.set_bind_group(0, &self.backdrop[i + 1].bind, &[]);
+                pass.draw(0..3, 0..1);
+            }
         }
     }
 
@@ -1444,13 +1473,15 @@ impl Renderer {
         pass.draw(0..3, 0..1);
     }
 
-    /// The blurred copy of the frame, for frosted-glass panels.
+    /// The blurred copy of the frame, for frosted-glass panels. (Of the last
+    /// frame that was drawn with glass in it.)
     pub fn backdrop_view(&self) -> &wgpu::TextureView {
         &self.backdrop[1].view
     }
 
     /// The frame at half size, which blurs it only very slightly: what
-    /// lightly frosted glass builds its haze from.
+    /// lightly frosted glass builds its haze from. (Of the last frame that was
+    /// drawn with glass in it.)
     pub fn backdrop_soft_view(&self) -> &wgpu::TextureView {
         &self.backdrop[0].view
     }
@@ -1508,9 +1539,9 @@ mod tests {
             ("e", offset_of!(Globals, e)),
             ("f", offset_of!(Globals, f)),
             ("beat_ages", offset_of!(Globals, beat_ages)),
-            ("low_ages", offset_of!(Globals, low_ages)),
-            ("mid_ages", offset_of!(Globals, mid_ages)),
-            ("high_ages", offset_of!(Globals, high_ages)),
+            ("kick_ages", offset_of!(Globals, kick_ages)),
+            ("snare_ages", offset_of!(Globals, snare_ages)),
+            ("hat_ages", offset_of!(Globals, hat_ages)),
             ("g", offset_of!(Globals, g)),
             ("note_ages", offset_of!(Globals, note_ages)),
             ("kick_hits", offset_of!(Globals, kick_hits)),

@@ -343,44 +343,13 @@ fn sprinkle(v: vec2f, kind: f32, hB: vec2f, hC: vec2f, sz: f32, R: f32, px: f32,
   let dif = mix(lo, clamp(dot(n, Ll) * 0.65 + 0.35, 0.0, 1.0), sharp);
   let edge = mix(1.0, 0.6 + 0.4 * nz, sharp);
 
-  // Color. With music, a piece is its voice's color, in a shade of its own:
-  // dull and dim at rest, the full color while the voice plays. A veil at the
-  // lens is the BASS's, and swells from the bottom of the frame. With nothing
-  // playing the jar is scenery: each piece has a note, which places it in the
-  // palette (a fifth apart is one step apart, and one piece in eight takes
-  // the color opposite, as an accent) and lights it when it sounds.
+  // How strongly it is lit: by its own voice, and a veil at the lens by the
+  // BASS, which swells from the bottom of the frame.
   let live = 1.0 - uIdle;
   let swell = veil * gBass * bassPlace(ctr.y);
   let on = act + swell;
-  let mine = shadeOf(voice, hC.x);
-  let bass = shadeOf(BASS, hC.x);
-  let vcol = mix(mine, bass, swell / (on + 1e-4));
-  let rcol = mix(mine, bass, veil);
-  let dull = mix(vec3f(dot(rcol, vec3f(0.3, 0.5, 0.2))), rcol, 0.38 * (1.0 - 0.6 * veil)) * 0.6;
-  let scen = palOf(gHue + fract(pc * 7.0 / 12.0) * 0.32 + select(0.0, 0.5, hB.y > 0.88), hC.y);
-  let tint = mix(mix(dull, scen, uIdle), vcol, sstep(0.0, 0.4, on) * live);
-  let glow = gain * on + uIdle * chroma(i32(pc));
-  // Out of focus a piece is a veil over what is behind it. Unlit veils are
-  // all about as bright as each other: darker ones only muddy the picture,
-  // and a lit one right at the lens would flood it.
+  // Out of focus a piece is a veil over what is behind it.
   let soft = sstep(rin, 3.0 * rin, w);
-  let lum = max(0.42 + glow * (1.0 - 0.45 * soft), mix(0.65, 0.95, uIdle) * soft);
-  var rgb = tint * (0.2 + 0.8 * dif) * edge * lum;
-  // Translucency: light coming through the rim.
-  rgb += tint * tint * n2 * n2 * 0.3 * sharp * (0.2 + lum);
-  // Balls are boiled sweets: each one is a lens holding a small upside-down
-  // picture of the jar (the previous frame), which holds balls of its own.
-  // What it sees is capped, so the picture within the picture can only fade.
-  if (glass * sharp > 0.0) {
-    let dv = vec2f(gAx.x * v.x - gAx.y * v.y, gAx.y * v.x + gAx.x * v.y) * gInv;
-    let seen = min(prev(unaspect(gP0 - dv * (1.0 + 4.0 * (1.0 + 0.8 * n2 * n2)))), vec3f(1.2));
-    rgb = mix(rgb, rgb * 0.45 + seen * tint * 0.9, glass * sharp * (1.0 - 0.5 * sstep(0.0, 0.5, on)));
-  }
-  // A broad sheen under the hard highlight.
-  let sheen = max(dot(n, Hl), 0.0);
-  let sh2 = sheen * sheen;
-  let sh4 = sh2 * sh2;
-  rgb += mix(vec3f(1.0), tint, 0.5) * (0.22 * sharp * sh4 * sh4 * sh4 * sh2);
 
   // Coverage: the silhouette convolved with the aperture disc.
   let m = min(w, rin);
@@ -407,9 +376,47 @@ fn sprinkle(v: vec2f, kind: f32, hB: vec2f, hC: vec2f, sz: f32, R: f32, px: f32,
   let a1 = 4.0 * hh * Rh + PI * Rh * Rh;
   var hl = min(3.5 * gloss * a0 / a1, 1.5) * sstep(Rh + hs, Rh - hs, dh);
   hl *= (1.0 + 0.9 * softh * sstep(0.55 * Rh, Rh, dh)) * mix(1.0, keep, softh);
-  let scol = mix(vec3f(1.0), tint, 0.3 + 0.5 * softh);
   hl += flare * (1.0 - softh);
 
+  // (All round a piece there is only its shadow, which has no color.)
+  if (a == 0.0 && hl == 0.0) {
+    return vec4f(0.0, 0.0, 0.0, sh);
+  }
+
+  // Color. With music, a piece is its voice's color, in a shade of its own:
+  // dull and dim at rest, the full color while the voice plays. A veil at the
+  // lens is the BASS's. With nothing playing the jar is scenery: each piece
+  // has a note, which places it in the palette (a fifth apart is one step
+  // apart, and one piece in eight takes the color opposite, as an accent) and
+  // lights it when it sounds.
+  let mine = shadeOf(voice, hC.x);
+  let bass = shadeOf(BASS, hC.x);
+  let vcol = mix(mine, bass, swell / (on + 1e-4));
+  let rcol = mix(mine, bass, veil);
+  let dull = mix(vec3f(dot(rcol, vec3f(0.3, 0.5, 0.2))), rcol, 0.38 * (1.0 - 0.6 * veil)) * 0.6;
+  let scen = palOf(gHue + fract(pc * 7.0 / 12.0) * 0.32 + select(0.0, 0.5, hB.y > 0.88), hC.y);
+  let tint = mix(mix(dull, scen, uIdle), vcol, sstep(0.0, 0.4, on) * live);
+  let glow = gain * on + uIdle * chroma(i32(pc));
+  // Unlit veils are all about as bright as each other: darker ones only muddy
+  // the picture, and a lit one right at the lens would flood it.
+  let lum = max(0.42 + glow * (1.0 - 0.45 * soft), mix(0.65, 0.95, uIdle) * soft);
+  var rgb = tint * (0.2 + 0.8 * dif) * edge * lum;
+  // Translucency: light coming through the rim.
+  rgb += tint * tint * n2 * n2 * 0.3 * sharp * (0.2 + lum);
+  // Balls are boiled sweets: each one is a lens holding a small upside-down
+  // picture of the jar (the previous frame), which holds balls of its own.
+  // What it sees is capped, so the picture within the picture can only fade.
+  if (glass * sharp > 0.0) {
+    let dv = vec2f(gAx.x * v.x - gAx.y * v.y, gAx.y * v.x + gAx.x * v.y) * gInv;
+    let seen = min(prev(unaspect(gP0 - dv * (1.0 + 4.0 * (1.0 + 0.8 * n2 * n2)))), vec3f(1.2));
+    rgb = mix(rgb, rgb * 0.45 + seen * tint * 0.9, glass * sharp * (1.0 - 0.5 * sstep(0.0, 0.5, on)));
+  }
+  // A broad sheen under the hard highlight.
+  let sheen = max(dot(n, Hl), 0.0);
+  let sh2 = sheen * sheen;
+  let sh4 = sh2 * sh2;
+  rgb += mix(vec3f(1.0), tint, 0.5) * (0.22 * sharp * sh4 * sh4 * sh4 * sh2);
+  let scol = mix(vec3f(1.0), tint, 0.3 + 0.5 * softh);
   return vec4f(rgb * a + scol * hl, a + sh * (1.0 - a));
 }
 

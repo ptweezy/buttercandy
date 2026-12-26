@@ -85,7 +85,7 @@ macro_rules! preset {
     };
 }
 
-pub const PRESETS: &[Preset] = &[
+pub static PRESETS: &[Preset] = &[
     preset!(LIQUIDIC, "suminagashi", "Suminagashi", "buttercandy", (1, 0)),
     Preset {
         stateful: true,

@@ -114,6 +114,14 @@ const RAD: array<f32, 10> = array<f32, 10>(1.0808, 0.8252, 0.6174, 0.4599, 0.309
 // Room round that sphere for what is drawn off the branches: their own
 // width, the plums that hang from them, the blossom.
 const PAD: array<f32, 10> = array<f32, 10>(0.14, 0.085, 0.085, 0.085, 0.07, 0.058, 0.048, 0.034, 0.034, 0.034);
+// The four of them, level by level.
+const LEVEL: array<vec4f, 10> = array<vec4f, 10>(
+  vec4f(LEN[0], CTR[0], RAD[0], PAD[0]), vec4f(LEN[1], CTR[1], RAD[1], PAD[1]),
+  vec4f(LEN[2], CTR[2], RAD[2], PAD[2]), vec4f(LEN[3], CTR[3], RAD[3], PAD[3]),
+  vec4f(LEN[4], CTR[4], RAD[4], PAD[4]), vec4f(LEN[5], CTR[5], RAD[5], PAD[5]),
+  vec4f(LEN[6], CTR[6], RAD[6], PAD[6]), vec4f(LEN[7], CTR[7], RAD[7], PAD[7]),
+  vec4f(LEN[8], CTR[8], RAD[8], PAD[8]), vec4f(LEN[9], CTR[9], RAD[9], PAD[9]),
+);
 // Foot to twig tip along the branches.
 const STOT: f32 = 1.44;
 
@@ -248,10 +256,7 @@ fn walk(p: vec2f, roots: bool) -> Light {
   out.body = vec3f(0.0);
   out.add = vec3f(0.0);
   out.cover = 0.0;
-  var tLen = LEN;
-  var tCtr = CTR;
-  var tRad = RAD;
-  var tPad = PAD;
+  var level = LEVEL;
   let nlev = select(NLEV, NLEV - 2, roots);
   // Half the width of the trunk, and what a branch keeps of it at each fork.
   // BASS: the roots swell.
@@ -268,15 +273,13 @@ fn walk(p: vec2f, roots: bool) -> Light {
   let az = gAz + select(0.0, 1.3, roots);
   var u = vec3f(cos(az), 0.0, sin(az));
   var m = vec4f(0.0);
-  let c0 = o.xy + d.xy * tCtr[0];
-  let r0 = tRad[0] + tPad[0];
+  let c0 = o.xy + d.xy * level[0].y;
+  let r0 = level[0].z + level[0].w;
   var have = dot(p - c0, p - c0) < r0 * r0;
-  // Branches put by, to come back to.
-  var so: array<vec3f, 10>;
-  var sq: array<vec3f, 10>;
-  var sd: array<vec3f, 10>;
-  var su: array<vec3f, 10>;
-  var sm: array<vec4f, 10>;
+  // Branches put by, to come back to. (Four to a branch, in one array: of
+  // several small ones some graphics compilers keep every element in a
+  // register, and pick through them all at each use.)
+  var put: array<vec4f, 40>;
   var sp = 0;
 
   for (var it = 0; it < 1100; it++) {
@@ -285,18 +288,22 @@ fn walk(p: vec2f, roots: bool) -> Light {
         break;
       }
       sp -= 1;
-      o = so[sp];
-      dp = sq[sp];
-      d = sd[sp];
-      u = su[sp];
-      m = sm[sp];
+      let p0 = put[4 * sp];
+      let p1 = put[4 * sp + 1];
+      let p2 = put[4 * sp + 2];
+      let p3 = put[4 * sp + 3];
+      o = p0.xyz;
+      dp = p1.xyz;
+      d = p2.xyz;
+      u = p3.xyz;
+      m = vec4f(p0.w, p1.w, p2.w, p3.w);
     }
     have = false;
     let ni = i32(m.x);
     let n = m.x;
     let ju = u32(m.y);
     let hn = ih(u32(ni), ju, 0u);
-    let L = tLen[ni] * select(0.84 + 0.32 * bits(hn, 0u), 1.0, ni == 0);
+    let L = level[ni].x * select(0.84 + 0.32 * bits(hn, 0u), 1.0, ni == 0);
     // The branch leaves along its parent's direction and bends into its own:
     // a curve from o by way of cc to e.
     let cc = o + dp * (0.5 * L);
@@ -492,17 +499,16 @@ fn walk(p: vec2f, roots: bool) -> Light {
         dk = normalize(dk);
         kd[k] = dk;
         // Is the pixel inside the sphere that holds all that grows from it?
-        let c = e.xy + (d.xy + dk.xy) * (0.5 * tCtr[nc]);
-        let rad = tRad[nc] + tPad[nc];
+        let c = e.xy + (d.xy + dk.xy) * (0.5 * level[nc].y);
+        let rad = level[nc].z + level[nc].w;
         keep[k] = dot(p - c, p - c) < rad * rad;
       }
       // Go on into one child; put the other by if it is wanted too.
       if (keep[0] && keep[1]) {
-        so[sp] = e;
-        sq[sp] = d;
-        sd[sp] = kd[1];
-        su[sp] = normalize(u1 - kd[1] * dot(u1, kd[1]));
-        sm[sp] = vec4f(n + 1.0, f32(ju * 2u + 1u), m.z + L, crackOn);
+        put[4 * sp] = vec4f(e, n + 1.0);
+        put[4 * sp + 1] = vec4f(d, f32(ju * 2u + 1u));
+        put[4 * sp + 2] = vec4f(kd[1], m.z + L);
+        put[4 * sp + 3] = vec4f(normalize(u1 - kd[1] * dot(u1, kd[1])), crackOn);
         sp += 1;
       }
       if (keep[0] || keep[1]) {

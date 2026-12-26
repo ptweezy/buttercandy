@@ -150,7 +150,11 @@ fn scene(uv: vec2f) -> vec3f {
         // A thread begins here: a short end, not linked back.
         reach = sstep(0.7, 0.2, u);
       }
-      let d = abs(h - y) * uRes.y / sqrt(1.0 + slope * slope);
+      // (None is seen further off than 2.35 pixels: at most 1.85 to either
+      // side, see `w`, and half a pixel of soft edge.)
+      let off = abs(h - y) * uRes.y;
+      if (off > 2.4 * (1.0 + abs(slope))) { continue; }
+      let d = off / sqrt(1.0 + slope * slope);
       let loud = pk.y;
       let kind = i32(pk.w) % 4;
       let w = select(0.35 + 1.5 * loud, 0.35 + 0.4 * loud, kind == 3);

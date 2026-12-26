@@ -53,6 +53,51 @@ fn instance(mut options: wgpu::InstanceDescriptor) -> wgpu::Instance {
     wgpu::Instance::new(options)
 }
 
+/// Where wgpu ranks a kind of card when it is asked for the fastest (1 is
+/// best): as `request_adapter` in instance.rs of wgpu-core 30.0.2 has it.
+fn rank(kind: wgpu::DeviceType) -> u8 {
+    match kind {
+        wgpu::DeviceType::DiscreteGpu => 1,
+        wgpu::DeviceType::IntegratedGpu => 2,
+        wgpu::DeviceType::Other => 3,
+        wgpu::DeviceType::VirtualGpu => 4,
+        wgpu::DeviceType::Cpu => 5,
+    }
+}
+
+/// The best card there is, as `ask` finds it (with whatever else it makes on
+/// the way) and `kind` knows it. It is the one wgpu picks from all the
+/// backends at once: the best, and of equals the one of the earlier backend,
+/// in this order. But a backend is only started if it may yet know of a
+/// better card than those before it, since that takes time and memory.
+fn best_card<T>(
+    options: impl Fn() -> wgpu::InstanceDescriptor,
+    ask: impl Fn(wgpu::InstanceDescriptor) -> Result<T, String>,
+    kind: impl Fn(&T) -> wgpu::DeviceType,
+) -> Result<T, String> {
+    let mut found = Vec::new();
+    // (The best it can know of comes with each. OpenGL calls no card discrete.)
+    for (backends, best) in [
+        (wgpu::Backends::VULKAN | wgpu::Backends::METAL, 1),
+        (wgpu::Backends::DX12, 1),
+        (wgpu::Backends::GL, 2),
+    ] {
+        if found.iter().any(|card| rank(kind(card)) <= best) {
+            continue;
+        }
+        let mut options = options();
+        options.backends &= backends;
+        if !options.backends.is_empty() {
+            found.extend(ask(options));
+        }
+    }
+    match found.into_iter().min_by_key(|card| rank(kind(card))) {
+        Some(best) => Ok(best),
+        // (Asked all at once, they say best what is wrong.)
+        None => ask(options()),
+    }
+}
+
 impl Gpu {
     /// A device plus a surface for `window`. The OpenGL backend needs the
     /// `display` the window lives on (on Wayland, at least); the others
@@ -61,29 +106,39 @@ impl Gpu {
         window: Arc<Window>,
         display: winit::event_loop::OwnedDisplayHandle,
     ) -> Result<(Gpu, wgpu::Surface<'static>, wgpu::Adapter), String> {
-        let instance = instance(wgpu::InstanceDescriptor::new_with_display_handle_from_env(Box::new(
-            display,
-        )));
-        let surface = instance
-            .create_surface(window)
-            .map_err(|e| format!("could not create a surface: {e}"))?;
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            compatible_surface: Some(&surface),
-            ..Default::default()
-        }))
-        .map_err(|e| format!("no compatible GPU found: {e}"))?;
+        let (surface, adapter) = best_card(
+            || wgpu::InstanceDescriptor::new_with_display_handle_from_env(Box::new(display.clone())),
+            |options| {
+                let instance = instance(options);
+                let surface = instance
+                    .create_surface(window.clone())
+                    .map_err(|e| format!("could not create a surface: {e}"))?;
+                let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                    power_preference: wgpu::PowerPreference::HighPerformance,
+                    compatible_surface: Some(&surface),
+                    ..Default::default()
+                }))
+                .map_err(|e| format!("no compatible GPU found: {e}"))?;
+                Ok((surface, adapter))
+            },
+            |(_, adapter)| adapter.get_info().device_type,
+        )?;
         Ok((request_device(&adapter)?, surface, adapter))
     }
 
     /// A device with no window, for offscreen rendering.
     pub fn headless() -> Result<Gpu, String> {
-        let instance = instance(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            ..Default::default()
-        }))
-        .map_err(|e| format!("no GPU found: {e}"))?;
+        let adapter = best_card(
+            wgpu::InstanceDescriptor::new_without_display_handle_from_env,
+            |options| {
+                pollster::block_on(instance(options).request_adapter(&wgpu::RequestAdapterOptions {
+                    power_preference: wgpu::PowerPreference::HighPerformance,
+                    ..Default::default()
+                }))
+                .map_err(|e| format!("no GPU found: {e}"))
+            },
+            |adapter| adapter.get_info().device_type,
+        )?;
         request_device(&adapter)
     }
 
@@ -159,4 +214,62 @@ pub fn pick_surface_format(caps: &wgpu::SurfaceCapabilities) -> wgpu::TextureFor
         .copied()
         .find(|f| !f.is_srgb())
         .unwrap_or(caps.formats[0])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wgpu::{Backends, DeviceType, InstanceDescriptor};
+
+    /// Whatever cards Vulkan, DirectX and OpenGL know of, it is the best of
+    /// them all that is found, and none is asked that can't know of a better
+    /// one than was found.
+    #[test]
+    fn the_best_card_is_found_without_asking_in_vain() {
+        use DeviceType::{Cpu, DiscreteGpu as Discrete, IntegratedGpu as Integrated, Other};
+        const VULKAN: Backends = Backends::VULKAN.union(Backends::METAL);
+        const DIRECTX: Backends = Backends::DX12;
+        const OPENGL: Backends = Backends::GL;
+        for (known, best, asked) in [
+            ([Some(Discrete), Some(Discrete), Some(Other)], VULKAN, 1),
+            ([Some(Integrated), Some(Discrete), Some(Other)], DIRECTX, 2),
+            ([Some(Integrated), Some(Integrated), Some(Integrated)], VULKAN, 2),
+            ([None, Some(Integrated), Some(Integrated)], DIRECTX, 2),
+            ([Some(Cpu), None, Some(Integrated)], OPENGL, 3),
+            ([Some(Cpu), Some(Cpu), Some(Other)], OPENGL, 3),
+            ([Some(Cpu), None, Some(Cpu)], VULKAN, 3),
+            ([None, None, Some(Other)], OPENGL, 3),
+        ] {
+            let calls = std::cell::Cell::new(0);
+            let ask = |options: InstanceDescriptor| -> Result<(Backends, DeviceType), String> {
+                calls.set(calls.get() + 1);
+                let backend = [VULKAN, DIRECTX, OPENGL].iter().position(|&b| b == options.backends);
+                let kind = known[backend.expect("asked one by one")];
+                Ok((options.backends, kind.ok_or("no such card")?))
+            };
+            let found = best_card(InstanceDescriptor::new_without_display_handle, ask, |card| card.1);
+            assert_eq!((found.unwrap().0, calls.get()), (best, asked), "{known:?}");
+        }
+    }
+
+    /// Where there is no card, what is said is what all the backends say
+    /// together; and only those the environment asks for are asked at all.
+    #[test]
+    fn no_card_is_told_by_all_and_only_what_is_wanted_is_asked() {
+        let asked = std::cell::RefCell::new(Vec::new());
+        let ask = |options: InstanceDescriptor| -> Result<DeviceType, String> {
+            asked.borrow_mut().push(options.backends);
+            Err(format!("none in {:?}", options.backends))
+        };
+        let wanted = || {
+            let mut options = InstanceDescriptor::new_without_display_handle();
+            options.backends = Backends::VULKAN | Backends::GL;
+            options
+        };
+        assert_eq!(
+            best_card(wanted, ask, |&kind| kind).err(),
+            Some(format!("none in {:?}", wanted().backends))
+        );
+        assert_eq!(asked.take(), [Backends::VULKAN, Backends::GL, wanted().backends]);
+    }
 }
