@@ -29,7 +29,7 @@ use crate::gfx::presets::{self, PRESETS};
 use crate::gfx::renderer::{FRAME_FORMAT, Renderer};
 use crate::palette;
 use crate::settings::Settings;
-use crate::stage::Stage;
+use crate::stage::{Kit, Stage};
 use crate::support::Support;
 use crate::ui::Input;
 use crate::ui::panels::{Panel, Place, Places};
@@ -903,7 +903,7 @@ fn take(
 ) -> Result<Take, String> {
     let Shared { surveys, sensed } = shared;
     let (w, h) = o.size;
-    let mut stage = Stage::new(gpu, FRAME_FORMAT, (w, h), preset, pal);
+    let mut stage = Stage::new(gpu, Kit::begin(), FRAME_FORMAT, (w, h), preset, pal);
     stage.analysis.reactivity = o.reactivity.unwrap_or(Settings::default().reactivity);
     let extend = o.extend.unwrap_or(Settings::default().extend);
     stage.renderer.colors.set_reach(extend);

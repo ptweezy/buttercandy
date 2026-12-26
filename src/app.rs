@@ -22,7 +22,7 @@ use crate::gfx::{Gpu, pick_surface_format};
 use crate::library;
 use crate::palette::{self, PALETTES};
 use crate::settings::{self, Settings};
-use crate::stage::Stage;
+use crate::stage::{Kit, Stage};
 use crate::support::Support;
 use crate::ui::logo;
 use crate::ui::panels::Panel;
@@ -180,6 +180,8 @@ impl Running {
             settings.target_fps = settings::clamp_target_fps(v);
         }
 
+        // (Begun before the window is made, which takes a moment of its own.)
+        let kit = Kit::begin();
         let attrs = Window::default_attributes()
             .with_title(TITLE)
             .with_inner_size(LogicalSize::new(1280.0, 760.0))
@@ -229,7 +231,7 @@ impl Running {
 
         let preset = presets::index_of(&settings.preset);
         let pal = palette::index_of(&settings.palette);
-        let mut stage = Stage::new(&gpu, config.format, (config.width, config.height), preset, pal);
+        let mut stage = Stage::new(&gpu, kit, config.format, (config.width, config.height), preset, pal);
         // Presets that choose their own path take a new one every run, and
         // the palette's other colors are others.
         let seed = std::time::SystemTime::now()

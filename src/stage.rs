@@ -2,12 +2,16 @@
 //! comes from or where the pixels go: analysis, the visualizer, and the UI.
 //! Shared by the windowed app and the headless screenshot mode.
 
+use std::thread::JoinHandle;
+
 use crate::audio::analysis::Analysis;
+use crate::family;
 use crate::gfx::Gpu;
 use crate::gfx::renderer::{self, Renderer};
 use crate::palette::PALETTES;
 use crate::ui::Ui;
 use crate::ui::render::{Scene, UiRenderer};
+use crate::ui::text::Fonts;
 use crate::ui::view::View;
 
 pub struct Stage {
@@ -22,12 +26,45 @@ pub struct Stage {
     pub time: f64,
 }
 
-impl Stage {
-    pub fn new(gpu: &Gpu, format: wgpu::TextureFormat, size: (u32, u32), preset: usize, palette: usize) -> Self {
+/// What a stage needs that has nothing to do with the GPU.
+pub struct Kit {
+    analysis: Analysis,
+    fonts: Fonts,
+}
+
+impl Kit {
+    /// Make one on a thread of its own, if there is one to be had, while a GPU
+    /// is opened and the presets are compiled.
+    pub fn begin() -> Option<JoinHandle<Self>> {
+        std::thread::Builder::new().name("kit".into()).spawn(Self::make).ok()
+    }
+
+    fn make() -> Self {
+        family::prepare();
         Self {
             analysis: Analysis::new().mindful(),
-            renderer: Renderer::new(gpu, format, size.0, size.1, preset, &PALETTES[palette]),
-            ui: Ui::new(&gpu.device, &gpu.queue),
+            fonts: Fonts::find(),
+        }
+    }
+}
+
+impl Stage {
+    pub fn new(
+        gpu: &Gpu,
+        kit: Option<JoinHandle<Kit>>,
+        format: wgpu::TextureFormat,
+        size: (u32, u32),
+        preset: usize,
+        palette: usize,
+    ) -> Self {
+        let renderer = Renderer::new(gpu, format, size.0, size.1, preset, &PALETTES[palette]);
+        let Kit { analysis, fonts } = kit.map_or_else(Kit::make, |kit| {
+            kit.join().unwrap_or_else(|e| std::panic::resume_unwind(e))
+        });
+        Self {
+            analysis,
+            renderer,
+            ui: Ui::new(&gpu.device, &gpu.queue, fonts),
             ui_renderer: UiRenderer::new(gpu, format),
             view: View::new(),
             time: 0.0,

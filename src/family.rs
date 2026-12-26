@@ -206,6 +206,14 @@ fn share(purity: f32, hue: f32) -> f32 {
     chart.at(purity, hue)
 }
 
+/// Work out the tables the colors are found by, which takes some milliseconds,
+/// before the first frame asks for them.
+pub fn prepare() {
+    strongest(0.5, 0.0);
+    share(0.5, 0.0);
+    texel([0.0; 3]);
+}
+
 /// `x`, eased so that it never passes `room`.
 fn within(x: f32, room: f32) -> f32 {
     if room < 1e-4 {

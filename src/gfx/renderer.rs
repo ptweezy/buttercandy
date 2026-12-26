@@ -16,6 +16,7 @@ use super::presets::{self, MAX_LAYERS, PRESETS, Preset};
 use crate::audio::analysis::{Analysis, BINS, HIST_H, HIST_W, ROWS};
 use crate::audio::sense::Sense;
 use crate::colors::Colors;
+use crate::crew;
 use crate::family;
 use crate::palette::{PALETTE_TEXELS, Palette};
 
@@ -479,6 +480,33 @@ fn compile_preset(
     }
 }
 
+/// A preset's pipeline and, if it keeps state, that of its second pass.
+type Compiled = (Option<wgpu::RenderPipeline>, Option<wgpu::RenderPipeline>);
+
+/// Compile every preset; a broken one is skipped, not fatal. The driver
+/// takes seconds over them the first time it sees them, so a few threads
+/// share them: only a few, as each takes a good deal of memory. (Not with
+/// OpenGL: wgpu lets one thread at a time at its one context, and panics when
+/// another has waited for some seconds. Nor with DirectX, whose compiler is
+/// not made to be shared.)
+fn compile_presets(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    layers_layout: &wgpu::PipelineLayout,
+) -> Vec<Compiled> {
+    let threads = match device.adapter_info().backend {
+        wgpu::Backend::Metal => 4,
+        wgpu::Backend::Vulkan => 3,
+        _ => 1,
+    };
+    crew::share(PRESETS.len(), threads.min(crew::all()), |i| {
+        let p = &PRESETS[i];
+        compile_preset(device, layout, layers_layout, p, p.source)
+            .inspect_err(|err| log::error!("preset '{}' failed to compile:\n{err}", p.id))
+            .map_or((None, None), |(main, show)| (Some(main), show))
+    })
+}
+
 /// The size of a slot's feedback pair: the picture's (`scene`), or for a
 /// preset that keeps a fixed number of rows of state, that many rows in the
 /// shape of the window (`out`), which the render scale does not change.
@@ -757,14 +785,8 @@ impl Renderer {
             None,
         );
 
-        // Compile every preset up front; a broken one is skipped, not fatal.
-        let (preset_pipelines, show_pipelines) = PRESETS
-            .iter()
-            .map(|p| {
-                compile_preset(device, &preset_layout, &layers_layout, p, p.source)
-                    .inspect_err(|err| log::error!("preset '{}' failed to compile:\n{err}", p.id))
-                    .map_or((None, None), |(main, show)| (Some(main), show))
-            })
+        let (preset_pipelines, show_pipelines) = compile_presets(device, &preset_layout, &layers_layout)
+            .into_iter()
             .unzip();
 
         let (slots, bloom, frame, backdrop, scene_size) =

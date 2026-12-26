@@ -13,6 +13,7 @@
 mod app;
 mod audio;
 mod colors;
+mod crew;
 #[cfg(target_os = "linux")]
 mod desktop;
 mod dmg;

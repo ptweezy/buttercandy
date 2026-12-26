@@ -21,7 +21,7 @@ use bytemuck::{Pod, Zeroable};
 use atlas::{Atlas, Sprite};
 use icons::Icon;
 use logo::Logo;
-use text::{Shaped, Text};
+use text::{Fonts, Shaped, Text};
 
 /// Straight-alpha sRGB.
 pub type Color = [f32; 4];
@@ -311,7 +311,7 @@ pub struct Ui {
 }
 
 impl Ui {
-    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, fonts: Fonts) -> Self {
         Self {
             quads: Vec::with_capacity(2048),
             scale: 1.0,
@@ -326,7 +326,7 @@ impl Ui {
             wheel: 0.0,
             clip: [0.0; 4],
             anims: HashMap::new(),
-            text: Text::new(),
+            text: Text::new(fonts),
             atlas: Atlas::new(device, queue),
             icons: HashMap::new(),
             logos: HashMap::new(),
@@ -349,11 +349,12 @@ impl Ui {
         self.pointer = Pointer::Arrow;
         self.blockers.clear();
         self.clip = [0.0, 0.0, size_px.0 as f32, size_px.1 as f32];
-        if self.text.poll_fonts() {
-            self.atlas.full = true;
-        }
+        // (New fonts start the text over by themselves. What was drawn in the
+        // first ones keeps its room, and so do the icons and the logo, which
+        // are not made of any.)
+        self.text.poll_fonts();
         if self.atlas.full {
-            // Out of room (or new fonts): start over. Glyphs are re-rasterized as they are drawn.
+            // Out of room: start over. Glyphs are re-rasterized as they are drawn.
             self.atlas.clear();
             self.text.reset();
             self.icons.clear();

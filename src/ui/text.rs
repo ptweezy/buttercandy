@@ -30,6 +30,16 @@ struct Entry {
     last_used: u64,
 }
 
+/// The fonts to set text in.
+pub struct Fonts {
+    system: FontSystem,
+    /// Whether these are only the interface's own, and the rest of the
+    /// system's are still to be loaded.
+    few: bool,
+    locale: String,
+    family: String,
+}
+
 pub struct Text {
     fonts: FontSystem,
     /// The full system font database, while it is still loading.
@@ -86,49 +96,66 @@ fn quick_font_files() -> Vec<PathBuf> {
     }
 }
 
-impl Text {
+impl Fonts {
     /// Scanning every installed font can take seconds on a cold disk, so when
-    /// we can, start with just the interface font and load the rest (needed
-    /// for other scripts and emoji) in the background.
-    pub fn new() -> Self {
+    /// we can, start with just the interface font. (`Text::new` then loads the
+    /// rest, needed for other scripts and emoji, in the background.)
+    pub fn find() -> Self {
         let started = std::time::Instant::now();
         let locale = sys_locale::get_locale().unwrap_or_else(|| "en-US".into());
         let mut quick = fontdb::Database::new();
         for file in quick_font_files() {
             let _ = quick.load_font_file(file);
         }
-        let (fonts, pending) = if quick.is_empty() {
-            (FontSystem::new(), None)
+        let few = !quick.is_empty();
+        let system = if few {
+            FontSystem::new_with_locale_and_db(locale.clone(), quick)
         } else {
+            FontSystem::new()
+        };
+        let family = pick_family(&system);
+        log::info!(
+            "interface font {family} ready in {:.0} ms",
+            started.elapsed().as_secs_f32() * 1000.0
+        );
+        Self {
+            system,
+            few,
+            locale,
+            family,
+        }
+    }
+}
+
+impl Text {
+    pub fn new(fonts: Fonts) -> Self {
+        // (Only now, and not while the GPU is being opened: on a slow disk
+        // its driver would wait for all the fonts.)
+        let pending = fonts.few.then(|| {
             let (tx, rx) = mpsc::channel();
             let _ = std::thread::Builder::new().name("fonts".into()).spawn(move || {
                 let mut db = fontdb::Database::new();
                 db.load_system_fonts();
                 let _ = tx.send(db);
             });
-            (FontSystem::new_with_locale_and_db(locale.clone(), quick), Some(rx))
-        };
-        let family = pick_family(&fonts);
-        log::info!(
-            "interface font {family} ready in {:.0} ms",
-            started.elapsed().as_secs_f32() * 1000.0
-        );
+            rx
+        });
         Self {
-            fonts,
+            fonts: fonts.system,
             pending,
-            locale,
+            locale: fonts.locale,
             swash: SwashCache::new(),
-            family,
+            family: fonts.family,
             glyphs: HashMap::new(),
             shaped: HashMap::new(),
             frame: 0,
         }
     }
 
-    /// Switch to the full font database once it has loaded. Returns true when
-    /// that happened; every cached glyph is then stale.
-    pub fn poll_fonts(&mut self) -> bool {
-        let Some(rx) = &self.pending else { return false };
+    /// Switch to the full font database once it has loaded. Every glyph is
+    /// then looked up and rasterized again as it is drawn.
+    pub fn poll_fonts(&mut self) {
+        let Some(rx) = &self.pending else { return };
         match rx.try_recv() {
             Ok(db) => {
                 log::info!("system fonts loaded ({} faces)", db.len());
@@ -137,13 +164,9 @@ impl Text {
                 self.swash = SwashCache::new();
                 self.reset();
                 self.pending = None;
-                true
             }
-            Err(TryRecvError::Empty) => false,
-            Err(TryRecvError::Disconnected) => {
-                self.pending = None;
-                false
-            }
+            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Disconnected) => self.pending = None,
         }
     }
 
