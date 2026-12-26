@@ -158,6 +158,8 @@ fn sky(p: vec2f, hy: f32, cw: f32, ar: f32, px: f32, dry: f32) -> vec3f {
     let wl = max(1.1 * px, 0.004);
     for (var j = 0; j < 4; j++) {
       let env = snareEnv(j);
+      // (Spent: `lit` is at most twice this.)
+      if (env < 4e-6) { continue; }
       let hs = hash22(vec2f(uSnareN - f32(j), 4.7));
       let dy = p.y - (hem + (hs.x - 0.5) * 0.08 + ((hs.y - 0.5) * 0.08 - 0.03) * p.x / ar);
       // Brightest somewhere along its length, thinning toward the ends.
@@ -223,7 +225,7 @@ fn scene(uv: vec2f) -> vec3f {
     let ky = -0.80;
     let ksg = (hy - ky) / cam;
     for (var j = 0; j < 4; j++) {
-      let age = uKickAges[j];
+      let age = G.kick_ages[j];
       let amp = kickEnv(j);
       let seed = hash21(vec2f(uKickN - f32(j), 7.3));
       let kx = (seed - 0.5) * 0.5;
@@ -242,6 +244,9 @@ fn scene(uv: vec2f) -> vec3f {
       let tt = uTime / 2.6 + f32(j) * 0.5;
       let age = fract(tt) * 0.95;
       let seed = hash22(vec2f(floor(tt), f32(j)));
+      // (Some seconds into the music it has dried up. The hash is worked out
+      // all the same: behind this, a graphics card may round it otherwise.)
+      if (uIdle < 1e-19) { continue; }
       let center = vec2f((seed.x - 0.5) * width, -0.15 - 0.5 * seed.y);
       let amp = 0.6 * uIdle * exp(-age * 1.9) * sstep(0.92, 0.5, age) * sstep(0.0, mix(0.06, 0.14, ease), age);
       let d = length(vec2f(gx, gz) - center) - 2.7 * pace * age;
@@ -303,6 +308,9 @@ fn scene(uv: vec2f) -> vec3f {
     // Nothing reaches this high: a tower tops out at 1.21, and only the live
     // row has beacons and sparks above that.
     if (y > select(1.22, 1.45, k == 0)) {
+      // (And in the sky, where a row stands the lower the further off it is,
+      // nor does any row behind.)
+      if (p.y > hy) { break; }
       continue;
     }
     let soft = pxl + below * y * 0.06;
@@ -320,10 +328,12 @@ fn scene(uv: vec2f) -> vec3f {
     // The haze in front of this row, lit from street level by its towers.
     if (k > 0) {
       let near = sstep(BARS * 0.5 + 4.0, BARS * 0.5 - 1.0, abs(bx - BARS * 0.5));
-      let e = histRow(SPEC_X0 + clamp(bx, 0.0, BARS) * SPEC_DX, row);
-      let dens = (0.006 + 0.45 * e * e) * exp(-y * mix(4.0, 9.0, below)) * near * fade * sstep(0.0, 1.0, dep);
-      col += trans * dens * mix(tower_tint(bx, turn), haze_col, 0.4) * 0.5;
-      trans *= 1.0 - dens * 0.8;
+      if (near * fade * sstep(0.0, 1.0, dep) > 0.0) {
+        let e = histRow(SPEC_X0 + clamp(bx, 0.0, BARS) * SPEC_DX, row);
+        let dens = (0.006 + 0.45 * e * e) * exp(-y * mix(4.0, 9.0, below)) * near * fade * sstep(0.0, 1.0, dep);
+        col += trans * dens * mix(tower_tint(bx, turn), haze_col, 0.4) * 0.5;
+        trans *= 1.0 - dens * 0.8;
+      }
     }
 
     if (id < 0.0 || id >= BARS) {
@@ -452,7 +462,7 @@ fn scene(uv: vec2f) -> vec3f {
       var spark = vec3f(0.0);
       let sr = max(cw * 0.05, 1.3 * soft);
       for (var j = 0; j < 4; j++) {
-        let age = uHatAges[j];
+        let age = G.hat_ages[j];
         let env = hatEnv(j);
         let hs = hash22(vec2f(id, uHatN - f32(j)));
         if (hs.x < 0.45 || env < 1e-5) {

@@ -318,17 +318,20 @@ fn vanes(q: vec2f, px: f32, r: f32, out: f32, tint: f32) -> vec3f {
   // other), that shoots out and draws back.
   let phi = atan2(w, s);
   var sing = vec3f(0.0);
-  for (var k = 0; k < 4; k++) {
-    let e = noteEnv(k);
-    if (e < 0.003) {
-      continue;
+  // (All of it is multiplied by this in the end.)
+  if (inside * main > 0.0) {
+    for (var k = 0; k < 4; k++) {
+      let e = noteEnv(k);
+      if (e < 0.003) {
+        continue;
+      }
+      let p = G.note_pitches[k];
+      let gk = select(mix(0.25, 0.7, uPitch), clamp(log2(440.0 * exp2((p - 69.0) / 12.0) / 30.0) / 9.06, 0.05, 0.95), p > 0.0);
+      let th = atan(gk) + LEAF * d * (1.0 - gk);
+      let by = d * abs(sin(phi - th));
+      let far = 0.3 + 0.9 * e;
+      sing += noteCol(k) * (e * (stroke(by, 0.0025, px) + 0.45 * exp(-by / 0.008)) * (1.0 - sstep(0.5 * far, far, r)) * 1.8);
     }
-    let p = uNotePitches[k];
-    let gk = select(mix(0.25, 0.7, uPitch), clamp(log2(440.0 * exp2((p - 69.0) / 12.0) / 30.0) / 9.06, 0.05, 0.95), p > 0.0);
-    let th = atan(gk) + LEAF * d * (1.0 - gk);
-    let by = d * abs(sin(phi - th));
-    let far = 0.3 + 0.9 * e;
-    sing += noteCol(k) * (e * (stroke(by, 0.0025, px) + 0.45 * exp(-by / 0.008)) * (1.0 - sstep(0.5 * far, far, r)) * 1.8);
   }
   // And a fainter one that the tune holds, where it sits.
   let th0 = atan(mix(0.25, 0.7, uPitch)) + LEAF * d * 0.5;
@@ -361,16 +364,16 @@ fn vanes(q: vec2f, px: f32, r: f32, out: f32, tint: f32) -> vec3f {
   // SNARE: the sweeps, each as a heat (see glow) in its own shade.
   var sweeps = vec3f(0.0);
   for (var k = 0; k < 4; k++) {
-    let age = uSnareAges[k];
+    let age = G.snare_ages[k];
     // The time since the hit before this one: a sweep takes half of it at
     // most, and a hit hard on another's heels burns cooler.
-    let gap = uSnareAges[min(k + 1, 3)] - uSnareAges[min(k, 2)];
+    let gap = G.snare_ages[min(k + 1, 3)] - G.snare_ages[min(k, 2)];
     let t0 = age / min(pace, max(0.5 * gap, FASTEST));
     if (t0 > 1.9) {
       continue;
     }
     var lit = vec3f(0.0);
-    let hard = mix(0.45, 1.0, uSnareHits[k]) * mix(0.5, 1.0, sstep(FASTEST, CROWDED, gap));
+    let hard = mix(0.45, 1.0, G.snare_hits[k]) * mix(0.5, 1.0, sstep(FASTEST, CROWDED, gap));
     // How big this hit's light is: big for a hard hit with a lot of sound
     // above the bass, and small otherwise.
     let full = sstep(0.5, 1.0, hard) * sstep(0.6, 1.0, above);
@@ -482,14 +485,14 @@ fn vanes(q: vec2f, px: f32, r: f32, out: f32, tint: f32) -> vec3f {
   let kpace = mix(0.24, 0.11, uReact);
   let klast = mix(0.55, 0.36, uReact);
   for (var k = 0; k < 4; k++) {
-    let age = uKickAges[k];
+    let age = G.kick_ages[k];
     if (age > klast + 0.05) {
       continue;
     }
     var lit = vec3f(0.0);
-    let gap = uKickAges[min(k + 1, 3)] - uKickAges[min(k, 2)];
+    let gap = G.kick_ages[min(k + 1, 3)] - G.kick_ages[min(k, 2)];
     let t = age / min(kpace, max(0.5 * gap, 0.07)) + sooner;
-    let hard = mix(0.5, 1.0, uKickHits[k]) * mix(0.6, 1.0, sstep(FASTEST, CROWDED, gap));
+    let hard = mix(0.5, 1.0, G.kick_hits[k]) * mix(0.6, 1.0, sstep(FASTEST, CROWDED, gap));
     let e = sstep(0.0, rise * (1.0 + 2.0 * (1.0 - uReact)), age) * hard;
     let hot = mix(0.8, 1.0, hard);
     // Half the width of the arms as they start, and as they are now.
@@ -538,7 +541,7 @@ fn vanes(q: vec2f, px: f32, r: f32, out: f32, tint: f32) -> vec3f {
     if (e < 0.003) {
       continue;
     }
-    let dh = within(s, w, SLIVER * (1.0 - 0.3 * e), mix(0.86, 0.68, uHatHits[k]), onmain);
+    let dh = within(s, w, SLIVER * (1.0 - 0.3 * e), mix(0.86, 0.68, G.hat_hits[k]), onmain);
     tick += hatCol(k) * (e * cover(dh, pxs));
   }
   col += tick * hatch * (0.5 + 1.2 * uTreb) * 1.6 * inside;

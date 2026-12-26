@@ -287,9 +287,6 @@ struct Ring {
   v2: vec2f,
 }
 
-// Every ring, for the memory pixels.
-var<private> ring: array<Ring, 8>;
-
 // A ring's state at an age: its half-width as it would be alone, how fast
 // that grows (the slow part; the burst pushes its cores apart itself), and
 // the circulation that carries it at its pace.
@@ -434,6 +431,12 @@ fn loadRing(s: i32) -> Ring {
   return r;
 }
 
+// Whether a slot holds no ring, or one that has turned its last, as far as the
+// first of its pixels tells.
+fn spent(head: vec3f) -> bool {
+  return !memOk(head) || head.g <= 0.0 || wideIn(head.b, 0.0) * 16.0 > LIFE + 0.01;
+}
+
 // Pixel i of slot s's memory.
 fn ringPixel(r: Ring, i: i32) -> vec3f {
   var f: array<f32, 18>;
@@ -498,15 +501,21 @@ struct Kick {
 }
 
 var<private> kicks: array<Kick, 5>;
+// Whether any of them may start a ring this frame.
+var<private> born: bool;
+
+fn starts(e: Kick, dt: f32) -> bool {
+  return !(e.a - dt > 0.1 || e.size < 0.01 || e.n < 0.0);
+}
 
 fn kickAt(k: i32, reach: f32) -> Kick {
   var e = Kick(10.0, 0.0, 0.0, 1.0);
   if (k < 4) {
-    e.a = uKickAges[k];
+    e.a = G.kick_ages[k];
     e.n = uKickN - f32(k);
-    e.size = uKickHits[k] * reach;
+    e.size = G.kick_hits[k] * reach;
     if (k < 3) {
-      e.gain = 1.0 + 2.2 * mix(BIG0, 1.0, uReact) * sstep(0.7, 3.0, uKickAges[k + 1] - e.a);
+      e.gain = 1.0 + 2.2 * mix(BIG0, 1.0, uReact) * sstep(0.7, 3.0, G.kick_ages[k + 1] - e.a);
     }
   } else {
     e.n = floor(uTime / IDLE_P);
@@ -523,9 +532,12 @@ fn kickAt(k: i32, reach: f32) -> Kick {
 // preset starts, gets none: half a burst would roll up into a stunted ring.)
 fn slotRing(s: i32, floorY: f32, ar: f32, dt: f32) -> Ring {
   var r = loadRing(s);
+  if (!born) {
+    return r;
+  }
   for (var k = 0; k < 5; k++) {
     let e = kicks[k];
-    if (e.a - dt > 0.1 || e.size < 0.01 || e.n < 0.0 || i32(fmod(e.n, f32(SLOTS))) != s) {
+    if (!starts(e, dt) || i32(fmod(e.n, f32(SLOTS))) != s) {
       continue;
     }
     if (r.s > 0.0 && r.id == fmod(e.n, 1024.0)) {
@@ -548,12 +560,12 @@ struct Pair {
   b: vec2f,
 }
 
-fn pairVel(s: i32, a: vec2f, b: vec2f, tau: f32, floorY: f32, pace: f32) -> Pair {
+fn pairVel(rings: ptr<function, array<Ring, SLOTS>>, s: i32, a: vec2f, b: vec2f, tau: f32, floorY: f32, pace: f32) -> Pair {
   var ua = vec2f(0.0);
   var ub = vec2f(0.0);
   var da = 0.0;
   for (var o = 0; o < SLOTS; o++) {
-    let r = ring[o];
+    let r = (*rings)[o];
     let T = turn(r, r.age + tau);
     if (abs(T.g) < 1e-9) {
       continue;
@@ -628,6 +640,58 @@ fn syrup(p: vec2f, top: f32, body: f32, hot: f32) -> vec3f {
   return c;
 }
 
+// Memory pixel mx (from 1): its share of its slot's ring, a frame on. (The
+// rings are kept in here and not for the whole shader, where every pixel
+// of the picture would have to make room for them.)
+fn ringMemory(mx: i32, floorNow: f32, ar: f32, dt: f32, tide: f32, tideWas: f32, bath: f32) -> vec3f {
+  // Each works its own ring on through this frame. The syrup lifts it as
+  // it lifts the water, then its cores turn (in steps short enough for the
+  // fastest pair), then the drops that burst this frame push it aside.
+  var rings: array<Ring, SLOTS>;
+  for (var o = 0; o < SLOTS; o++) {
+    rings[o] = slotRing(o, floorNow, ar, dt);
+  }
+  let s = (mx - 1) / SLOT_PX;
+  var r = rings[s];
+  if (r.s > 0.0 && r.age < LIFE) {
+    var a = r.p1;
+    var b = r.p2;
+    a.y = tideUp(tideDown(a.y, tideWas * crest(a.x, uTime - dt)), tide * crest(a.x, uTime));
+    b.y = tideUp(tideDown(b.y, tideWas * crest(b.x, uTime - dt)), tide * crest(b.x, uTime));
+    let subs = clamp(ceil(dt * 120.0 - 0.01), 1.0, 8.0);
+    let h = dt / subs;
+    for (var i = 0.0; i < subs; i += 1.0) {
+      let k1 = pairVel(&rings, s, a, b, i * h, floorNow, bath);
+      let k2 = pairVel(&rings, s, a + k1.a * 0.5 * h, b + k1.b * 0.5 * h, (i + 0.5) * h, floorNow, bath);
+      a += k2.a * h;
+      b += k2.b * h;
+    }
+    for (var o = 0; o < SLOTS; o++) {
+      // (Not by its own: its cores stay inside the drop, to roll it up.)
+      let other = rings[o];
+      if (o == s || other.s <= 0.0 || other.age + dt > 2.0 * other.heavy) {
+        continue;
+      }
+      let dA = burstArea(other, other.age + dt, dt);
+      if (dA <= 0.0) {
+        continue;
+      }
+      let c = burstOf(other, dt);
+      let d1 = a - c;
+      let d2 = b - c;
+      a = c + d1 * sqrt((dot(d1, d1) + dA) / (dot(d1, d1) + 1e-10));
+      b = c + d2 * sqrt((dot(d2, d2) + dA) / (dot(d2, d2) + 1e-10));
+    }
+    let v = pairVel(&rings, s, a, b, dt, floorNow, bath);
+    r.age = max(r.age + dt, 0.0);
+    r.p1 = clamp(a, -POS, POS);
+    r.p2 = clamp(b, -POS, POS);
+    r.v1 = v.a;
+    r.v2 = v.b;
+  }
+  return ringPixel(r, (mx - 1) - s * SLOT_PX);
+}
+
 fn scene(uv: vec2f) -> vec3f {
   let p = aspect(uv);
   let ar = uRes.x / uRes.y;
@@ -671,8 +735,10 @@ fn scene(uv: vec2f) -> vec3f {
   let floorNow = -1.0 + tide * 1.15;
 
   // ---- the kicks --------------------------------------------------------
+  born = false;
   for (var k = 0; k < 5; k++) {
     kicks[k] = kickAt(k, reach);
+    born = born || starts(kicks[k], dt);
   }
 
   // ---- the memory pixels --------------------------------------------------
@@ -682,51 +748,7 @@ fn scene(uv: vec2f) -> vec3f {
       let hi = floor(penN / 1024.0);
       return MEM * (1.0 + vec3f(tideN, hi, penN - hi * 1024.0) / 1024.0);
     }
-    // Each works its own ring on through this frame. The syrup lifts it as
-    // it lifts the water, then its cores turn (in steps short enough for the
-    // fastest pair), then the drops that burst this frame push it aside.
-    for (var o = 0; o < SLOTS; o++) {
-      ring[o] = slotRing(o, floorNow, ar, dt);
-    }
-    let s = (mx - 1) / SLOT_PX;
-    var r = ring[s];
-    if (r.s > 0.0 && r.age < LIFE) {
-      var a = r.p1;
-      var b = r.p2;
-      a.y = tideUp(tideDown(a.y, tideWas * crest(a.x, uTime - dt)), tide * crest(a.x, uTime));
-      b.y = tideUp(tideDown(b.y, tideWas * crest(b.x, uTime - dt)), tide * crest(b.x, uTime));
-      let subs = clamp(ceil(dt * 120.0 - 0.01), 1.0, 8.0);
-      let h = dt / subs;
-      for (var i = 0.0; i < subs; i += 1.0) {
-        let k1 = pairVel(s, a, b, i * h, floorNow, bath);
-        let k2 = pairVel(s, a + k1.a * 0.5 * h, b + k1.b * 0.5 * h, (i + 0.5) * h, floorNow, bath);
-        a += k2.a * h;
-        b += k2.b * h;
-      }
-      for (var o = 0; o < SLOTS; o++) {
-        // (Not by its own: its cores stay inside the drop, to roll it up.)
-        let other = ring[o];
-        if (o == s || other.s <= 0.0 || other.age + dt > 2.0 * other.heavy) {
-          continue;
-        }
-        let dA = burstArea(other, other.age + dt, dt);
-        if (dA <= 0.0) {
-          continue;
-        }
-        let c = burstOf(other, dt);
-        let d1 = a - c;
-        let d2 = b - c;
-        a = c + d1 * sqrt((dot(d1, d1) + dA) / (dot(d1, d1) + 1e-10));
-        b = c + d2 * sqrt((dot(d2, d2) + dA) / (dot(d2, d2) + 1e-10));
-      }
-      let v = pairVel(s, a, b, dt, floorNow, bath);
-      r.age = max(r.age + dt, 0.0);
-      r.p1 = clamp(a, -POS, POS);
-      r.p2 = clamp(b, -POS, POS);
-      r.v1 = v.a;
-      r.v2 = v.b;
-    }
-    return ringPixel(r, (mx - 1) - s * SLOT_PX);
+    return ringMemory(mx, floorNow, ar, dt, tide, tideWas, bath);
   }
 
   // ---- above the surface: its underside, a mirror -----------------------
@@ -739,7 +761,7 @@ fn scene(uv: vec2f) -> vec3f {
     // both ways along it as a ripple.
     let line = exp(-up / (1.5 * px));
     for (var k = 0; k < 4; k++) {
-      let a = uHatAges[k];
+      let a = G.hat_ages[k];
       if (a > 0.4 || line < 0.01) {
         continue;
       }
@@ -748,7 +770,7 @@ fn scene(uv: vec2f) -> vec3f {
       if (abs(p.x - sp.x) > sp.y + 0.12) {
         continue;
       }
-      let glow = hatCol(k) * 2.2 * exp(-a / 0.12) * sstep(0.0, 0.02, a) * mix(0.55, 1.0, uHatHits[k]);
+      let glow = hatCol(k) * 2.2 * exp(-a / 0.12) * sstep(0.0, 0.02, a) * mix(0.55, 1.0, G.hat_hits[k]);
       for (var i = 0; i < 4; i++) {
         let d = dropletAt(n, i, sp);
         let gx = (abs(p.x - d.x) - 0.3 * a) / (0.003 + 0.004 * d.y);
@@ -761,7 +783,10 @@ fn scene(uv: vec2f) -> vec3f {
   // ---- the syrup ----------------------------------------------------------
   let topNow = -1.0 + tide * crest(p.x, uTime);
   let inSyrup = clamp((topNow - p.y) / px + 0.5, 0.0, 1.0) * step(1e-4, tide);
-  let syr = syrup(p, topNow, 0.32 + 0.3 * bassLine, hot);
+  var syr = vec3f(0.0);
+  if (inSyrup > 0.0) {
+    syr = syrup(p, topNow, 0.32 + 0.3 * bassLine, hot);
+  }
   if (inSyrup >= 1.0) {
     return syr;
   }
@@ -782,6 +807,11 @@ fn scene(uv: vec2f) -> vec3f {
     let subs = clamp(ceil(dt * 120.0 - 0.01), 1.0, 8.0);
     let h = dt / subs;
     for (var s = 0; s < SLOTS; s++) {
+      // (Most slots are empty or spent, which the first of a ring's pixels
+      // tells without the rest.)
+      if (!born && spent(memLoad(1 + s * SLOT_PX))) {
+        continue;
+      }
       let r = slotRing(s, floorNow, ar, dt);
       if (r.s <= 0.0 || r.age >= LIFE) {
         continue;
@@ -864,9 +894,9 @@ fn scene(uv: vec2f) -> vec3f {
     var n = 0.0;
     var size = 1.0;
     if (k < 4) {
-      a = uHatAges[k];
+      a = G.hat_ages[k];
       n = uHatN - f32(k);
-      size = mix(0.55, 1.0, uHatHits[k]);
+      size = mix(0.55, 1.0, G.hat_hits[k]);
     } else if (uIdle > 0.5) {
       n = floor(uTime / IDLE_H);
       a = uTime - n * IDLE_H;
@@ -933,9 +963,9 @@ fn scene(uv: vec2f) -> vec3f {
     var n = 0.0;
     var size = 0.0;
     if (k < 4) {
-      a = uSnareAges[k];
+      a = G.snare_ages[k];
       n = uSnareN - f32(k);
-      size = uSnareHits[k] * reach;
+      size = G.snare_hits[k] * reach;
     } else {
       n = floor(uTime / IDLE_Q);
       a = uTime - n * IDLE_Q;
@@ -969,7 +999,7 @@ fn scene(uv: vec2f) -> vec3f {
     }
     // The wake: a row of curls either side of the sheet, turning in turn.
     // Each stirs only the water near it, so the five nearest are all there is.
-    let G = 0.11 * size * push;
+    let circ = 0.11 * size * push;
     let j0 = round(dot(q - c, dir) / SP);
     for (var j = -2; j <= 2; j++) {
       let jj = j0 + f32(j);
@@ -979,7 +1009,7 @@ fn scene(uv: vec2f) -> vec3f {
       let side = select(-1.0, 1.0, fmod(jj, 2.0) < 0.5);
       let vc = c + dir * (jj * SP + 0.03 * (hash21(vec2f(n, jj + 30.0)) - 0.5)) + nrm * side * OFF;
       let dv = q - vc;
-      q = vc + unswirl(dv, side * G * exp(-dot(dv, dv) / (REACH_S * REACH_S)), RC_S);
+      q = vc + unswirl(dv, side * circ * exp(-dot(dv, dv) / (REACH_S * REACH_S)), RC_S);
     }
     // And the rod drags the water along its path.
     let rel = q - c;
@@ -993,9 +1023,9 @@ fn scene(uv: vec2f) -> vec3f {
     let dd = q - pen;
     let gx = dd.x * dd.x / 0.3;
     let gy = dd.y * dd.y / 0.008;
-    let G = exp(-(gx + gy));
+    let bell = exp(-(gx + gy));
     let sig = 3.0 * uTune * down * bath;
-    q -= sig * vec2f(dd.x * G * (1.0 - 2.0 * gy), -dd.y * G * (1.0 - 2.0 * gx)) * dt;
+    q -= sig * vec2f(dd.x * bell * (1.0 - 2.0 * gy), -dd.y * bell * (1.0 - 2.0 * gx)) * dt;
   }
 
   // ---- the still water ----------------------------------------------------

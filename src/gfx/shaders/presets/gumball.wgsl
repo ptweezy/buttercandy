@@ -99,19 +99,19 @@ struct Circle {
 }
 
 // The ball of the packing that holds p, for 1 <= |p| < RHO. Balls smaller
-// than rmin are not looked for (r comes back 0).
-fn locate(p: vec2f, rmin: f32) -> Ball {
+// than rmin are not looked for (r comes back 0). Where the ball touches its
+// neighbors is worked out only for `clack`.
+fn locate(p: vec2f, rmin: f32, clack: bool) -> Ball {
   var q = array<vec3f, 4>(chain(-2.0), chain(-1.0), chain(0.0), chain(1.0));
   for (var i = 0; i < 4; i++) {
     if (length(q[i].x * p - q[i].yz) < 1.0) {
-      return Ball(
-        q[i].yz / q[i].x,
-        1.0 / q[i].x,
-        0.0,
-        touch(q[i], q[(i + 1) % 4]),
-        touch(q[i], q[(i + 2) % 4]),
-        touch(q[i], q[(i + 3) % 4]),
-      );
+      var b = Ball(q[i].yz / q[i].x, 1.0 / q[i].x, 0.0, vec2f(0.0), vec2f(0.0), vec2f(0.0));
+      if (clack) {
+        b.ta = touch(q[i], q[(i + 1) & 3]);
+        b.tb = touch(q[i], q[(i + 2) & 3]);
+        b.tc = touch(q[i], q[(i + 3) & 3]);
+      }
+      return b;
     }
   }
   for (var s = 0; s < STEPS; s++) {
@@ -121,9 +121,9 @@ fn locate(p: vec2f, rmin: f32) -> Ball {
     if (q[1].x > q[m].x) { m = 1; }
     if (q[2].x > q[m].x) { m = 2; }
     if (q[3].x > q[m].x) { m = 3; }
-    let ia = (m + 1) % 4;
-    let ib = (m + 2) % 4;
-    let ic = (m + 3) % 4;
+    let ia = (m + 1) & 3;
+    let ib = (m + 2) & 3;
+    let ic = (m + 3) & 3;
     let zm = q[m].yz / q[m].x;
     let za = q[ia].yz / q[ia].x;
     let zb = q[ib].yz / q[ib].x;
@@ -157,14 +157,13 @@ fn locate(p: vec2f, rmin: f32) -> Ball {
     let nc = 2.0 * (q[0] + q[1] + q[2] + q[3] - q[rep]) - q[rep];
     q[rep] = nc;
     if (length(nc.x * p - nc.yz) < 1.0) {
-      return Ball(
-        nc.yz / nc.x,
-        1.0 / nc.x,
-        f32(s) + 1.0,
-        touch(nc, q[(rep + 1) % 4]),
-        touch(nc, q[(rep + 2) % 4]),
-        touch(nc, q[(rep + 3) % 4]),
-      );
+      var b = Ball(nc.yz / nc.x, 1.0 / nc.x, f32(s) + 1.0, vec2f(0.0), vec2f(0.0), vec2f(0.0));
+      if (clack) {
+        b.ta = touch(nc, q[(rep + 1) & 3]);
+        b.tb = touch(nc, q[(rep + 2) & 3]);
+        b.tc = touch(nc, q[(rep + 3) & 3]);
+      }
+      return b;
     }
     if (1.0 / nc.x < rmin) {
       return Ball(nc.yz / nc.x, 0.0, f32(s) + 1.0, vec2f(0.0), vec2f(0.0), vec2f(0.0));
@@ -174,12 +173,18 @@ fn locate(p: vec2f, rmin: f32) -> Ball {
 }
 
 // The same for any p: the packing looks the same at every turn of the spiral.
-fn find(pw: vec2f, rmin: f32) -> Ball {
+fn find(pw: vec2f, rmin: f32, clack: bool) -> Ball {
   let n0 = floor(log(max(length(pw), 1e-30)) / LOGRHO);
   let s = exp(n0 * LOGRHO);
-  let b = locate(cmul(pw, mupow(-n0)), rmin / s);
+  let b = locate(cmul(pw, mupow(-n0)), rmin / s, clack);
   let m = mupow(n0);
-  return Ball(cmul(b.z, m), b.r * s, b.steps, cmul(b.ta, m), cmul(b.tb, m), cmul(b.tc, m));
+  var out = Ball(cmul(b.z, m), b.r * s, b.steps, b.ta, b.tb, b.tc);
+  if (clack) {
+    out.ta = cmul(b.ta, m);
+    out.tb = cmul(b.tb, m);
+    out.tc = cmul(b.tc, m);
+  }
+  return out;
 }
 
 // The point p turned inside out through circle c.
@@ -204,8 +209,8 @@ var<private> gKick: vec3f;
 // One ball, lit. `c` is the ball on screen, `wr` its radius in the world
 // (which the fall does not change), `inner` what is seen through it, `open`
 // how far it is clear glass (1) rather than solid candy (0), `seen` how many
-// balls it is seen through, and `ta`, `tb`, `tc` where on screen it touches
-// the three balls it sits between.
+// balls it is seen through, and `spark` the light where it touches the three
+// balls it sits between.
 fn lit(
   ps: vec2f,
   px: f32,
@@ -215,9 +220,7 @@ fn lit(
   inner: vec3f,
   open: f32,
   seen: f32,
-  ta: vec2f,
-  tb: vec2f,
-  tc: vec2f,
+  spark: vec3f,
 ) -> vec3f {
   let live = 1.0 - uIdle;
   let rs = c.r;
@@ -294,24 +297,27 @@ fn lit(
 
   // SNARE: the balls clack. For an instant there is a spark at each point
   // where a middle-sized ball touches the three it sits between.
-  let mid = sstep(0.012, 0.03, rs) * sstep(0.3, 0.12, rs);
-  if (mid > 0.0 && snareSum() > 0.002) {
-    let reach = 0.11 * rs + 1.2 * px;
-    let da = (ps - ta) / reach;
-    let db = (ps - tb) / reach;
-    let dc = (ps - tc) / reach;
-    let spark = snareSwath(ta, 0.28).rgb * exp(-dot(da, da)) + snareSwath(tb, 0.28).rgb * exp(-dot(db, db))
-      + snareSwath(tc, 0.28).rgb * exp(-dot(dc, dc));
-    ball += spark * mid * gain * 7.0;
-  }
+  ball += spark * gain * 7.0;
 
   // HATS: a scatter of the smallest balls glints.
   let small = sstep(1.2 * px, 3.0 * px, rs) * sstep(0.035, 0.014, rs) * sstep(0.35, 0.8, length(zs));
-  ball += hatPick(id, 0.12).rgb * small * (1.0 + 2.2 * glow);
+  if (small > 0.0) {
+    ball += hatPick(id, 0.12).rgb * small * (1.0 + 2.2 * glow);
+  }
 
   // The hot spot stays white, and fades on balls too small to show one.
   ball += vec3f(1.0) * spec * 1.6 * detail * gain;
   return ball;
+}
+
+// The sparks at a ball's three contacts.
+fn sparks(ps: vec2f, px: f32, rs: f32, ta: vec2f, tb: vec2f, tc: vec2f) -> vec3f {
+  let reach = 0.11 * rs + 1.2 * px;
+  let da = (ps - ta) / reach;
+  let db = (ps - tb) / reach;
+  let dc = (ps - tc) / reach;
+  return snareSwath(ta, 0.28).rgb * exp(-dot(da, da)) + snareSwath(tb, 0.28).rgb * exp(-dot(db, db))
+    + snareSwath(tc, 0.28).rgb * exp(-dot(dc, dc));
 }
 
 fn scene(uv: vec2f) -> vec3f {
@@ -335,8 +341,8 @@ fn scene(uv: vec2f) -> vec3f {
   var wrad: array<f32, 6>;
   var ids: array<vec2f, 6>;
   var opn: array<f32, 6>;
-  // Where each ball touches its three neighbors, on screen.
-  var con: array<vec2f, 18>;
+  // The sparks where each ball touches its three neighbors.
+  var con: array<vec3f, 6>;
   let clack = snareSum() > 0.002;
   var n = 0;
   var steps = 0.0;
@@ -345,7 +351,7 @@ fn scene(uv: vec2f) -> vec3f {
   var J = 1.0 / s0;
   var name = vec2f(0.0);
   for (var lv = 0; lv < LEVELS; lv++) {
-    let b = find(pw, 0.7 * px * J);
+    let b = find(pw, 0.7 * px * J, clack);
     steps = b.steps;
     if (b.r <= 0.0) { break; }
     // Carry the ball back out through every ball it was seen through.
@@ -363,9 +369,12 @@ fn scene(uv: vec2f) -> vec3f {
         tb = invPoint(tb, world[i]);
         tc = invPoint(tc, world[i]);
       }
-      con[3 * lv] = cmul(ta, toS);
-      con[3 * lv + 1] = cmul(tb, toS);
-      con[3 * lv + 2] = cmul(tc, toS);
+      // (Only balls of a middle size have any.)
+      let rs = c.r * s0;
+      let mid = sstep(0.012, 0.03, rs) * sstep(0.3, 0.12, rs);
+      if (mid > 0.0) {
+        con[lv] = sparks(ps, px, rs, cmul(ta, toS), cmul(tb, toS), cmul(tc, toS)) * mid;
+      }
     }
     world[lv] = Circle(b.z, b.r);
     wrad[lv] = c.r;
@@ -397,7 +406,7 @@ fn scene(uv: vec2f) -> vec3f {
   for (var i = n - 1; i >= 0; i--) {
     let c = scr[i];
     let cover = clamp((c.r - length(ps - c.z)) / px + 0.5, 0.0, 1.0);
-    let ball = lit(ps, px, c, wrad[i], ids[i], col, opn[i], f32(i), con[3 * i], con[3 * i + 1], con[3 * i + 2]);
+    let ball = lit(ps, px, c, wrad[i], ids[i], col, opn[i], f32(i), con[i]);
     col = mix(haze, ball, cover);
   }
 

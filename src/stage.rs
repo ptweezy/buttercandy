@@ -9,10 +9,10 @@ use crate::family;
 use crate::gfx::Gpu;
 use crate::gfx::renderer::{self, Renderer};
 use crate::palette::PALETTES;
-use crate::ui::Ui;
 use crate::ui::render::{Scene, UiRenderer};
 use crate::ui::text::Fonts;
 use crate::ui::view::View;
+use crate::ui::{Quad, Ui};
 
 pub struct Stage {
     pub analysis: Analysis,
@@ -77,8 +77,10 @@ impl Stage {
         let time = self.time as f32;
         self.ui.finish();
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        self.renderer.render(gpu, &mut encoder, &mut self.analysis, time, dt);
         let quads = if with_ui { self.ui.quads.as_slice() } else { &[] };
+        let glass = quads.iter().any(Quad::is_glass);
+        self.renderer
+            .render(gpu, &mut encoder, &mut self.analysis, time, dt, glass);
         let (input, scale) = (&self.ui.input, self.ui.scale);
         let scene = Scene {
             time,

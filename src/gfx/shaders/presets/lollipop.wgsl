@@ -101,7 +101,7 @@ fn chart() -> Chart {
 
 // Term n of the series the driver sends (0 is b2 r0, 1 is b3 r0^2, ...).
 fn term(n: i32) -> vec2f {
-  let q = uDrive[4 + n / 2];
+  let q = G.drive[4 + n / 2];
   return select(q.xy, q.zw, (n & 1) == 1);
 }
 

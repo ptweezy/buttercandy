@@ -77,7 +77,10 @@ fn fs_composite(in: VsOut) -> @location(0) vec4f {
   let ca = P.b.z * (1.0 + 2.0 * beat) * dot(d, d);
   var col = vec3f(scene_at(uv + d * ca).r, scene_at(uv).g, scene_at(uv - d * ca).b);
 
-  col += textureSampleLevel(tBloom, samp, uv, 0.0).rgb * P.c.z * P.a.w;
+  // (With the glow turned off, what is there is an old one.)
+  if (P.a.w > 0.0) {
+    col += textureSampleLevel(tBloom, samp, uv, 0.0).rgb * P.c.z * P.a.w;
+  }
   col *= 1.0 - P.c.x * dot(d, d) * 1.4;
   col = aces(col * P.c.y * (1.0 + 0.06 * beat));
   col = pow(col, vec3f(1.0 / 2.2));

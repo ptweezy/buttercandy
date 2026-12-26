@@ -232,6 +232,7 @@ fn scene(uv: vec2f) -> vec3f {
   let lam = max(0.018, 6.0 * px);
   let ph = uPhase * 0.1 + zm * 2.4;
   let hue0 = zm * 3.0 / DIALS - uTime * 0.02;
+  let half = rot(hw);
   for (var i = 0; i < LEVELS; i++) {
     let fi = f32(i);
     // A level fades in with the depth, and out when it is too small to draw.
@@ -267,7 +268,7 @@ fn scene(uv: vec2f) -> vec3f {
     if (i < 2) {
       field += cos(TAU * (d / lam - uPhase * 0.35)) * exp(-d * 7.0 / thick) * wgt;
     }
-    q = rot(hw) * q;
+    q = half * q;
     q *= LSCALE;
     scale *= LSCALE;
   }
@@ -316,6 +317,8 @@ fn scene(uv: vec2f) -> vec3f {
   var crack = vec3f(0.0);
   for (var k = 0; k < 4; k++) {
     let e = snareEnv(k);
+    // (Spent: `lit` is less than a hundred times this.)
+    if (e < 1e-7) { continue; }
     let th = (floor(hash21(vec2f(uSnareN - f32(k), 2.7)) * 12.0) + 0.5) * PI / 12.0;
     let dn = abs(dot(p, vec2f(-sin(th), cos(th))));
     let lit = e * (4.5 * stroke(dn, 0.0035, px) + 0.4 * exp(-dn / 0.025) + 3.0 * exp(-dn / 0.09) * lines);

@@ -384,47 +384,51 @@ fn scene(uv: vec2f) -> vec3f {
     let aT = min(clamp((0.5 - GAP_T - abs(uu)) / fT + 0.5, 0.0, 1.0), part);
     let aS = clamp((hj - h1) / fh + 0.5, 0.0, 1.0) * clamp((sw - (j + gapS)) / fS + 0.5, 0.0, 1.0);
     let al = aT * aS;
-    let side = clamp((hj - h0) / fh + 0.5, 0.0, 1.0);
-
-    // Where the ray lands on the top face, and how far that is from an edge.
-    let sTop = sw - hj / (mm * RING_LEN);
-    let vv = clamp(sTop - j - 0.5, -0.5, 0.5);
-    let eS = (0.5 - gapS - abs(vv)) * RING_LEN;
-    let eT = (0.5 - GAP_T - abs(uu)) * cellW;
-    let de = min(eS, eT);
-    let bS = (1.0 - sstep(0.0, BEVEL, eS)) * fine;
-    let bT = (1.0 - sstep(0.0, BEVEL, eT)) * fine;
-    let nearB = bS * step(vv, 0.0);
-    let farB = bS * step(0.0, vv);
-    // An engraved inner border, and a soft dome of light inside it.
-    let groove = fine * sstep(0.008, 0.0, abs(de - 0.034));
-    let dome = sstep(0.0, 0.5 * cellW, eT) * sstep(0.0, 0.11, eS);
-    // The far end glinting down the middle of the glass.
-    let glint = fine * exp(-uu * uu * 110.0) * sstep(0.0, 0.05, eS) * (0.5 + vv);
-    let toSun = 0.25 + 0.75 * sstep(0.0, Z_FAR, zc);
-
-    // Tiles are born hot and cool as they fly; where a sound starts, hotter.
-    let heat = mix(0.7, 1.0, sstep(0.3, 5.0, zc)) + 0.5 * sstep(7.0, Z_FAR, zc);
-    let e = (pow(mix(v, vl, 0.8 * fine), curve) * gain + att * v * 0.9 * hit) * heat;
-    // The kick's light, on whatever its ridge is passing.
-    let ls = dot(kEnv, exp(-abs(vec4f(zc) - kZ) / vec4f(1.0)));
-
-    var top = e * mix(1.0, 0.7 + 0.45 * dome, fine) * (0.85 + 0.3 * vv) + 0.010;
-    top *= (1.0 - 0.3 * bT - 0.3 * farB) * (1.0 - 0.45 * groove);
-    let topK = ls * facing * (0.05 + 0.08 * v + (0.2 + 0.5 * v) * nearB);
-    let sd = e * 0.35 + 0.005;
-    let sdK = ls * (0.10 + 0.5 * v);
-    let rim = (farB + 0.7 * glint) * toSun * (1.0 - side);
-
+    // What it covers of the pixel: nothing, if the ray passes it by or what is
+    // in front hides it.
     let wgt = (1.0 - cov) * al;
-    let zHit = zBorn + (mix(sTop, s0, side) - sHead) * RING_LEN;
-    let dl = (vec4f(zHit) - kZ) / wl;
-    accE += wgt * mix(top, sd, side);
-    accK += wgt * mix(topK, sdK, side);
-    accR += wgt * rim;
-    accZ += wgt * zHit;
-    accL += wgt * exp(-dl * dl);
-    cov += wgt;
+    if (wgt > 0.0) {
+      let side = clamp((hj - h0) / fh + 0.5, 0.0, 1.0);
+
+      // Where the ray lands on the top face, and how far that is from an edge.
+      let sTop = sw - hj / (mm * RING_LEN);
+      let vv = clamp(sTop - j - 0.5, -0.5, 0.5);
+      let eS = (0.5 - gapS - abs(vv)) * RING_LEN;
+      let eT = (0.5 - GAP_T - abs(uu)) * cellW;
+      let de = min(eS, eT);
+      let bS = (1.0 - sstep(0.0, BEVEL, eS)) * fine;
+      let bT = (1.0 - sstep(0.0, BEVEL, eT)) * fine;
+      let nearB = bS * step(vv, 0.0);
+      let farB = bS * step(0.0, vv);
+      // An engraved inner border, and a soft dome of light inside it.
+      let groove = fine * sstep(0.008, 0.0, abs(de - 0.034));
+      let dome = sstep(0.0, 0.5 * cellW, eT) * sstep(0.0, 0.11, eS);
+      // The far end glinting down the middle of the glass.
+      let glint = fine * exp(-uu * uu * 110.0) * sstep(0.0, 0.05, eS) * (0.5 + vv);
+      let toSun = 0.25 + 0.75 * sstep(0.0, Z_FAR, zc);
+
+      // Tiles are born hot and cool as they fly; where a sound starts, hotter.
+      let heat = mix(0.7, 1.0, sstep(0.3, 5.0, zc)) + 0.5 * sstep(7.0, Z_FAR, zc);
+      let e = (pow(mix(v, vl, 0.8 * fine), curve) * gain + att * v * 0.9 * hit) * heat;
+      // The kick's light, on whatever its ridge is passing.
+      let ls = dot(kEnv, exp(-abs(vec4f(zc) - kZ) / vec4f(1.0)));
+
+      var top = e * mix(1.0, 0.7 + 0.45 * dome, fine) * (0.85 + 0.3 * vv) + 0.010;
+      top *= (1.0 - 0.3 * bT - 0.3 * farB) * (1.0 - 0.45 * groove);
+      let topK = ls * facing * (0.05 + 0.08 * v + (0.2 + 0.5 * v) * nearB);
+      let sd = e * 0.35 + 0.005;
+      let sdK = ls * (0.10 + 0.5 * v);
+      let rim = (farB + 0.7 * glint) * toSun * (1.0 - side);
+
+      let zHit = zBorn + (mix(sTop, s0, side) - sHead) * RING_LEN;
+      let dl = (vec4f(zHit) - kZ) / wl;
+      accE += wgt * mix(top, sd, side);
+      accK += wgt * mix(topK, sdK, side);
+      accR += wgt * rim;
+      accZ += wgt * zHit;
+      accL += wgt * exp(-dl * dl);
+      cov += wgt;
+    }
     if (gotF < 0.5 && (al > 0.5 || j == jw)) {
       gotF = 1.0;
       ringF = j;
@@ -443,9 +447,13 @@ fn scene(uv: vec2f) -> vec3f {
   let dS = (0.5 - abs(sw - jw - 0.5)) * RING_LEN;
   let dT = (0.5 - abs(uuW)) * cellW;
   let wf = max(0.006, 0.8 * fw);
-  let fil = (exp(-dS * dS / (wf * wf)) + exp(-dT * dT / (wf * wf))) * min(1.0, 0.009 / wf);
-  let glowG = exp(-min(dS, dT) / 0.035);
-  accE += grout * (0.002 + 0.08 * pow(vWall, curve) * gain);
+  var fil = 0.0;
+  var glowG = 0.0;
+  if (grout > 0.0) {
+    fil = (exp(-dS * dS / (wf * wf)) + exp(-dT * dT / (wf * wf))) * min(1.0, 0.009 / wf);
+    glowG = exp(-min(dS, dT) / 0.035);
+    accE += grout * (0.002 + 0.08 * pow(vWall, curve) * gain);
+  }
   let groutC = grout * (0.035 + 0.035 * (1.0 - full)) * fil;
 
   // ---- KICK: a line of light riding each ridge's crest, the lattice lit in

@@ -199,6 +199,13 @@ pub struct Quad {
     pub border: [f32; 4],
 }
 
+impl Quad {
+    /// Whether the picture behind it shows through, blurred.
+    pub fn is_glass(&self) -> bool {
+        self.params[2] == KIND_GLASS
+    }
+}
+
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Input {
     /// Pointer position in logical pixels.
