@@ -16,6 +16,8 @@
 //!
 //! Nothing is kept from frame to frame: the table is what the sound is now.
 
+use std::sync::LazyLock;
+
 use super::driver::{DATA_LEN, Driver, PARAMS};
 use crate::audio::analysis::{Analysis, BINS, HIST_H, HIST_W};
 
@@ -72,21 +74,87 @@ impl Trace {
     }
 }
 
-/// A row of readings, 0..1, at `at` (in readings, with its fraction; a
-/// reading is at its own number), every one within `half` of there taken
-/// together, each weighed by how near it is. Past either end the row goes
-/// on as its last reading.
-fn through(row: impl Fn(usize) -> f32, len: usize, at: f32, half: f32) -> f32 {
-    let (mut sum, mut weight) = (0.0, 0.0);
-    for j in (at - half).floor() as i64..=(at + half).ceil() as i64 {
-        let w = 1.0 - (j as f32 - at).abs() / half;
-        if w > 0.0 {
-            sum += w * row(j.clamp(0, len as i64 - 1) as usize);
-            weight += w;
+/// How far out entry `i` of the table is, in the marble's radii.
+fn radius(i: usize) -> f32 {
+    SPAN * i as f32 / (STEPS - 1) as f32
+}
+
+/// The triangles under which one of the curves is read: for each entry of the
+/// table one about a place in a row of readings (in readings, with its
+/// fraction; a reading is at its own number), reaching `half` to each side.
+/// What of them stays the same from frame to frame is worked out once.
+struct Triangles {
+    at: Vec<f32>,
+    half: f32,
+    /// The first reading any of them reaches, and which of them reach it and
+    /// each one after it (from and up to: they lie in order).
+    first: i64,
+    reached: Vec<(usize, usize)>,
+    /// What the weights of each come to.
+    weight: Vec<f32>,
+}
+
+impl Triangles {
+    /// For every entry, by how far out it is.
+    fn about(at: impl Fn(f32) -> f32, half: f32) -> Triangles {
+        let at: Vec<f32> = (0..STEPS).map(|i| at(radius(i))).collect();
+        let ends = |f: fn(f32, f32) -> f32, from: f32| at.iter().copied().fold(from, f);
+        let first = (ends(f32::min, f32::INFINITY) - half).floor() as i64;
+        let last = (ends(f32::max, f32::NEG_INFINITY) + half).ceil() as i64;
+        let mut reached = vec![(0, 0); (last - first + 1) as usize];
+        let mut weight = vec![0.0; STEPS];
+        for (i, (at, weight)) in at.iter().zip(&mut weight).enumerate() {
+            for j in (at - half).floor() as i64..=(at + half).ceil() as i64 {
+                let w = 1.0 - (j as f32 - at).abs() / half;
+                if w > 0.0 {
+                    *weight += w;
+                    let (from, to) = &mut reached[(j - first) as usize];
+                    (*from, *to) = (if *to == 0 { i } else { *from }, i + 1);
+                }
+            }
+        }
+        Triangles {
+            at,
+            half,
+            first,
+            reached,
+            weight,
         }
     }
-    if weight > 0.0 { sum / weight } else { 0.0 }
+
+    /// The curve through a `row` of readings, 0..1: for each entry all under
+    /// its triangle taken together, each weighed by how near the middle it
+    /// is. Past either end the row goes on as its last reading.
+    /// (Reading by reading, not entry by entry: what one reading gives to
+    /// every entry it reaches is worked out side by side.)
+    fn through(&self, row: &[f32]) -> [f32; STEPS] {
+        let mut curve = [0.0; STEPS];
+        for (j, &(from, to)) in (self.first..).zip(&self.reached) {
+            let reading = row[j.clamp(0, row.len() as i64 - 1) as usize];
+            for (sum, at) in curve[from..to].iter_mut().zip(&self.at[from..to]) {
+                *sum += (1.0 - (j as f32 - at).abs() / self.half) * reading;
+            }
+        }
+        for (sum, weight) in curve.iter_mut().zip(&self.weight) {
+            *sum /= weight;
+        }
+        curve
+    }
 }
+
+/// The four of them: the spectrum lately and now, the waveform's swing, and
+/// what its shiver is told from.
+static CURVES: LazyLock<[Triangles; 4]> = LazyLock::new(|| {
+    // (A reading is at the middle of its texel.)
+    let sound = |r: f32| CENTRE + (RIM - CENTRE) * r.min(1.0);
+    let scope = |r: f32| (WAVE_FROM + WAVE_TO * r) * BINS as f32 - 0.5;
+    [
+        Triangles::about(|r| sound(r) * HIST_W as f32 - 0.5, BAND_SLOW),
+        Triangles::about(|r| sound(r) * BINS as f32 - 0.5, BAND),
+        Triangles::about(scope, SWING),
+        Triangles::about(scope, SHIVER),
+    ]
+});
 
 impl Driver for Trace {
     fn update(&mut self, analysis: &Analysis, _dt: f32) {
@@ -100,28 +168,22 @@ impl Driver for Trace {
         let (mix, row) = (head - row, row as i64);
         let older = row.rem_euclid(HIST_H as i64) as usize * HIST_W;
         let newer = (row + 1).rem_euclid(HIST_H as i64) as usize * HIST_W;
-        let slow = |j: usize| {
+        let slow: [f32; HIST_W] = std::array::from_fn(|j| {
             let (a, b) = (analysis.hist[older + j] as f32, analysis.hist[newer + j] as f32);
             (a + (b - a) * mix) / 255.0
-        };
+        });
+        let [fast, wave]: [[f32; BINS]; 2] = [fast, wave].map(|row| std::array::from_fn(|j| row[j] as f32 / 255.0));
         // The light follows the sound more closely the harder the picture
         // is asked to react, and what it has lately been the less.
         let quick = 0.3 + 0.7 * analysis.reactivity.clamp(0.0, 1.0);
 
+        let [lately, now, swing, shiver] = &*CURVES;
+        let (lately, now) = (lately.through(&slow), now.through(&fast));
+        let (swing, shiver) = (swing.through(&wave), shiver.through(&wave));
         for (i, out) in self.table.as_chunks_mut::<4>().0.iter_mut().take(STEPS).enumerate() {
-            let r = SPAN * i as f32 / (STEPS - 1) as f32;
-            // (A reading is at the middle of its texel.)
-            let x = CENTRE + (RIM - CENTRE) * r.min(1.0);
-            let lately = through(slow, HIST_W, x * HIST_W as f32 - 0.5, BAND_SLOW);
-            let now = through(|j| fast[j] as f32 / 255.0, BINS, x * BINS as f32 - 0.5, BAND);
-            out[0] = lately + (now - lately) * quick;
-
-            let at = (WAVE_FROM + WAVE_TO * r) * BINS as f32 - 0.5;
-            let scope = |j: usize| wave[j] as f32 / 255.0;
-            let swing = through(scope, BINS, at, SWING) * 2.0 - 1.0;
-            out[1] = swing;
-            out[2] = through(scope, BINS, at, SHIVER) * 2.0 - 1.0 - swing;
-            out[3] = 0.0;
+            out[0] = lately[i] + (now[i] - lately[i]) * quick;
+            out[1] = swing[i] * 2.0 - 1.0;
+            out[2] = shiver[i] * 2.0 - 1.0 - out[1];
         }
         self.fresh = true;
     }
@@ -158,6 +220,30 @@ mod tests {
             .map(|i| trace.at(from + (to - from) * i as f32 / (steps - 1) as f32)[0])
             .sum::<f32>()
             / steps as f32
+    }
+
+    /// Read reading by reading, a curve comes to what it does entry by
+    /// entry, to the last bit.
+    #[test]
+    fn the_curves_are_the_triangles() {
+        let through = |row: &[f32], at: f32, half: f32| {
+            let (mut sum, mut weight) = (0.0, 0.0);
+            for j in (at - half).floor() as i64..=(at + half).ceil() as i64 {
+                let w = 1.0 - (j as f32 - at).abs() / half;
+                if w > 0.0 {
+                    sum += w * row[j.clamp(0, row.len() as i64 - 1) as usize];
+                    weight += w;
+                }
+            }
+            sum / weight
+        };
+        for (curve, len) in CURVES.iter().zip([HIST_W, BINS, BINS, BINS]) {
+            assert!(curve.weight.iter().all(|w| *w > 0.0));
+            let row: Vec<f32> = (0..len).map(|j| ((j * j * 31 + 7 * j) % 256) as f32 / 255.0).collect();
+            for (got, &at) in curve.through(&row).iter().zip(&curve.at) {
+                assert_eq!(got.to_bits(), through(&row, at, curve.half).to_bits(), "at {at}");
+            }
+        }
     }
 
     /// The bass is at the rim and the treble at the centre: while the bass
