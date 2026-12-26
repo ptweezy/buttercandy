@@ -7,8 +7,9 @@
 //! analyser has just heard (`Ahead`). So a preset can know that a hit is
 //! coming before it comes, rather than guess.
 //!
-//! The scorer is the render thread's analyser over again, with the
-//! listener's settings, but stepping through the music at a steady `STEP`
+//! The scorer is the render thread's analyser over again (as far as it
+//! hears the hits, and no further: `For::Hits`), with the listener's
+//! settings, but stepping through the music at a steady `STEP`
 //! (where the render thread's steps with its frames), so the two hear the
 //! same hits within a few milliseconds of each other.
 //!
@@ -17,7 +18,7 @@
 
 use std::collections::VecDeque;
 
-use super::analysis::{AGE_CAP, Analysis};
+use super::analysis::{AGE_CAP, Analysis, For, REACTIVITY, SENSITIVITY};
 use super::grid::WAITS;
 use super::ring::Tap;
 
@@ -63,14 +64,13 @@ pub struct Score {
 
 impl Default for Score {
     fn default() -> Self {
-        let a = Analysis::new();
         Self {
             epoch: 0,
             origin: None,
             hits: VecDeque::new(),
             heard: 0,
-            sensitivity: a.sensitivity,
-            reactivity: a.reactivity,
+            sensitivity: SENSITIVITY,
+            reactivity: REACTIVITY,
         }
     }
 }
@@ -177,7 +177,7 @@ impl Scorer {
         tap.set_rate(rate);
         let step = (STEP * rate as f64).round().max(1.0) as u64;
         Self {
-            analysis: Analysis::new(),
+            analysis: Analysis::made_for(For::Hits),
             tap,
             rate,
             step,

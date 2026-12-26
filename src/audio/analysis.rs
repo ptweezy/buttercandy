@@ -5,6 +5,7 @@
 //! scrolling spectrogram.
 
 use std::f32::consts::{FRAC_PI_4, TAU};
+use std::sync::{Arc, LazyLock};
 
 use super::ahead::Ahead;
 use super::drums::{self, Drums, Heed, LowEnd, Word};
@@ -16,7 +17,7 @@ use super::harmony::Harmony;
 use super::looks::Look;
 use super::looks::{self, Heard, LOWEST, Looker, NOTES};
 use super::mind::{self, Mind};
-use super::net::Follower;
+use super::net::{Follower, Net};
 use super::ring::Tap;
 use super::sense::Sense;
 use super::survey::Known;
@@ -57,7 +58,7 @@ pub const PACE: f64 = 0.005;
 /// Where the picture stood still and more has arrived, the rest waits for
 /// the next frames: a second of it is caught up with in three, and none of
 /// them is held up for long (hearing a second of music takes a laptop some
-/// 60 ms).
+/// 30 ms).
 const CATCH_UP: f64 = 0.4;
 /// How much may wait, in seconds: where the picture stood still for longer
 /// (a window that was hidden), it goes on from the newest of it.
@@ -74,6 +75,13 @@ const F_MIN: f32 = 30.0;
 const F_MAX: f32 = 16_000.0;
 const DB_FLOOR: f32 = -70.0;
 const DB_CEIL: f32 = -12.0;
+/// Of so small a share of the ambient motion (see `idle`), not one texel of
+/// the waveform's row or the stereo rows shows a trace.
+const UNSEEN: f32 = 1e-16;
+/// And where `idle` is less than this much of what a bar of the spectrum
+/// shows, the motion no longer changes that bar, not even in its last bit.
+/// (None of the three is ever over 1.)
+const LOST: f32 = 1e-8;
 /// How long a note waits before it counts, in seconds.
 const CONFIRM: f32 = 0.02;
 /// How soon after one another two snares or two hats may be, in seconds,
@@ -509,19 +517,30 @@ fn tonal_flux(
         if m <= mags[k - 1] || m < mags[k + 1] {
             continue;
         }
-        for (i, d) in (3..=AROUND).enumerate() {
-            around[2 * i] = mags[k - d];
-            around[2 * i + 1] = mags[k + d];
-        }
-        let mid = around.len() / 2;
-        let usual = *around.select_nth_unstable_by(mid, f32::total_cmp).1;
-        let stands = m / usual.max(1e-12);
-        if stands < PROMINENCE.0 {
+        // (It stands so many times above the middle value of the bins around
+        // it if it stands so many times above more than half of them. Most
+        // crests don't, and it is quicker to count than to find that value.)
+        let stands = |usual: f32| m / usual.max(1e-12);
+        let (below, above) = (&mags[k - AROUND..=k - 3], &mags[k + 3..=k + AROUND]);
+        let half = around.len() / 2;
+        let stands_by = |times: f32| {
+            let short = |side: &[f32]| side.iter().filter(|&&v| stands(v) < times).count();
+            short(below) + short(above) < half
+        };
+        if !stands_by(PROMINENCE.0) {
             continue;
         }
         // (A crest that barely stands out may be one of noise, and counts
         // for less the less it does.)
-        let sure = ((stands - PROMINENCE.0) / (PROMINENCE.1 - PROMINENCE.0)).min(1.0);
+        let sure = if stands_by(PROMINENCE.1) {
+            1.0
+        } else {
+            let (left, right) = around.split_at_mut(below.len());
+            left.copy_from_slice(below);
+            right.copy_from_slice(above);
+            let usual = *around.select_nth_unstable_by(half, f32::total_cmp).1;
+            (stands(usual) - PROMINENCE.0) / (PROMINENCE.1 - PROMINENCE.0)
+        };
         let hz = (k as f32 + crest(mags[k - 1], m, mags[k + 1])) * bin_hz;
         let claim = bass.claim(hz, m, bin_hz);
         let sound = (now[k] * now[k] - claim * claim).max(0.0).sqrt();
@@ -770,7 +789,7 @@ impl Ladder {
         let (mut num, mut den) = (0.0f32, 0.0f32);
         // How high each rung stands (0 if it is not there), from the first.
         let mut heights = [0.0f32; 96];
-        let mut missed = 0;
+        let (mut missed, mut above, mut top) = (0, 0, start);
         for (n, rung) in heights.iter_mut().enumerate().skip(start) {
             let want = n as f32 * f;
             if want > LADDER_TOP {
@@ -779,6 +798,7 @@ impl Ladder {
             if let Some((hz, height)) = peak_near(&self.peaks, want, Self::reach(f, bin_hz)) {
                 *rung = height;
                 missed = 0;
+                (above, top) = (above + 1, n);
                 // The least-squares pitch through the rungs so far.
                 num += n as f32 * hz;
                 den += (n * n) as f32;
@@ -790,6 +810,10 @@ impl Ladder {
                 }
             }
         }
+        // (Too few, even with every one below?)
+        if above + start - 1 < RUNGS {
+            return None;
+        }
         for (n, rung) in heights.iter_mut().enumerate().take(start).skip(1) {
             let peak = peak_near(&self.peaks, n as f32 * f, Self::reach(f, bin_hz));
             *rung = peak.map_or(0.0, |p| p.1);
@@ -797,7 +821,7 @@ impl Ladder {
         // A rung that is next to nothing beside its neighbors is no rung:
         // a note an octave up leaves such crumbs between its own.
         let stands = |n: usize| heights[n] > 0.1 * heights[n - 1].max(heights[(n + 1).min(95)]);
-        let rungs = (1..heights.len()).filter(|&n| stands(n));
+        let rungs = (1..=top).filter(|&n| stands(n));
         let (found, first, last) = rungs.fold((0, 0, 0), |(found, first, _), n| {
             (found + 1, if found == 0 { n } else { first }, n)
         });
@@ -1123,6 +1147,8 @@ pub struct Analysis {
     #[allow(dead_code)]
     pub(super) source: super::Source,
 
+    /// What all this is heard for.
+    purpose: For,
     pub(super) fft: Fft,
     /// On a device slower than usual, the transform of all that is at hand
     /// and what it last came to: the spectrum that the drum nets are shown.
@@ -1176,6 +1202,8 @@ pub struct Analysis {
     pub(super) left: Vec<f32>,
     pub(super) right: Vec<f32>,
     pub(super) cross: Vec<(f32, f32)>,
+    /// Whether there is any of these three to fade.
+    fading: bool,
     /// Each FFT bin's magnitude about 30 ms ago, and how far it has risen
     /// above that. Measured against a trailing level rather than the last
     /// frame, the rise does not depend on the frame rate.
@@ -1194,6 +1222,16 @@ pub struct Analysis {
     /// away slowly.
     pub(super) held: Vec<f32>,
     pub(super) edges: Vec<f32>,
+    /// What depends on the sample rate alone: which bins make up each part
+    /// of the spectrum for the stereo picture, and which are within a
+    /// vibrato's reach of each bin, as far up as notes are listened for (both
+    /// from and up to).
+    pub(super) spans: Vec<(usize, usize)>,
+    pub(super) reaches: Vec<(usize, usize)>,
+    /// The spectrum of the newest hop as the picture has it, before gain and
+    /// contrast, and how high it stands at the most.
+    pub(super) tilted: Vec<f32>,
+    pub(super) tallest: f32,
     pub(super) shaped: Vec<f32>,
     pub(super) smooth: Vec<f32>,
     pub(super) fast: Vec<f32>,
@@ -1335,6 +1373,25 @@ pub struct Analysis {
     pub(super) hist_row: usize,
 }
 
+/// How an analyzer hears until it is told of the listener's settings.
+pub const SENSITIVITY: f32 = 1.0;
+pub const REACTIVITY: f32 = 1.0;
+
+/// What an analyzer hears the music for. What it hears of that is the same
+/// whichever it is; the rest is not worked out, and stays as it began (see
+/// `step`, which goes no further for the hits, and `show`).
+#[derive(Clone, Copy, PartialEq)]
+pub enum For {
+    /// The picture: all there is to hear.
+    Picture,
+    /// The hits, the notes and the tune's height, and nothing else
+    /// (ahead.rs).
+    Hits,
+    /// The song: the beat, the form, and what both of them go by
+    /// (survey.rs).
+    Song,
+}
+
 /// Whether all that arrives is heard, however long the picture stood still
 /// (a test may do without: after a frame that took longer than a fifth of a
 /// second, what came before the newest fifth is then lost).
@@ -1390,7 +1447,9 @@ fn pulse_net() -> Option<Follower> {
         }
         None => {}
     }
-    Some(Follower::read(include_bytes!("pulse.bin")).expect("pulse.bin is no net"))
+    static NET: LazyLock<Arc<Net>> =
+        LazyLock::new(|| Net::read(include_bytes!("pulse.bin")).expect("pulse.bin is no net"));
+    Some(Follower::of(&NET))
 }
 
 /// The harmony net as it was taught (`chords.bin`, written by
@@ -1407,11 +1466,19 @@ fn harmony_net() -> Option<Follower> {
         }
         None => {}
     }
-    Some(Follower::read(include_bytes!("chords.bin")).expect("chords.bin is no net"))
+    static NET: LazyLock<Arc<Net>> =
+        LazyLock::new(|| Net::read(include_bytes!("chords.bin")).expect("chords.bin is no net"));
+    Some(Follower::of(&NET))
 }
 
 impl Analysis {
     pub fn new() -> Self {
+        Self::made_for(For::Picture)
+    }
+
+    /// One that hears what is asked for alone.
+    pub fn made_for(purpose: For) -> Self {
+        let (picture, hits) = (purpose == For::Picture, purpose == For::Hits);
         let mut a = Self {
             tex: vec![0; BINS * ROWS],
             hist: vec![0; HIST_W * HIST_H],
@@ -1442,8 +1509,8 @@ impl Analysis {
             playing: [0.0; mind::WHO.len()],
             singing: 0.0,
             who_kinds: [0.0; mind::WHO.len()],
-            sensitivity: 1.0,
-            reactivity: 1.0,
+            sensitivity: SENSITIVITY,
+            reactivity: REACTIVITY,
             hops: None,
             lead: 0.0,
             frame_dt: 0.0,
@@ -1465,6 +1532,7 @@ impl Analysis {
             pull: Default::default(),
             roles: Default::default(),
             tune: Default::default(),
+            purpose,
             fft: Fft::new(4096),
             long: None,
             rate: 0,
@@ -1493,6 +1561,7 @@ impl Analysis {
             left: vec![0.0; BINS],
             right: vec![0.0; BINS],
             cross: vec![(0.0, 0.0); BINS],
+            fading: false,
             trail: Vec::new(),
             rise: Vec::new(),
             recent: std::collections::VecDeque::new(),
@@ -1500,6 +1569,10 @@ impl Analysis {
             squares: Vec::new(),
             held: Vec::new(),
             edges: vec![0.0; BINS + 1],
+            spans: Vec::new(),
+            reaches: Vec::new(),
+            tilted: vec![0.0; BINS],
+            tallest: 0.0,
             shaped: vec![0.0; BINS],
             smooth: vec![0.0; BINS],
             fast: vec![0.0; BINS],
@@ -1537,14 +1610,14 @@ impl Analysis {
             looks: None,
             look: None,
             mind: None,
-            pulse: pulse_net(),
+            pulse: (!hits).then(pulse_net).flatten(),
             first: 0.0,
             said: grid::Said::default(),
             said_for: 0.0,
-            chord_net: harmony_net(),
+            chord_net: picture.then(harmony_net).flatten(),
             chord_answer: Vec::new(),
-            who: super::who::net(),
-            form_net: super::form::net(),
+            who: picture.then(super::who::net).flatten(),
+            form_net: (!hits).then(super::form::net).flatten(),
             form_said: None,
             same_for: 0.0,
             hushed: FORGET,
@@ -1675,6 +1748,8 @@ impl Analysis {
         (self.fed, self.heard, self.est, self.owed) = (0, 0, 0.0, 0.0);
         self.samples = vec![0.0; held];
         self.mags = vec![0.0; n / 2];
+        self.tilted.fill(0.0);
+        self.tallest = 0.0;
         self.side = vec![0.0; held];
         for v in [
             &mut self.side_mags,
@@ -1694,6 +1769,23 @@ impl Analysis {
             let f = F_MIN * (F_MAX / F_MIN).powf(i as f32 / BINS as f32);
             *e = (f / bin_hz).min((n / 2 - 1) as f32);
         }
+        let last = n / 2 - 1;
+        let span = |&[b0, b1]: &[f32; 2]| {
+            if b1 - b0 < 1.0 {
+                let k = (((b0 + b1) * 0.5).round() as usize).min(last);
+                (k, k)
+            } else {
+                let k0 = (b0.ceil() as usize).min(last);
+                (k0, (b1.floor() as usize).clamp(k0, last))
+            }
+        };
+        self.spans = self.edges.array_windows().map(span).collect();
+        let top = ((NOTE_HZ.1 * 1.1 * n as f32 / rate as f32) as usize).min(last - 1);
+        let reach = |k: usize| {
+            let far = ((k as f32 * WANDER).round() as usize).max(2);
+            (k.saturating_sub(far), (k + far).min(last))
+        };
+        self.reaches = (0..=top).map(reach).collect();
     }
 
     /// How far into the tap the picture's clock stands: the count of
@@ -1785,6 +1877,7 @@ impl Analysis {
 
         // ---- hear -----------------------------------------------------------
         let hop = self.hop as u64;
+        let before = self.heard;
         // (What sounded a while ago does not put back the count shown.)
         let now = (ahead > self.reach as u64).then_some(self.fed + ahead);
         if self.fed + take - self.heard >= hop {
@@ -1815,6 +1908,9 @@ impl Analysis {
             if take == 0 {
                 break;
             }
+        }
+        if self.heard != before && self.purpose == For::Picture {
+            self.show_heard();
         }
 
         // ---- show -----------------------------------------------------------
@@ -1952,26 +2048,32 @@ impl Analysis {
         let dt = self.pace;
         self.time += dt as f64;
         let (n, held) = (self.fft.len(), self.samples.len());
-        let mask = self.past.len() - 1;
-        let from = self.heard.wrapping_sub(held as u64) as usize;
-        for i in 0..held {
-            let at = from.wrapping_add(i) & mask;
-            (self.samples[i], self.side[i]) = (self.past[at], self.past_side[at]);
+        // (The rings' newest, in two pieces where they go round.)
+        let from = self.heard.wrapping_sub(held as u64) as usize & (self.past.len() - 1);
+        let first = held.min(self.past.len() - from);
+        for (to, ring) in [(&mut self.samples, &self.past), (&mut self.side, &self.past_side)] {
+            to[..first].copy_from_slice(&ring[from..from + first]);
+            to[first..].copy_from_slice(&ring[..held - first]);
         }
 
         // ---- spectrum -------------------------------------------------------
-        self.fft.spectrum(
-            &self.samples[held - n..],
-            &mut self.mags,
-            &mut self.mid_re,
-            &mut self.mid_im,
-        );
-        self.fft.spectrum(
-            &self.side[held - n..],
-            &mut self.side_mags,
-            &mut self.side_re,
-            &mut self.side_im,
-        );
+        let picture = self.purpose == For::Picture;
+        if picture {
+            self.fft.spectrum(
+                &self.samples[held - n..],
+                &mut self.mags,
+                &mut self.mid_re,
+                &mut self.mid_im,
+            );
+            self.fft.spectrum(
+                &self.side[held - n..],
+                &mut self.side_mags,
+                &mut self.side_re,
+                &mut self.side_im,
+            );
+        } else {
+            self.fft.magnitudes(&self.samples[held - n..], &mut self.mags);
+        }
         let bin_hz = self.rate as f32 / n as f32;
 
         // ---- silence --------------------------------------------------------
@@ -1983,10 +2085,10 @@ impl Analysis {
             ((F_MIN / bin_hz) as usize).max(2),
             ((F_MAX / bin_hz) as usize).min(n / 2 - 1),
         );
-        let loudest = self.mags[k0..=k1].iter().cloned().fold(0.0, f32::max);
+        let silent = !self.mags[k0..=k1].iter().any(|&m| m >= QUIET);
         // (Nor where a microphone hears nothing but the room it stands in.)
         let room = self.hear_room(bin_hz);
-        if loudest < QUIET || room {
+        if silent || room {
             self.silent_for += dt;
         } else {
             if self.silent_for > 1.0 {
@@ -2041,22 +2143,19 @@ impl Analysis {
         // follower smooths a waver more the faster the frames come, and would
         // find more in it.
         let last = self.mags.len() - 1;
-        let top = ((NOTE_HZ.1 * 1.1 * n as f32 / self.rate as f32) as usize).min(last - 1);
+        let top = self.reaches.len() - 1;
         self.squares.clear();
         self.squares.push(0.0);
         let mut sum = 0.0f64;
-        for &m in &self.mags {
+        for &m in &self.mags[..=self.reaches[top].1] {
             sum += (m * m) as f64;
             self.squares.push(sum);
         }
         let mut widened = self.spare.pop().unwrap_or_default();
         widened.clear();
         let squares = &self.squares;
-        widened.extend((0..=top).map(|k| {
-            let reach = ((k as f32 * WANDER).round() as usize).max(2);
-            let (lo, hi) = (k.saturating_sub(reach), (k + reach).min(last));
-            ((squares[hi + 1] - squares[lo]).max(0.0) as f32).sqrt()
-        }));
+        let within = |&(lo, hi): &(usize, usize)| ((squares[hi + 1] - squares[lo]).max(0.0) as f32).sqrt();
+        widened.extend(self.reaches.iter().map(within));
         for (age, _) in &mut self.recent {
             *age += dt;
         }
@@ -2090,14 +2189,14 @@ impl Analysis {
             let k1 = ((hi / bin_hz).round() as usize).clamp(k0, last);
             self.rise[k0..=k1].iter().map(|r| r * r).sum::<f32>().sqrt()
         };
-        // How much new sound there is in the low end and the mids.
-        let (lows, mids) = (band(30.0, 150.0), band(300.0, 3500.0));
+        // How much new sound there is in the low end, above it and in the mids.
+        let (lows, highs, mids) = (band(30.0, 150.0), band(150.0, 14_000.0), band(300.0, 3500.0));
 
         // Something arrived in the low end. It is a beat (or a kick, below)
         // if a good share of the new sound is down there (the bottom of a
         // snare, or of any burst of noise, comes with far more above it)
         // and it is not a bass note: see [`Onset::settle`].
-        let passes = band(30.0, 200.0) >= 0.5 * band(200.0, 14_000.0);
+        let passes = || band(30.0, 200.0) >= 0.5 * band(200.0, 14_000.0);
         self.kick_weight = lows.max(self.kick_weight * (-dt * 12.0).exp());
         self.thump.1 += dt;
         if self.thump.1 > KICK_MEMORY {
@@ -2124,7 +2223,7 @@ impl Analysis {
         let fired = self
             .beat
             .probe(&self.mags, &self.rise, bin_hz, floor, 1.0, dt)
-            .filter(|_| passes);
+            .filter(|_| passes());
         if fired.is_some() || self.beat.doubt.is_some() {
             self.born.find(&self.rise, bin_hz, floor * 0.05, dt);
             looked = true;
@@ -2140,7 +2239,7 @@ impl Analysis {
         let (before, told) = ((kick.since, kick.hardest), kick.count);
         let fired = kick
             .probe(&self.mags, &self.rise, bin_hz, floor, 1.0, dt)
-            .filter(|_| lows >= 0.5 * band(150.0, 14_000.0));
+            .filter(|_| lows >= 0.5 * highs);
         if fired.is_some() || kick.doubt.is_some() {
             if !looked {
                 self.born.find(&self.rise, bin_hz, floor * 0.05, dt);
@@ -2166,7 +2265,7 @@ impl Analysis {
         // so a busy hi-hat line thins out to its accents.
         let reluctance = 1.0 - keen.clamp(0.0, 1.0);
         let wary = WARY * (reluctance - 0.5);
-        let all = lows * lows + band(150.0, 14_000.0).powi(2);
+        let all = lows * lows + highs.powi(2);
         let heed = Heed {
             sure: [drums::SURE[0], drums::SURE[1] + wary, drums::SURE[2] + wary],
             apart: [
@@ -2206,7 +2305,7 @@ impl Analysis {
         // What pulses with the low end goes by the kicks where a small
         // speaker or a microphone has left nothing of it.
         if gathered {
-            self.low_end.hear(lows, band(150.0, 14_000.0), dt);
+            self.low_end.hear(lows, highs, dt);
             let kick = struck[0].filter(|_| sounding && self.low_end.gone());
             if let Some(strength) = kick.filter(|_| self.beat.heard[0] > self.beat.gap) {
                 self.beat.since = 0.0;
@@ -2500,15 +2599,19 @@ impl Analysis {
         if self.key.0.hypot(self.key.1) > 1e-4 {
             self.harmony = (self.key.1.atan2(self.key.0) / TAU).rem_euclid(1.0);
         }
-        for (i, texel) in self.tex[BINS * 4..BINS * 5].iter_mut().enumerate() {
-            *texel = byte(self.chroma[(i / CHROMA_TEXELS).min(11)]);
+        // (Of what follows, nothing says when something is struck, or how high
+        // the tune is.)
+        if self.purpose == For::Hits {
+            return;
         }
 
         // ---- the stereo image, the grid, the chord and the key -----------------
-        self.stereo_image(idle, dt);
         let music = self.flowing && idle < 0.5;
-        self.chords
-            .update(&self.chroma, self.voiced, self.ladder.f0, self.bassline, dt, music);
+        if picture {
+            self.stereo_image(dt);
+            self.chords
+                .update(&self.chroma, self.voiced, self.ladder.f0, self.bassline, dt, music);
+        }
         let voices = [&self.onsets[0], &self.onsets[1], &self.onsets[2], &self.note];
         #[cfg(test)]
         if let Some(told) = &mut self.told {
@@ -2631,8 +2734,10 @@ impl Analysis {
         }
         self.same_for = (self.same_for - dt).max(0.0);
         self.hear_look();
-        self.hear_phrase();
-        self.hear_pull();
+        if picture {
+            self.hear_phrase();
+            self.hear_pull();
+        }
     }
 
     /// The nets' word on the newest look, and each part's. The nets take
@@ -2787,45 +2892,28 @@ impl Analysis {
         for onset in self.onsets.iter_mut().chain([&mut self.beat, &mut self.note]) {
             onset.show(lead);
         }
+        if self.purpose == For::Hits {
+            return;
+        }
         self.grid.show(lead);
+        if self.purpose == For::Song {
+            return;
+        }
         let n = self.fft.len();
         let idle = self.idle;
         let t = self.clock as f32;
 
         // ---- spectrum -------------------------------------------------------
-        let last = n / 2 - 1;
-        let mut frame_max = 0.0f32;
-        for i in 0..BINS {
-            let (b0, b1) = (self.edges[i], self.edges[i + 1]);
-            let mag = if b1 - b0 < 1.0 {
-                // Narrower than one FFT bin: interpolate.
-                let c = (b0 + b1) * 0.5;
-                let k = (c as usize).min(last);
-                let f = c - k as f32;
-                self.mags[k] * (1.0 - f) + self.mags[(k + 1).min(last)] * f
-            } else {
-                let (k0, k1) = (b0.ceil() as usize, (b1.floor() as usize).min(last));
-                self.mags[k0..=k1.max(k0)].iter().cloned().fold(0.0, f32::max)
-            };
-            let db = 20.0 * (mag + 1e-9).log10();
-            let mut v = ((db - DB_FLOOR) / (DB_CEIL - DB_FLOOR)).clamp(0.0, 1.0);
-            // Music rolls off toward the top end; tilt it back so highs read.
-            let x = i as f32 / BINS as f32;
-            v += (x - 0.3) * 0.45 * smoothstep(0.02, 0.2, v);
-            self.shaped[i] = v.max(0.0);
-            frame_max = frame_max.max(v);
-        }
-
         // Automatic gain: follow the loudest bin, releasing over a few seconds,
         // so a quiet source (low system volume, a distant microphone) still
         // fills the screen. The floor stops us amplifying pure noise.
-        self.agc = frame_max.max(self.agc * (-dt * 0.35).exp());
+        self.agc = self.tallest.max(self.agc * (-dt * 0.35).exp());
         let gain = self.sensitivity / self.agc.max(0.25);
 
         // ---- contrast -------------------------------------------------------
         let (mut sum, mut moment) = (0.0, 0.0);
-        for (i, v) in self.shaped.iter_mut().enumerate() {
-            let c = ((*v * gain).clamp(0.0, 1.0) - 0.2).max(0.0) / 0.8;
+        for (i, (v, tilted)) in self.shaped.iter_mut().zip(&self.tilted).enumerate() {
+            let c = ((tilted * gain).clamp(0.0, 1.0) - 0.2).max(0.0) / 0.8;
             *v = c * c.sqrt(); // ^1.5
             sum += *v;
             moment += *v * (i as f32 + 0.5);
@@ -2853,11 +2941,17 @@ impl Analysis {
         let down_fast = 1.0 - (-dt * 22.0 * ease).exp();
         for i in 0..BINS {
             let x = i as f32 / BINS as f32;
-            // Ambient motion shown while there is nothing to listen to.
-            let ambient =
-                (0.2 + 0.17 * (x * 9.0 + t * 0.9).sin() * (x * 23.0 - t * 0.6).sin() + 0.1 * (x * 3.0 - t * 0.4).sin())
+            let mut v = self.shaped[i];
+            // Ambient motion shown while there is nothing to listen to. (Some
+            // seconds into the music, what is left of it no longer changes
+            // what sounds, not even in the last bit.)
+            if idle >= v * LOST {
+                let ambient = (0.2
+                    + 0.17 * (x * 9.0 + t * 0.9).sin() * (x * 23.0 - t * 0.6).sin()
+                    + 0.1 * (x * 3.0 - t * 0.4).sin())
                     * (1.0 - 0.45 * x);
-            let v = self.shaped[i] * (1.0 - idle) + ambient.max(0.0) * idle;
+                v = v * (1.0 - idle) + ambient.max(0.0) * idle;
+            }
 
             let s = &mut self.smooth[i];
             *s += (v - *s) * if v > *s { up } else { down };
@@ -2905,9 +2999,12 @@ impl Analysis {
         let wave_gain = 0.85 / self.wave_agc.max(0.03);
         for i in 0..BINS {
             let s = (self.samples[start + i * 2] + self.samples[start + i * 2 + 1]) * 0.5;
-            let x = i as f32 / BINS as f32 * TAU;
-            let ambient = 0.22 * (x * 2.0 + t * 1.2).sin() + 0.1 * (x * 5.0 - t * 1.9).sin();
-            let v = s * wave_gain * (1.0 - idle) + ambient * idle;
+            let mut v = s * wave_gain;
+            if idle > UNSEEN {
+                let x = i as f32 / BINS as f32 * TAU;
+                let ambient = 0.22 * (x * 2.0 + t * 1.2).sin() + 0.1 * (x * 5.0 - t * 1.9).sin();
+                v = v * (1.0 - idle) + ambient * idle;
+            }
             self.tex[BINS + i] = byte(0.5 + 0.5 * v);
         }
 
@@ -2965,9 +3062,10 @@ impl Analysis {
         self.hist_head = self.hist_row as f32 - 1.0 + self.hist_acc.min(1.0);
     }
 
-    /// Where each part of the spectrum sits between the speakers, and how
-    /// focused it is there (the texture's pan and focus rows), and the width
-    /// and balance of the whole.
+    /// Show the picture what the newest hop left behind: the spectrum, but
+    /// for its gain and contrast (see `show`), and the texture's rows of the
+    /// pitch classes, and of where each part of the spectrum sits between
+    /// the speakers (pan) and how focused it is there (focus).
     ///
     /// Pan is the angle between the energy on the left and on the right, so
     /// a sound panned with the usual sine/cosine law lands where it was put:
@@ -2976,20 +3074,64 @@ impl Analysis {
     /// second): 1 for a sound panned to one place, however far, and low for
     /// reverb, a chorus, a wide pad, anything that comes from everywhere at
     /// once.
-    fn stereo_image(&mut self, idle: f32, dt: f32) {
+    fn show_heard(&mut self) {
         let last = self.mags.len() - 1;
-        let keep = 1.0 - (-dt / 0.1).exp();
-        let t = self.time as f32;
-        let (mut all_left, mut all_right, mut all_mid, mut all_side) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+        self.tallest = 0.0;
         for i in 0..BINS {
             let (b0, b1) = (self.edges[i], self.edges[i + 1]);
-            let (k0, k1) = if b1 - b0 < 1.0 {
-                let k = (((b0 + b1) * 0.5).round() as usize).min(last);
-                (k, k)
+            let mag = if b1 - b0 < 1.0 {
+                // Narrower than one FFT bin: interpolate.
+                let c = (b0 + b1) * 0.5;
+                let k = (c as usize).min(last);
+                let f = c - k as f32;
+                self.mags[k] * (1.0 - f) + self.mags[(k + 1).min(last)] * f
             } else {
-                let k0 = (b0.ceil() as usize).min(last);
-                (k0, (b1.floor() as usize).clamp(k0, last))
+                let (k0, k1) = (b0.ceil() as usize, (b1.floor() as usize).min(last));
+                self.mags[k0..=k1.max(k0)].iter().cloned().fold(0.0, f32::max)
             };
+            let db = 20.0 * (mag + 1e-9).log10();
+            let mut v = ((db - DB_FLOOR) / (DB_CEIL - DB_FLOOR)).clamp(0.0, 1.0);
+            // Music rolls off toward the top end; tilt it back so highs read.
+            let x = i as f32 / BINS as f32;
+            v += (x - 0.3) * 0.45 * smoothstep(0.02, 0.2, v);
+            self.tilted[i] = v.max(0.0);
+            self.tallest = self.tallest.max(v);
+        }
+
+        for (i, texel) in self.tex[BINS * 4..BINS * 5].iter_mut().enumerate() {
+            *texel = byte(self.chroma[(i / CHROMA_TEXELS).min(11)]);
+        }
+        let (idle, t) = (self.idle, self.time as f32);
+        for i in 0..BINS {
+            let (l, r, cross) = (self.left[i], self.right[i], self.cross[i]);
+            let (mut pan, mut focus) = (0.0, 1.0);
+            if l + r > 1e-12 {
+                pan = r.sqrt().atan2(l.sqrt()) / FRAC_PI_4 - 1.0;
+                // A sound panned hard to one side has next to nothing on the
+                // other to be alike or not: it is as focused as can be.
+                if l.min(r) > 0.03 * l.max(r) {
+                    focus = (cross.0.hypot(cross.1) / (l * r).sqrt()).min(1.0);
+                }
+            }
+            // While idle, the picture drifts across the stage instead.
+            if idle > UNSEEN {
+                let x = i as f32 / BINS as f32;
+                let drift = 0.45 * (x * 7.0 + t * 0.23).sin() * (t * 0.11 + x * 3.0).cos();
+                pan = pan * (1.0 - idle) + drift * idle;
+                focus = focus * (1.0 - idle) + (0.6 + 0.3 * (x * 11.0 - t * 0.3).sin()) * idle;
+            }
+            self.tex[BINS * 5 + i] = byte(0.5 + 0.5 * pan);
+            self.tex[BINS * 6 + i] = byte(focus);
+        }
+    }
+
+    /// How much of each part of the spectrum is on the left, on the right and
+    /// common to both, for the picture (see [`Analysis::show_heard`]), the
+    /// width and balance of the whole, and whether it is stereo at all.
+    fn stereo_image(&mut self, dt: f32) {
+        let keep = 1.0 - (-dt / 0.1).exp();
+        let (mut all_left, mut all_right, mut all_mid, mut all_side) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+        for (i, &(k0, k1)) in self.spans.iter().enumerate() {
             let (mut el, mut er, mut cr, mut ci) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
             for k in k0..=k1 {
                 let (mr, mi, sr, si) = (self.mid_re[k], self.mid_im[k], self.side_re[k], self.side_im[k]);
@@ -3011,26 +3153,22 @@ impl Analysis {
             let cross = &mut self.cross[i];
             cross.0 += (cr - cross.0) * keep;
             cross.1 += (ci - cross.1) * keep;
-            let (l, r) = (self.left[i], self.right[i]);
-            let (mut pan, mut focus) = (0.0, 1.0);
-            if l + r > 1e-12 {
-                pan = r.sqrt().atan2(l.sqrt()) / FRAC_PI_4 - 1.0;
-                // A sound panned hard to one side has next to nothing on the
-                // other to be alike or not: it is as focused as can be.
-                if l.min(r) > 0.03 * l.max(r) {
-                    focus = (cross.0.hypot(cross.1) / (l * r).sqrt()).min(1.0);
-                }
-            }
-            // While idle, the picture drifts across the stage instead.
-            let x = i as f32 / BINS as f32;
-            let drift = 0.45 * (x * 7.0 + t * 0.23).sin() * (t * 0.11 + x * 3.0).cos();
-            pan = pan * (1.0 - idle) + drift * idle;
-            focus = focus * (1.0 - idle) + (0.6 + 0.3 * (x * 11.0 - t * 0.3).sin()) * idle;
-            self.tex[BINS * 5 + i] = byte(0.5 + 0.5 * pan);
-            self.tex[BINS * 6 + i] = byte(focus);
         }
         let keep = 1.0 - (-dt / 0.3).exp();
         let total = all_left + all_right;
+        // In silence, what is left of the sound is let go once it is far too
+        // little to matter: fading by a share of itself it would never quite
+        // be gone, and some processors take a hundred times as long over
+        // numbers that small.
+        if total > 0.0 {
+            self.fading = true;
+        } else if std::mem::take(&mut self.fading) {
+            let cross = self.cross.iter_mut().flat_map(|c| [&mut c.0, &mut c.1]);
+            for rest in self.left.iter_mut().chain(&mut self.right).chain(cross) {
+                *rest = if rest.abs() < 1e-30 { 0.0 } else { *rest };
+                self.fading |= *rest != 0.0;
+            }
+        }
         if total > 1e-9 {
             self.balance += ((all_right - all_left) / total - self.balance) * keep;
             self.width += (all_side / (all_mid + all_side) - self.width) * keep;
@@ -4087,6 +4225,119 @@ pub(crate) mod tests {
             scores::row("the_cost_of_catching_up", &set, "frames", frames as f64);
             scores::row("the_cost_of_catching_up", &set, "most ms over", over);
         }
+    }
+
+    /// An analyzer made for one thing hears of it to the last bit what one
+    /// that hears everything does.
+    #[test]
+    fn what_is_asked_for_alone_is_heard_the_same() {
+        const FPS: usize = 100;
+        // (With a silence in it, on a device whose rate changes, and with a
+        // listener's setting.)
+        let mut audio = crate::audio::ahead::tests::demo_audio(None, 40.0);
+        let pause = 2 * 48_000 * 15;
+        audio.splice(pause..pause, vec![0.0; 2 * 48_000 * 5 / 2]);
+        let tap = Tap::new();
+        let mut all = Analysis::made_for(For::Picture);
+        let mut hits = Analysis::made_for(For::Hits);
+        let mut song = Analysis::made_for(For::Song);
+        for a in [&mut all, &mut song] {
+            (a.hops, a.looks) = (Some(Vec::new()), Some(Vec::new()));
+            a.form = Form::ahead();
+        }
+        for a in [&mut all, &mut hits, &mut song] {
+            a.reactivity = 0.5;
+        }
+        let struck = |a: &Analysis| {
+            let voices = [&a.onsets[0], &a.onsets[1], &a.onsets[2], &a.beat, &a.note];
+            let voices = voices.map(|o| (o.count, o.since, o.ages, o.hits));
+            format!("{voices:?} {:?} {:?}", a.note_pitch, a.pitch)
+        };
+        let told = |a: &Analysis| {
+            let hops = a.hops.iter().flatten().map(|h| {
+                let sound = (h.flux, h.level, h.classes, h.hits, h.live);
+                format!("{sound:?} {:?} {:?}", h.said, h.said_for)
+            });
+            // (All of a look but what the analyzer makes of the sound, which
+            // no net is shown.)
+            let looks = a.looks.iter().flatten().map(|look| {
+                let (sound, notes) = (&look[..looks::MEASURES], &look[looks::SEMIS..]);
+                format!("{sound:?} {notes:?}")
+            });
+            let (grid, form) = (&a.grid, &a.form);
+            let grid = (grid.heard(), grid.lock, grid.tempo, grid.own_bars());
+            let form = (
+                form.changes,
+                form.age,
+                form.told_late,
+                form.part,
+                form.drops,
+                form.drop_age,
+            );
+            (hops.chain(looks).collect::<Vec<_>>(), format!("{grid:?} {form:?}"))
+        };
+        for (i, piece) in audio.chunks(2 * 48_000 / FPS).enumerate() {
+            if i == 30 * FPS {
+                tap.set_rate(44_100);
+            }
+            tap.push_interleaved(piece, 2);
+            for a in [&mut all, &mut hits, &mut song] {
+                a.update(Some(&tap), 1.0 / FPS as f32);
+            }
+            assert_eq!(struck(&hits), struck(&all), "{i} hundredths in");
+            assert_eq!(told(&song), told(&all), "{i} hundredths in");
+            for a in [&mut all, &mut song] {
+                (a.hops, a.looks) = (Some(Vec::new()), Some(Vec::new()));
+            }
+        }
+        let counts = all.onsets.each_ref().map(|o| o.count);
+        println!("counts {counts:?} {}, lock {}", all.note.count, all.grid.lock);
+        assert!(counts.iter().chain([&all.note.count]).all(|&n| n > 5.0));
+    }
+
+    /// What is left of the ambient motion is left out only where nothing
+    /// that sounds, and no texel, would show it.
+    #[test]
+    fn ambient_motion_is_left_out_where_it_is_lost() {
+        for i in 0..=1_000_000 {
+            let c = i as f32 / 1e6;
+            let v = c * c.sqrt();
+            assert_eq!(v * (1.0 - v * LOST) + v * LOST, v);
+            for x in [c, -c, c * UNSEEN] {
+                let with = x * (1.0 - UNSEEN) + UNSEEN;
+                assert_eq!(byte(0.5 + 0.5 * with), byte(0.5 + 0.5 * x));
+                assert_eq!(byte(with), byte(x));
+            }
+        }
+    }
+
+    /// A crest of the spectrum counts by how many times it stands above the
+    /// middle value of the bins around it, which is only looked for where
+    /// counting will not do.
+    #[test]
+    fn a_crest_counts_by_the_middle_value_around_it() {
+        let mut rng = crate::audio::band::Rng(7);
+        let (mut sure, mut unsure) = (0, 0);
+        for _ in 0..300 {
+            // (Many of them equal, and many nothing at all.)
+            let mags: Vec<f32> = (0..300).map(|_| (4.0 * rng.unit()).powi(3).floor() * 0.01).collect();
+            let mut new = Vec::new();
+            tonal_flux(&mags, &mags, &[0.0; 300], 14.0, 0.01, &Ladder::new(), &mut new);
+            let plain = (AROUND + 1..mags.len() - AROUND).filter_map(|k| {
+                let mut around: Vec<f32> = (3..=AROUND).flat_map(|d| [mags[k - d], mags[k + d]]).collect();
+                around.sort_by(f32::total_cmp);
+                let stands = mags[k] / around[around.len() / 2].max(1e-12);
+                let crest = mags[k] > mags[k - 1] && mags[k] >= mags[k + 1];
+                let counts = ((stands - PROMINENCE.0) / (PROMINENCE.1 - PROMINENCE.0)).min(1.0);
+                let rise = (1.0 + mags[k] / 0.01).ln() * counts - NOTE_DEAD;
+                (crest && counts >= 0.0 && rise > 0.0).then_some((counts, rise))
+            });
+            let (counts, rises): (Vec<f32>, Vec<f32>) = plain.unzip();
+            assert_eq!(new.iter().map(|n| n.1).collect::<Vec<_>>(), rises);
+            sure += counts.iter().filter(|&&c| c == 1.0).count();
+            unsure += counts.iter().filter(|&&c| c < 1.0).count();
+        }
+        assert!(sure > 100 && unsure > 100, "{sure} sure, {unsure} unsure");
     }
 
     /// From a tap that was not heard until now, only what is newest; and
@@ -5358,6 +5609,12 @@ pub(crate) mod tests {
         assert!(a.stereo < 0.1, "stereo {}", a.stereo);
         let pan = a.tex[BINS * 5 + (x(440.0) * BINS as f32) as usize] as f32 / 255.0 * 2.0 - 1.0;
         assert!(pan.abs() < 0.05, "mono 440 Hz at {pan}");
+
+        // And nothing is left of any some seconds into a silence.
+        let rest = |a: &Analysis| a.left.iter().chain(&a.right).any(|&e| e != 0.0);
+        assert!(rest(&a) && a.fading);
+        feed(&tap, &mut a, 10.0, |_| 0.0);
+        assert!(!rest(&a) && !a.fading);
     }
 
     /// The same at another rate, such as a headset's.

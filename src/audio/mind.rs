@@ -30,8 +30,10 @@
 //! What is done here must be what `teach/mind.py` does, number for
 //! number: `the_mind_answers_as_it_was_taught` holds the two together.
 
+use std::sync::{Arc, LazyLock};
+
 use super::looks::{A_SECOND, BANDS, CLASSES, FLUX, HITS, Look, WIDTH};
-use super::net::Follower;
+use super::net::{self, Follower};
 
 /// How many looks a chunk is, and how many go by between chunks.
 pub const CHUNK: usize = A_SECOND;
@@ -333,7 +335,9 @@ fn fingerprint() -> Follower {
     if let Some(net) = std::env::var_os("BUTTERCANDY_SAME_FILE").and_then(|path| std::fs::read(path).ok()) {
         return Follower::read(&net).expect("BUTTERCANDY_SAME_FILE names no net");
     }
-    Follower::read(include_bytes!("same.bin")).expect("same.bin is no net")
+    static NET: LazyLock<Arc<net::Net>> =
+        LazyLock::new(|| net::Net::read(include_bytes!("same.bin")).expect("same.bin is no net"));
+    Follower::of(&NET)
 }
 
 /// The net with what it remembers, shown the music look by look.

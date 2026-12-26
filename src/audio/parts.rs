@@ -31,9 +31,11 @@
 //! while the surveyor is still hearing the song; these take their place
 //! once it has heard all of it.
 
+use std::sync::LazyLock;
+
 use super::form::KINDS;
 use super::looks::{A_SECOND, BANDS, CLASSES, Look, WIDTH};
-use super::net::Follower;
+use super::net::{Follower, Net};
 
 /// A change of part is told where the net's word that one is near (0..1)
 /// crests at least this high, with no higher crest within `APART` looks;
@@ -99,9 +101,11 @@ fn net() -> Option<Follower> {
         }
         None => {}
     }
-    Some(Follower::read(include_bytes!("parts.bin")).expect("parts.bin is no net"))
+    let net = Net::read(include_bytes!("parts.bin")).expect("parts.bin is no net");
+    Some(Follower::of(&net))
 }
 
+#[derive(Clone)]
 pub struct Parts {
     net: Follower,
     /// How many looks the net has been told (the silence before the song,
@@ -117,6 +121,13 @@ pub struct Parts {
 impl Parts {
     /// Where there is a net to tell them.
     pub fn new() -> Option<Self> {
+        // (The silence before a song is the same before each.)
+        static READY: LazyLock<Option<Parts>> = LazyLock::new(Parts::ready);
+        READY.clone()
+    }
+
+    /// With the net told of the silence before a song.
+    fn ready() -> Option<Self> {
         let mut parts = Self {
             net: net()?,
             told: 0,

@@ -163,7 +163,7 @@ impl Hear {
 const STOPPED: f64 = 1.5;
 
 /// How many times faster than it plays the app's survey hears a file
-/// through beside it: about its pace on a fast computer (`survey.rs`).
+/// through beside it: about its pace on a slow computer (`survey.rs`).
 pub const SURVEY_SPEED: f32 = 20.0;
 
 /// Set the analyzer `a` up for a take heard as `hear`, with the interface

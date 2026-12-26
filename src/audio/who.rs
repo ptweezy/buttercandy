@@ -13,8 +13,10 @@
 //! tells the drums and the bass no better than the mind does, and on
 //! rendered ones worse.
 
+use std::sync::{Arc, LazyLock};
+
 use super::mind::WHO;
-use super::net::Follower;
+use super::net::{Follower, Net};
 
 /// Which of the net's answers is the voice (they are in the order of the
 /// set the net was taught on: `teach/openmic.py`).
@@ -62,7 +64,8 @@ pub fn net() -> Option<Follower> {
         }
         None => {}
     }
-    Some(Follower::read(include_bytes!("who.bin")).expect("who.bin is no net"))
+    static NET: LazyLock<Arc<Net>> = LazyLock::new(|| Net::read(include_bytes!("who.bin")).expect("who.bin is no net"));
+    Some(Follower::of(&NET))
 }
 
 /// From the net's answers at a look: how likely it is that somebody

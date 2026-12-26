@@ -396,6 +396,13 @@ impl Engine {
         self.playing().then_some(&*self.tap)
     }
 
+    /// Hand the listener's settings on for the scorer to hear with.
+    pub fn tune(&self, sensitivity: f32, reactivity: f32) {
+        if let Ok(mut score) = self.shared.player.score.lock() {
+            (score.sensitivity, score.reactivity) = (sensitivity, reactivity);
+        }
+    }
+
     /// What is known of the music about frame `now` of the tap (as far as
     /// the analyser has heard), when it is a file or the demo, played here:
     /// `None` for music from elsewhere. The listener's settings are handed

@@ -33,9 +33,11 @@
 //!   in and the harmony most often moves, counted over the whole song.
 //! - How plainly the music has each beat, told as the grid's hold is.
 
-use super::grid::{Hop, LATE, Said, WAITS, WEIGHTS, echo, take_turns};
+use std::sync::{Arc, LazyLock};
+
+use super::grid::{Hop, LATE, Said, WAITS, WEIGHTS, alike, echo, take_turns};
 use super::looks::{A_SECOND, Look, WIDTH};
-use super::net::Follower;
+use super::net::{Follower, Net};
 
 /// How many moments of a song are kept a second.
 pub const RATE: f64 = 100.0;
@@ -196,7 +198,9 @@ fn pulse_net() -> Option<Follower> {
         }
         None => {}
     }
-    Some(Follower::read(include_bytes!("whole.bin")).expect("whole.bin is no net"))
+    static NET: LazyLock<Arc<Net>> =
+        LazyLock::new(|| Net::read(include_bytes!("whole.bin")).expect("whole.bin is no net"));
+    Some(Follower::of(&NET))
 }
 
 impl Pulse {
@@ -653,10 +657,7 @@ fn crest(below: f32, at: f32, above: f32) -> f32 {
 fn repeats(o: &[f32], acf: &mut [f32], salience: &mut [f32]) {
     let n = o.len();
     acf.fill(0.0);
-    for lag in 0..=LAGS.min(n.saturating_sub(1)) {
-        let s: f32 = o[lag..].iter().zip(o).map(|(a, b)| a * b).sum();
-        acf[lag] = s / (n - lag) as f32;
-    }
+    alike(o, 0, &mut acf[..=LAGS.min(n.saturating_sub(1))]);
     let at = |lag: usize| acf.get(lag).copied().unwrap_or(0.0);
     salience.fill(0.0);
     for (lag, salience) in salience.iter_mut().enumerate().take(LONGEST + 1).skip(SHORTEST) {
@@ -1229,8 +1230,12 @@ fn find(moments: &[Moment], whole: Option<&Words>) -> Option<Found> {
     let mut period = vec![0.0f32; n];
     let middle = |w: usize| (stretches[w].0 + stretches[w].1) as f32 / 2.0;
     for &(a, b, from, to) in &runs {
+        // (The last stretch whose middle has been passed.)
+        let mut w = a;
         for (t, p) in period.iter_mut().enumerate().take(to).skip(from) {
-            let w = (a..b).rev().find(|&w| middle(w) <= t as f32).unwrap_or(a);
+            while w + 1 < b && middle(w + 1) <= t as f32 {
+                w += 1;
+            }
             let share = if w + 1 < b {
                 ((t as f32 - middle(w)) / (middle(w + 1) - middle(w))).clamp(0.0, 1.0)
             } else {

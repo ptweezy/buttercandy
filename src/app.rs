@@ -244,6 +244,9 @@ impl Running {
 
         let engine = Engine::new();
         engine.set_volume(if settings.muted { 0.0 } else { settings.volume });
+        // (A file that is about to be opened is scored with the listener's
+        // settings from its first sound.)
+        engine.tune(settings.sensitivity, settings.reactivity);
 
         // Smoke tests leave the network alone.
         let persist = opts.exit_after.is_none();

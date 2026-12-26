@@ -112,7 +112,7 @@ Headless rendering (no window, no audio device):
                        a microphone); every frame is given its music at once
   --survey-speed <x>   how many times faster than it plays --hear file hears
                        the file through (default 20, about the app's pace on
-                       a fast computer; done: all of it before it plays)
+                       a slow computer; done: all of it before it plays)
   --warm               let the presets that have a driver hear the music
                        skipped before the capture too (without it, they
                        start hearing at the first frame drawn; Marcus's Duel
