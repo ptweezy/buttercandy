@@ -7,7 +7,7 @@ use std::fs::File;
 use std::io::{Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::sync::mpsc::{Receiver, SendError, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -261,17 +261,23 @@ fn mpeg_frames(frame: &[u8]) -> Option<u64> {
 /// header whose delay was never filled in, as LAME wrote them before 3.90.
 const DECODER_DELAY: u32 = 529;
 
+impl Opened {
+    /// An MPEG audio file that gives no encoder delay (in a LAME header) may
+    /// give no length either (in a Xing, Info or VBRI header), or one it
+    /// cannot be held to (old encoders wrote some wrong). Symphonia then
+    /// guesses the length from the first frames, and with gapless playback on
+    /// it ends the audio where the guess does: often a frame early, and far
+    /// off either way if the bitrate varies. So the frames of such a file are
+    /// counted, and if they are not what symphonia says, the file is decoded
+    /// with nothing cut, and its length is theirs.
+    fn needs_counting(&self) -> bool {
+        MPEG.contains(&self.params.codec) && self.delay.is_none_or(|delay| delay <= DECODER_DELAY)
+    }
+}
+
 fn open(path: &Path) -> Result<Opened, String> {
     let mut opened = open_with(path)?;
-    // An MPEG audio file that gives no encoder delay (in a LAME header) may
-    // give no length either (in a Xing, Info or VBRI header), or one it
-    // cannot be held to (old encoders wrote some wrong). Symphonia then
-    // guesses the length from the first frames, and with gapless playback on
-    // it ends the audio where the guess does: often a frame early, and far
-    // off either way if the bitrate varies. So the frames of such a file are
-    // counted, and if they are not what symphonia says, the file is decoded
-    // with nothing cut, and its length is theirs.
-    if MPEG.contains(&opened.params.codec) && opened.delay.is_none_or(|delay| delay <= DECODER_DELAY) {
+    if opened.needs_counting() {
         let counted = length(opened.format.as_mut(), opened.track_id);
         let right = counted.is_none() || counted == opened.num_frames;
         opened = open_with(path)?;
@@ -402,9 +408,35 @@ fn open_with(path: &Path) -> Result<Opened, String> {
     })
 }
 
-/// Read tags and duration without decoding any audio.
-pub fn probe(path: &Path) -> Option<TrackInfo> {
-    open(path).ok().map(|o| o.info)
+/// How many songs of a list `scan` measures as it names them: as many as a
+/// queue shows at once.
+const SHOWN: usize = 50;
+
+/// Read the tags and the duration of files without decoding any audio, and
+/// send them on. A file that has to be read to its end for its duration can
+/// take a hundred times as long as one that has not. So in a long list only
+/// the first are, before all others have their names, and the rest in the end.
+pub fn scan(items: Vec<(u64, PathBuf)>, events: &Sender<AudioEvent>) {
+    let tell = |id, info| events.send(AudioEvent::Meta { id, info }).is_ok();
+    let mut later = Vec::new();
+    for (i, (id, path)) in items.into_iter().enumerate() {
+        let opened = if i < SHOWN { open(&path) } else { open_with(&path) };
+        let Ok(mut opened) = opened else { continue };
+        if i >= SHOWN && opened.needs_counting() {
+            opened.info.duration = None;
+            later.push((id, path));
+        }
+        if !tell(id, opened.info) {
+            return;
+        }
+    }
+    for (id, path) in later {
+        if let Ok(opened) = open(&path)
+            && !tell(id, opened.info)
+        {
+            return;
+        }
+    }
 }
 
 /// Decode a whole file to interleaved stereo at `rate`.
@@ -419,6 +451,35 @@ fn decode_art(bytes: &[u8]) -> Option<Vec<u8>> {
     let img = image::load_from_memory(bytes).ok()?;
     let img = img.resize_to_fill(ART_SIZE, ART_SIZE, image::imageops::FilterType::Triangle);
     Some(img.to_rgba8().into_raw())
+}
+
+/// The cover of the file `id`, as it is in the file, if there is one.
+struct Cover {
+    id: u64,
+    art: Option<Vec<u8>>,
+}
+
+impl Cover {
+    /// Decode it and send it on.
+    fn show(self, events: &Sender<AudioEvent>) {
+        let rgba = self.art.as_deref().and_then(decode_art);
+        let _ = events.send(AudioEvent::Art { id: self.id, rgba });
+    }
+}
+
+/// A thread that decodes the covers it is sent: a large one takes longer than
+/// all else there is to do before a file's first sound, and the music does
+/// not wait for it. (Where there is no such thread, none can be sent, and
+/// whoever tries decodes that cover itself.)
+fn covers(events: Sender<AudioEvent>) -> Sender<Cover> {
+    let (covers, waiting) = channel::<Cover>();
+    let _ = std::thread::Builder::new().name("covers".into()).spawn(move || {
+        while let Ok(cover) = waiting.recv() {
+            // (Those of songs that were skipped meanwhile are not wanted.)
+            waiting.try_iter().last().unwrap_or(cover).show(&events);
+        }
+    });
+    covers
 }
 
 /// No file is at so low a rate but a broken one. (At a rate of nothing, what
@@ -689,14 +750,14 @@ pub fn run(shared: Arc<PlayerShared>, commands: Receiver<Cmd>, events: Sender<Au
     let mut scorer = Scorer::new(shared.rate.load(Ordering::Relaxed));
     let mut hits = Vec::new();
     let mut surveying = Arc::new(AtomicBool::new(false));
+    let covers = covers(events.clone());
 
     loop {
         let idle = current.as_ref().is_none_or(Playing::done) && offset >= chunk.len();
         let cmd = if idle {
-            match commands.recv_timeout(Duration::from_millis(200)) {
+            match commands.recv() {
                 Ok(cmd) => Some(cmd),
-                Err(RecvTimeoutError::Timeout) => None,
-                Err(RecvTimeoutError::Disconnected) => return,
+                Err(_) => return,
             }
         } else {
             match commands.try_recv() {
@@ -726,8 +787,9 @@ pub fn run(shared: Arc<PlayerShared>, commands: Receiver<Cmd>, events: Sender<Au
                             .store(info.duration.unwrap_or(0.0).to_bits(), Ordering::Relaxed);
                         current = Some(Playing::File { id, stream });
                         let _ = events.send(AudioEvent::Loaded { id, info });
-                        let art = art.as_deref().and_then(decode_art);
-                        let _ = events.send(AudioEvent::Art { id, rgba: art });
+                        if let Err(SendError(cover)) = covers.send(Cover { id, art }) {
+                            cover.show(&events);
+                        }
                     }
                     Err(error) => {
                         let _ = events.send(AudioEvent::Failed { id, error });
@@ -1652,9 +1714,79 @@ mod tests {
             AudioEvent::Failed { id, .. } => assert_eq!(id, 3),
             _ => panic!("expected Failed"),
         }
-        assert!(probe(&path).is_none());
+        let (events, event_rx) = mpsc::channel();
+        scan(vec![(4, path.clone())], &events);
+        assert!(event_rx.try_recv().is_err(), "nothing to tell of it");
         drop(commands);
         decoder.join().unwrap();
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// In a long list, those that a queue shows at once are told whole, one
+    /// by one. Of the others, each tells its name and what else it gives
+    /// before any is read to its end for its length, and that comes in the
+    /// end: the length the file has when it is loaded.
+    #[test]
+    fn names_do_not_wait_for_lengths_that_take_counting() {
+        let id3v1 = |title: &str| {
+            let mut tag = [0u8; 128];
+            tag[..3].copy_from_slice(b"TAG");
+            tag[3..3 + title.len()].copy_from_slice(title.as_bytes());
+            tag
+        };
+        let given = xing_frame(MP3_FRAMES, b"Lavf58.76", Some((1105, 1000)));
+        let [counted, given] = [
+            ("Counted", [&mp3(MP3_FRAMES)[..], &id3v1("Counted")].concat()),
+            ("Given", [&given[..], &mp3(MP3_FRAMES), &id3v1("Given")].concat()),
+        ]
+        .map(|(name, bytes)| {
+            let path = std::env::temp_dir().join(format!("buttercandy-scan-{name}-{}.mp3", std::process::id()));
+            std::fs::write(&path, bytes).unwrap();
+            path
+        });
+        let [of_counted, of_given] = [&counted, &given].map(|path| open(path).unwrap().info.duration);
+        assert!(of_counted.is_some() && of_given.is_some());
+        let shown = SHOWN as u64;
+        let mut list: Vec<_> = (0..=shown).map(|id| (id, counted.clone())).collect();
+        list.push((shown + 1, given.clone()));
+        let (events, event_rx) = mpsc::channel();
+        scan(list, &events);
+        let told: Vec<_> = event_rx
+            .try_iter()
+            .map(|event| match event {
+                AudioEvent::Meta { id, info } => (id, info.title.unwrap(), info.duration),
+                _ => panic!("expected Meta"),
+            })
+            .collect();
+        for path in [counted, given] {
+            let _ = std::fs::remove_file(path);
+        }
+        let name = |name: &str| name.to_string();
+        let mut expected: Vec<_> = (0..shown).map(|id| (id, name("Counted"), of_counted)).collect();
+        expected.push((shown, name("Counted"), None));
+        expected.push((shown + 1, name("Given"), of_given));
+        expected.push((shown, name("Counted"), of_counted));
+        assert_eq!(told, expected);
+    }
+
+    /// However many songs are skipped while a cover is decoded, covers come
+    /// in the order of their songs, the last song's always does, and the
+    /// thread ends with whoever sends to it.
+    #[test]
+    fn the_last_songs_cover_always_comes() {
+        let (events, told) = mpsc::channel();
+        let covers = covers(events);
+        for id in 1..=100 {
+            covers.send(Cover { id, art: None }).unwrap();
+        }
+        drop(covers);
+        let ids: Vec<u64> = told
+            .iter()
+            .map(|event| match event {
+                AudioEvent::Art { id, .. } => id,
+                _ => panic!("expected Art"),
+            })
+            .collect();
+        assert!(ids.is_sorted_by(|a, b| a < b) && ids.last() == Some(&100), "{ids:?}");
     }
 }
