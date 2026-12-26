@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, DeviceEvents, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, NamedKey};
 use winit::window::{CursorIcon, Fullscreen, Theme, Window, WindowId};
 
@@ -111,6 +111,9 @@ pub fn run(opts: Opts) -> Result<(), String> {
         .build()
         .map_err(|e| e.to_string())?;
     event_loop.set_control_flow(ControlFlow::Poll);
+    // What the mouse and the keyboard report by themselves, up to some
+    // thousand times a second, is not read: only what they do in the window.
+    event_loop.listen_device_events(DeviceEvents::Never);
     let mut app = App {
         opts,
         proxy: event_loop.create_proxy(),
